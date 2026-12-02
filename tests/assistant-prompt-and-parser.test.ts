@@ -574,4 +574,27 @@ describe("AssistantResponseParser", () => {
     const errorRes = parser.parse(withExtraParagraphAfterFence);
     expect(errorRes.kind).toBe("protocol_error");
   });
+
+  test("bắt chuẩn transport fence dính liền ```<webResponse> ở đầu và </webResponse>``` ở cuối (rp_35bf8be2)", () => {
+    const inlineFence = [
+      "```<webResponse>",
+      '<tool_call>{"name":"exec_command","arguments":{"cmd":"ls -la"}}</tool_call>',
+      "</webResponse>```",
+    ].join("\n");
+
+    const res = parser.parse(inlineFence);
+    expect(res.kind).toBe("tool_calls");
+    if (res.kind === "tool_calls") {
+      expect(res.calls).toHaveLength(1);
+      expect(res.calls[0]?.name).toBe("exec_command");
+    }
+
+    const withPreamble = `Để mình xóa mục đó nhé.\n${inlineFence}`;
+    const resWithPreamble = parser.parse(withPreamble);
+    expect(resWithPreamble.kind).toBe("tool_calls");
+    if (resWithPreamble.kind === "tool_calls") {
+      expect(resWithPreamble.commentaryText).toBe("Để mình xóa mục đó nhé.");
+      expect(resWithPreamble.calls).toHaveLength(1);
+    }
+  });
 });
