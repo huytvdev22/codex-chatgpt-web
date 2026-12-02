@@ -6,6 +6,10 @@ import {
 } from "../src/adapters/chatgpt";
 import { buildGeminiDiscoveredModels } from "../src/adapters/gemini";
 import {
+  buildDuckAiDiscoveredModels,
+  normalizeDuckAiSlugFromLabel,
+} from "../src/adapters/duck-ai";
+import {
   buildM365DiscoveredModels,
   M365ModelProvider,
 } from "../src/adapters/m365-copilot";
@@ -193,5 +197,31 @@ describe("Adapter Model Discovery Parsers", () => {
       "gemini/4-hydrogen",
       "gemini/4-neon",
     ]);
+  });
+
+  test("Duck.ai: chuẩn hóa danh sách model từ Choose a model menu", () => {
+    expect(normalizeDuckAiSlugFromLabel("GPT-6 Luna")).toBe("duck-ai/gpt-6-luna");
+    expect(normalizeDuckAiSlugFromLabel("GPT-5.4 mini")).toBe("duck-ai/gpt-5.4-mini");
+    expect(normalizeDuckAiSlugFromLabel("Gemma 4 31B")).toBe("duck-ai/gemma-4-31b");
+
+    const models = buildDuckAiDiscoveredModels([
+      { label: "GPT-6 Luna", sublabel: "Best for everyday use", isChecked: true },
+      { label: "GPT-5.4 mini Solid but hits limits sooner", isChecked: false },
+      { label: "Claude Haiku 5.5", sublabel: "Solid but hits limits sooner", isChecked: false },
+      { label: "Mistral Small 4", isChecked: false },
+      { label: "gpt-oss 120B", isChecked: false },
+      { label: "Gemma 4 31B", isChecked: false },
+    ]);
+
+    expect(models.map(m => m.slug)).toEqual([
+      "duck-ai/gpt-6-luna",
+      "duck-ai/gpt-5.4-mini",
+      "duck-ai/claude-haiku-5.5",
+      "duck-ai/mistral-small-4",
+      "duck-ai/gpt-oss-120b",
+      "duck-ai/gemma-4-31b",
+    ]);
+    expect(models[0]?.isAccountDefault).toBe(true);
+    expect(models[1]?.uiLabel).toBe("GPT-5.4 mini");
   });
 });

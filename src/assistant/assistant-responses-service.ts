@@ -413,7 +413,7 @@ export class AssistantResponsesService {
   }
 
   private async runAssistantManagedTurn(params: {
-    adapter: { runManagedTurn?: (req: ManagedTurnRequest, meta: { headers: Headers; abortSignal?: AbortSignal }) => Promise<{ rawResponse: string; conversationId?: string; launcherReused: boolean; providerReportedTokens?: { beforeContextTokens?: number; contextTokens?: number; turnDeltaTokens?: number; source: "ai-studio-dom" | "tiktoken" | "char-estimate" } }> };
+    adapter: { runManagedTurn?: (req: ManagedTurnRequest, meta: { headers: Headers; abortSignal?: AbortSignal }) => Promise<{ rawResponse: string; conversationId?: string; launcherReused: boolean; providerReportedTokens?: { beforeContextTokens?: number; contextTokens?: number; turnDeltaTokens?: number; source: "ai-studio-dom" | "duck-ai-dom" | "tiktoken" | "char-estimate" } }> };
     parsed: CodexParsedRequest;
     reqHeaders: Headers;
     abortSignal: AbortSignal;

@@ -1,6 +1,7 @@
 import type { ProviderAdapter } from "./base";
 import { createAiStudioAdapter } from "./ai-studio";
 import { createChatGptAdapter } from "./chatgpt";
+import { createDuckAiAdapter } from "./duck-ai";
 import { createGeminiAdapter } from "./gemini";
 import { createM365CopilotAdapter } from "./m365-copilot";
 
@@ -19,6 +20,7 @@ export class AdapterRegistry {
     ["ai-studio", createAiStudioAdapter],
     ["gemini", createGeminiAdapter],
     ["chatgpt", createChatGptAdapter],
+    ["duck-ai", createDuckAiAdapter],
   ]);
 
   private readonly factories = new Map<string, ProviderAdapterFactory>();

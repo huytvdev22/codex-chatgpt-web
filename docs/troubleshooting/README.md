@@ -5,6 +5,8 @@
 
 | ID | Vấn đề / Lỗi | Providers | Trạng thái | File chi tiết |
 | :--- | :--- | :--- | :--- | :--- |
+| **148** | Báo oan `MISSING_RESPONSE_ENVELOPE` khi `<webResponse>` bọc inline backtick dính liền 1 dòng (`rp_f4601c76`) | `web`, `protocol`, `duck-ai` | ⏳ Chờ User Test & Confirm | [148-unwrap-inline-backtick-webresponse-fence.md](./148-unwrap-inline-backtick-webresponse-fence.md) |
+| **147** | Tích hợp Adapter Duck.ai (`duck-ai`) theo kiến trúc WebTurnEngine (`?chatID=`, `Choose a model`, `Reasoning mode`) | `duck-ai`, `web`, `launcher`, `electron` | ⏳ Chờ User Test & Confirm | [147-add-duck-ai-web-adapter.md](./147-add-duck-ai-web-adapter.md) |
 | **146** | Luồng Assistant/Telegram trên Gemini đứng ~31s sau khi chọn model do `thinkingTrigger.hover()` và lệnh đọc picker thiếu `{ timeout }` | `gemini`, `assistant`, `playwright` | ⏳ Chờ User Test & Confirm | [146-gemini-thinking-hover-missing-timeout-30s-stall.md](./146-gemini-thinking-hover-missing-timeout-30s-stall.md) |
 | **145** | Báo oan `MISSING_RESPONSE_ENVELOPE` khi `<webResponse>` bọc trong fence ```` ```xml ```` hoặc nhãn ngôn ngữ khác (`rp_af11c181`) | `web`, `protocol`, `ai-studio`, `gemini` | ⏳ Chờ User Test & Confirm | [145-unwrap-transport-fence-arbitrary-language-tag.md](./145-unwrap-transport-fence-arbitrary-language-tag.md) |
 | **144** | Subframe redirect (`will-redirect` không check `isMainFrame`) làm `guardNavigation` hủy nhầm prewarm AI Studio vì `unexpected-navigation` | `launcher`, `performance`, `ai-studio` | ⏳ Chờ User Test & Confirm | [144-fresh-prewarm-subframe-redirect-false-invalidation.md](./144-fresh-prewarm-subframe-redirect-false-invalidation.md) |

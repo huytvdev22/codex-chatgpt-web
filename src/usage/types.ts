@@ -1,10 +1,10 @@
-export type TokenSourceKind = "ai-studio-dom" | "tiktoken";
+export type TokenSourceKind = "ai-studio-dom" | "duck-ai-dom" | "tiktoken";
 
 export interface ProviderReportedTokens {
   beforeContextTokens?: number;
   contextTokens?: number;
   turnDeltaTokens?: number;
-  source: "ai-studio-dom";
+  source: "ai-studio-dom" | "duck-ai-dom";
 }
 
 export interface UsageSettings {

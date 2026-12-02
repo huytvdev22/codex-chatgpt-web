@@ -1032,4 +1032,23 @@ describe("real-world commentary and split-envelope cases", () => {
       expect(rejected.code).toBe("MISSING_RESPONSE_ENVELOPE");
     }
   });
+
+  test("chấp nhận <webResponse> bọc trong inline backtick dính liền trên 1 dòng (rp_f4601c76)", () => {
+    for (const ticks of ["`", "```", "````"]) {
+      const inlineWrapped = `${ticks}<webResponse>Xin chào, Huy đại ca!</webResponse>${ticks}`;
+      const res = parseStrictWebResponse(inlineWrapped);
+      expect(res.kind).toBe("final_answer");
+      if (res.kind === "final_answer") {
+        expect(res.content).toBe("Xin chào, Huy đại ca!");
+      }
+    }
+
+    const withLeadingProse =
+      "Chào bạn: ````<webResponse>Xin chào, Huy đại ca!</webResponse>````";
+    const rejected = parseStrictWebResponse(withLeadingProse);
+    expect(rejected.kind).toBe("protocol_error");
+    if (rejected.kind === "protocol_error") {
+      expect(rejected.code).toBe("MISSING_RESPONSE_ENVELOPE");
+    }
+  });
 });

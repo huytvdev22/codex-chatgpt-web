@@ -188,7 +188,7 @@ export interface PerformanceSnapshot {
 }
 
 export type UsageRange = "today" | "7d" | "30d" | "all";
-export type TokenSourceKind = "ai-studio-dom" | "tiktoken";
+export type TokenSourceKind = "ai-studio-dom" | "duck-ai-dom" | "tiktoken";
 
 export interface UsageSettings {
   version: 1;
