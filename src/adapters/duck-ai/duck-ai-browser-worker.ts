@@ -104,6 +104,10 @@ export class DuckAiBrowserWorker extends BaseWebBrowserWorker<
     DuckAiObserverRuntimeState
   >();
   private readonly retainedConversationIds = new WeakMap<Page, string>();
+  private readonly beforeConversationLimitPercents = new WeakMap<
+    DuckAiBrowserRunOptions,
+    number
+  >();
   private readonly conversationLimitPercents = new WeakMap<
     DuckAiBrowserRunOptions,
     number
@@ -114,6 +118,7 @@ export class DuckAiBrowserWorker extends BaseWebBrowserWorker<
     options: DuckAiBrowserRunOptions,
   ): Promise<void> {
     this.runtimeStates.set(page, this.domObserver.createRuntimeState());
+    this.beforeConversationLimitPercents.delete(options);
     this.conversationLimitPercents.delete(options);
   }
 
@@ -122,6 +127,7 @@ export class DuckAiBrowserWorker extends BaseWebBrowserWorker<
     options: DuckAiBrowserRunOptions,
   ): Promise<void> {
     this.runtimeStates.delete(page);
+    this.beforeConversationLimitPercents.delete(options);
     this.conversationLimitPercents.delete(options);
   }
 
@@ -274,6 +280,10 @@ export class DuckAiBrowserWorker extends BaseWebBrowserWorker<
       this.waitForVisibleComposer(page, 20_000, options.signal),
     );
     await this.ensureChatNotAtMaxLength(page, options.signal);
+    const beforePercent = await this.readConversationLimitPercent(page);
+    if (beforePercent !== undefined && beforePercent > 0) {
+      this.beforeConversationLimitPercents.set(options, beforePercent);
+    }
     try {
       const syncResult = await this.customizeResponses.ensureForTurnMode(
         page,
@@ -660,9 +670,20 @@ export class DuckAiBrowserWorker extends BaseWebBrowserWorker<
         options?.modelSlug || DUCK_AI_DEFAULT_MODEL_SLUG,
       );
       const contextTokens = Math.round((percent / 100) * contextWindow);
+      const beforePercent = options
+        ? this.beforeConversationLimitPercents.get(options)
+        : undefined;
+      const beforeContextTokens =
+        beforePercent !== undefined && beforePercent > 0
+          ? Math.round((beforePercent / 100) * contextWindow)
+          : undefined;
       return {
         ...result,
         providerReportedTokens: {
+          ...(beforeContextTokens !== undefined &&
+          contextTokens >= beforeContextTokens
+            ? { beforeContextTokens }
+            : {}),
           contextTokens,
           source: "duck-ai-dom",
         },

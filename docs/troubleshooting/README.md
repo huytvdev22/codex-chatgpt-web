@@ -5,6 +5,7 @@
 
 | ID | Vấn đề / Lỗi | Providers | Trạng thái | File chi tiết |
 | :--- | :--- | :--- | :--- | :--- |
+| **161** | Lặp tin nhắn user sau Remote Compaction v2, nhảy `turnDeltaTokens` và mất `<webResponse>` từ `code-block-header` | `duck-ai`, `web` | ✅ Đã Confirm | [161-duck-ai-compaction-loop-and-codeblock-header-webresponse.md](./161-duck-ai-compaction-loop-and-codeblock-header-webresponse.md) |
 | **160** | Báo `MISSING_RESPONSE_ENVELOPE` và lặp turn khi câu dẫn dính liền ```` ```text ```` / ```` ````markdown ```` cùng dòng (`rp_99d552c2`) | `assistant`, `duck-ai`, `all-providers` | ⏳ Chờ User Test & Confirm | [160-assistant-glued-preamble-transport-fence-missing-envelope.md](./160-assistant-glued-preamble-transport-fence-missing-envelope.md) |
 | **159** | Tắt Codex tự kích hoạt auto-compact trên mọi adapter (`CODEX_AUTO_COMPACT_DISABLED_LIMIT`) | `all-providers`, `models`, `catalog`, `duck-ai` | ⏳ Chờ User Test & Confirm | [159-disable-codex-auto-compact-across-all-adapters.md](./159-disable-codex-auto-compact-across-all-adapters.md) |
 | **158** | Duck.ai treo 15 giây tại `submitPrompt` khi ẩn Launcher hoặc mở tab Setup/khác (`rp_dece7a29`) | `duck-ai`, `web`, `launcher`, `playwright`, `cdp` | ✅ Đã Confirm | [158-duck-ai-background-submit-cdp-fallback.md](./158-duck-ai-background-submit-cdp-fallback.md) |

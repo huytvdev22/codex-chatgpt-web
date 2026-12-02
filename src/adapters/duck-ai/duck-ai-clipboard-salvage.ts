@@ -2,6 +2,7 @@ import type { Page } from "playwright-core";
 import { installInPageClipboardHook } from "../web/browser/in-page-clipboard-hook";
 import {
   normalizeCopiedDuckAiSnippet,
+  restoreWebResponseOpeningTagFromCodeHeader,
   type DuckAiResponseBaseline,
 } from "./duck-ai-dom-observer";
 import { DUCK_AI_SELECTORS } from "./selectors";
@@ -101,7 +102,11 @@ export class DuckAiClipboardSalvage {
           }
 
           if (!latestResp) {
-            return { marked: false, singleCodeBlockOnly: false };
+            return {
+              marked: false,
+              singleCodeBlockOnly: false,
+              singleCodeBlockLang: null as string | null,
+            };
           }
 
           latestResp.setAttribute("data-codex-duck-ai-target", token);
@@ -144,13 +149,40 @@ export class DuckAiClipboardSalvage {
           for (const hidden of Array.from(clone.querySelectorAll('[aria-hidden="true"]'))) {
             hidden.remove();
           }
+          const headerLangByBlock = new Map<HTMLElement, string>();
           for (const header of Array.from(
-            clone.querySelectorAll('[data-streamdown="code-block-header"]'),
+            clone.querySelectorAll<HTMLElement>(
+              '[data-streamdown="code-block-header"]',
+            ),
           )) {
+            const headerLang = (
+              header.getAttribute("data-language") ||
+              header.textContent ||
+              ""
+            ).trim();
+            const parentBlock = header.closest<HTMLElement>(
+              '[data-streamdown="code-block"]',
+            );
+            if (headerLang && parentBlock && !headerLangByBlock.has(parentBlock)) {
+              headerLangByBlock.set(parentBlock, headerLang);
+            }
             header.remove();
           }
 
-          const preBlocks = Array.from(clone.querySelectorAll("pre"));
+          const preBlocks = Array.from(clone.querySelectorAll<HTMLElement>("pre"));
+          let singleCodeBlockLang: string | null = null;
+          if (preBlocks.length === 1) {
+            const singlePre = preBlocks[0]!;
+            const streamdownBlock = singlePre.closest<HTMLElement>(
+              '[data-streamdown="code-block"]',
+            );
+            const rawLang = (
+              streamdownBlock?.getAttribute("data-language") ||
+              (streamdownBlock ? headerLangByBlock.get(streamdownBlock) : "") ||
+              ""
+            ).trim();
+            singleCodeBlockLang = rawLang || null;
+          }
           for (const pre of preBlocks) {
             pre.remove();
           }
@@ -159,6 +191,10 @@ export class DuckAiClipboardSalvage {
           return {
             marked: true,
             singleCodeBlockOnly: preBlocks.length === 1 && outsideText.length === 0,
+            singleCodeBlockLang:
+              preBlocks.length === 1 && outsideText.length === 0
+                ? singleCodeBlockLang
+                : null,
           };
         },
         {
@@ -224,7 +260,13 @@ export class DuckAiClipboardSalvage {
 
           if (copied) {
             return candidate.usedCodeCopy
-              ? normalizeCopiedDuckAiSnippet(copied)
+              ? normalizeCopiedDuckAiSnippet(
+                  restoreWebResponseOpeningTagFromCodeHeader(
+                    copied,
+                    (markInfo as { singleCodeBlockLang?: string | null })
+                      .singleCodeBlockLang,
+                  ),
+                )
               : copied;
           }
         }
