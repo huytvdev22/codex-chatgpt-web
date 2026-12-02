@@ -44,7 +44,11 @@ export const DUCK_AI_SELECTORS = {
   /** Nút Copy câu trả lời và Copy code block */
   copyButton:
     'button[data-copyairesponse="true"], button[aria-label="Copy to clipboard"]',
-  copyCodeButton: 'button[aria-label*="Copy code" i]',
+  copyCodeButton: [
+    'button[data-streamdown="code-block-copy-button"]',
+    'button[title*="Copy Code" i]',
+    'button[aria-label*="Copy code" i]',
+  ].join(", "),
 
   /** Khu vực đính kèm ảnh / tệp trong form */
   attachButton: [

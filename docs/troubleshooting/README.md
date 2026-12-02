@@ -5,6 +5,7 @@
 
 | ID | Vấn đề / Lỗi | Providers | Trạng thái | File chi tiết |
 | :--- | :--- | :--- | :--- | :--- |
+| **156** | Báo oan `MISSING_RESPONSE_ENVELOPE` trên Duck.ai do dính header Streamdown `markdown` & lệch selector Copy Code (`rp_63a4e20b`) | `duck-ai`, `web`, `protocol` | ⏳ Chờ User Test & Confirm | [156-duck-ai-streamdown-codeblock-header-and-copy-selector.md](./156-duck-ai-streamdown-codeblock-header-and-copy-selector.md) |
 | **155** | Bắn thẳng `<tool_call>` lên Telegram khi AI mở/đóng fence dính liền ```` ```<webResponse> ```` / ```` </webResponse>``` ```` (`rp_35bf8be2`) | `assistant`, `duck-ai`, `all-providers` | ⏳ Chờ User Test & Confirm | [155-unwrap-inline-webresponse-transport-fence-in-assistant.md](./155-unwrap-inline-webresponse-transport-fence-in-assistant.md) |
 | **154** | Tinh chỉnh gọn nhẹ & tự nhiên cho prompt `codex-assistant` (bỏ wrapper `[...]`, gỡ `<tool_result id="">`, nén skills và nhắc nhẹ Turn 2) | `assistant`, `all-providers` | ⏳ Chờ User Test & Confirm | [154-lean-natural-assistant-prompt-and-turn2-hint.md](./154-lean-natural-assistant-prompt-and-turn2-hint.md) |
 | **153** | Tự động đồng bộ `Customize Responses` trên Duck.ai theo từng `turnMode` (`codex`, `assistant`, `raw` `/v2/responses`, `structured_json`) qua `localStorage` + `StorageEvent` | `duck-ai`, `web`, `assistant`, `v2-responses` | ⏳ Chờ User Test & Confirm | [153-duck-ai-auto-customize-responses-by-turn-mode.md](./153-duck-ai-auto-customize-responses-by-turn-mode.md) |
