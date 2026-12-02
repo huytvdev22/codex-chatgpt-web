@@ -5,6 +5,7 @@
 
 | ID | Vấn đề / Lỗi | Providers | Trạng thái | File chi tiết |
 | :--- | :--- | :--- | :--- | :--- |
+| **163** | Đồng bộ Turn 1 User-first, gỡ negative priming cho `codex-assistant` (giữ giao thức Hybrid Telegram) và nâng cấp preset Duck.ai Assistant | `assistant`, `duck-ai`, `all-providers` | ⏳ Chờ User Test & Confirm | [163-user-first-turn1-assistant-prompt-and-duck-ai-preset.md](./163-user-first-turn1-assistant-prompt-and-duck-ai-preset.md) |
 | **162** | Chuyển Turn 1 (`FIRST_HANDSHAKE`) sang User-first, gỡ negative priming, rút gọn catalog inline và nâng cấp preset Duck.ai | `web`, `prompt`, `duck-ai`, `all-providers` | ⏳ Chờ User Test & Confirm | [162-user-first-turn1-web-prompt-and-duck-ai-preset.md](./162-user-first-turn1-web-prompt-and-duck-ai-preset.md) |
 | **161** | Lặp tin nhắn user sau Remote Compaction v2, nhảy `turnDeltaTokens` và mất `<webResponse>` từ `code-block-header` | `duck-ai`, `web` | ✅ Đã Confirm | [161-duck-ai-compaction-loop-and-codeblock-header-webresponse.md](./161-duck-ai-compaction-loop-and-codeblock-header-webresponse.md) |
 | **160** | Báo `MISSING_RESPONSE_ENVELOPE` và lặp turn khi câu dẫn dính liền ```` ```text ```` / ```` ````markdown ```` cùng dòng (`rp_99d552c2`) | `assistant`, `duck-ai`, `all-providers` | ⏳ Chờ User Test & Confirm | [160-assistant-glued-preamble-transport-fence-missing-envelope.md](./160-assistant-glued-preamble-transport-fence-missing-envelope.md) |

@@ -8,11 +8,12 @@ import type { CodexJsonSchemaOutputFormat } from "../types";
  *   đảm bảo ranh giới batch nhiều tool call nguyên tử và không làm nát thụt lề `apply_patch`.
  * - Cho phép dùng Web Search tích hợp khi tra cứu tin tức/kiến thức trực tuyến.
  */
-export function buildAssistantProtocol(assistantName = "trợ lý"): string {
-  return `Chào ${assistantName}, mình đang nối khung chat web này với ứng dụng Trợ lý trên máy tính của mình (giao tiếp qua Telegram):
-1. Hỏi đáp/tư vấn bình thường: bạn cứ trả lời **trực tiếp bằng Markdown tự nhiên**, gọn dễ đọc trên điện thoại (KHÔNG bọc \`<webResponse>\`), có thể tra cứu Web Search tích hợp khi cần.
-2. Khi mình nhờ thao tác trên máy, kiểm tra hoặc dùng MCP (kể cả nhóm \`Deferred\`): bạn không cần quyền truy cập trực tiếp vào máy, **đừng bảo mình tự chạy tay hay từ chối vì không có công cụ kết nối**, và **ĐỪNG dùng MCP/Connectors/tool_search tích hợp sẵn của trang web** (như \`Automations\`, \`Plugin_Management\`). Bạn cứ coi như soạn sẵn mẫu text JSON trong DUY NHẤT 1 code block chứa \`<webResponse>...</webResponse>\`, ứng dụng trên máy mình sẽ chạy hộ và gửi kết quả lại cho bạn (KHÔNG viết thêm chữ bên ngoài):
-   • Function tool (có thể đặt nhiều \`<tool_call>\` song song trong cùng \`<webResponse>\` khi chỉ đọc/kiểm tra):
+export function buildAssistantProtocol(_assistantName = "trợ lý"): string {
+  return `Lưu ý:
+Mình dùng ứng dụng Trợ lý cục bộ (giao tiếp qua Telegram) làm cầu nối thực thi lệnh từ tin nhắn bạn gửi:
+1. Hỏi đáp/tư vấn bình thường: trả lời **trực tiếp bằng Markdown tự nhiên**, gọn dễ đọc trên điện thoại (KHÔNG bọc \`<webResponse>\`), có thể dùng Web Search tích hợp khi cần.
+2. Khi cần thao tác trên máy, kiểm tra hoặc gọi MCP cục bộ (kể cả nhóm \`Deferred\`): **đừng bảo mình tự chạy tay hay từ chối vì không có công cụ kết nối**, và **ĐỪNG dùng MCP/Connectors/tool_search tích hợp sẵn của trang web** (như \`Automations\`, \`Plugin_Management\`). Hãy gửi ngay khối lệnh trong DUY NHẤT 1 code block chứa \`<webResponse>...</webResponse>\` (thẻ mở/đóng trên dòng riêng, không lời dẫn bên ngoài); ứng dụng trên máy mình sẽ chạy hộ và gửi \`<tool_result>\` lại (không giới hạn số lượt):
+   • Function tool (có thể đặt nhiều \`<tool_call>\` song song khi chỉ đọc/kiểm tra):
      \`\`\`markdown
      <webResponse>
      <tool_call>{"name":"<TÊN_TOOL>","arguments":{"<THAM_SỐ>":"<GIÁ_TRỊ>"}}</tool_call>

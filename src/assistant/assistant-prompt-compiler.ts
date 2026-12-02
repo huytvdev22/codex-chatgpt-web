@@ -262,25 +262,26 @@ export class AssistantPromptCompiler {
 
     const userInstructionText =
       (input.includeUserInstruction ?? true) && normalized.latestUserInstruction
-        ? scenario === "CONVERSATION"
+        ? scenario === "CONVERSATION" || scenario === "FIRST_HANDSHAKE"
           ? normalized.latestUserInstruction
-          : scenario === "FIRST_HANDSHAKE"
-            ? `Mở đầu câu chuyện:\n${normalized.latestUserInstruction}`
-            : `Yêu cầu hiện tại:\n${normalized.latestUserInstruction}`
+          : `Yêu cầu hiện tại:\n${normalized.latestUserInstruction}`
         : "";
 
     const buildBody = (historyOverride: string): string => {
       const parts: string[] = [];
       if (scenario === "FIRST_HANDSHAKE") {
+        // Turn 1 (User-first): đặt tin nhắn thật của user lên dòng đầu tiên,
+        // nối ngay sau là giao thức Hybrid + môi trường + danh sách lệnh,
+        // còn ngữ cảnh tham khảo dài (hướng dẫn/ghi nhớ, skills, lịch sử) đặt dưới cùng.
+        if (userInstructionText) parts.push(userInstructionText);
+        if (selectedSkillsText) parts.push(selectedSkillsText);
         parts.push(buildAssistantProtocol(assistantName));
-        if (toolCatalogText) parts.push(toolCatalogText);
         if (environmentText) parts.push(environmentText);
+        if (toolCatalogText) parts.push(toolCatalogText);
         if (developerRulesText) parts.push(developerRulesText);
         if (availableSkillsText) parts.push(availableSkillsText);
         if (historyOverride) parts.push(historyOverride);
         if (toolResultsText) parts.push(toolResultsText);
-        if (selectedSkillsText) parts.push(selectedSkillsText);
-        if (userInstructionText) parts.push(userInstructionText);
       } else if (scenario === "CONVERSATION") {
         // Đặt tin nhắn thật của người dùng lên đầu tiên kèm 1 dòng nhắc mở ngoặc cực gọn.
         if (selectedSkillsText) parts.push(selectedSkillsText);

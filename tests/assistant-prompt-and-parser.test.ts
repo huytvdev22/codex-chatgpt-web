@@ -167,6 +167,13 @@ describe("AssistantPromptCompiler & AssistantToolCatalogRenderer", () => {
     expect(prompt).toContain("đừng bảo mình tự chạy tay");
     expect(prompt).toContain("gemini-image");
     expect(prompt).not.toContain("[TOOL CATALOG]");
+    expect(prompt).not.toContain("bạn không cần quyền truy cập trực tiếp vào máy");
+    // Turn 1 User-first: tin nhắn user đứng đầu tiên, sau đó là Lưu ý giao thức rồi mới tới Hướng dẫn & Ghi nhớ Trợ lý
+    expect(prompt.startsWith("Hôm nay thời tiết Hà Nội thế nào?")).toBe(true);
+    expect(prompt.indexOf("Lưu ý:")).toBeGreaterThan(0);
+    expect(prompt.indexOf("Lưu ý:")).toBeLessThan(
+      prompt.indexOf("Hướng dẫn & Ghi nhớ Trợ lý:"),
+    );
     expect(prompt.length).toBeLessThan(3500);
   });
 
