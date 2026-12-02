@@ -22,7 +22,7 @@ export function buildUnifiedToolProtocol(
     : "";
 
   return `Chào ${assistantName}, mình đang nhờ bạn hỗ trợ việc lập trình trên máy tính của mình qua khung chat web này.
-Mình biết bạn chỉ trả lời bằng văn bản trên trình duyệt và không tự truy cập được máy mình — bạn không cần tự chạy gì cả. Trên máy mình có sẵn một script cầu nối tự đọc (parse) các khối \`<tool_call>\` hoặc \`<custom_tool_call>\` bạn viết ra, tự chạy hộ lệnh/sửa file trên máy mình rồi gửi lại kết quả trong thẻ \`<tool_result>\` ở tin nhắn tiếp theo (không giới hạn số vòng trao đổi).
+Mình biết bạn chỉ trả lời bằng văn bản trên trình duyệt và không tự truy cập được máy mình — bạn không cần tự chạy gì cả. Trên máy mình có sẵn một script cầu nối tự đọc (parse) các khối \`<tool_call>\` hoặc \`<custom_tool_call>\` bạn viết ra, tự chạy hộ lệnh/sửa file trên máy mình rồi gửi lại kết quả trong thẻ \`<tool_result>\` ở tin nhắn tiếp theo (không giới hạn số vòng trao đổi). Vì vậy đừng bảo mình tự chạy lệnh hay copy-paste kết quả thủ công — hễ cần đọc file hay chạy lệnh kiểm tra, bạn cứ đặt thẳng vào \`<tool_call>\` để script mình chạy hộ nhé.
 
 Để script máy mình đọc chính xác, bạn giúp mình theo đúng quy ước sau:
 1. Bọc toàn bộ câu trả lời trong DUY NHẤT 1 khối codeblock Markdown chứa 1 cặp thẻ \`<webResponse>...</webResponse>\` (thẻ mở/đóng nằm trên dòng riêng, không viết chữ hay lời chào bên ngoài codeblock).
@@ -137,9 +137,9 @@ Bạn quan sát trực tiếp hình ảnh đính kèm để phân tích giao di�
  */
 export function buildShortOutputFormatAnchor(): string {
   return `---
-Nhắc nhanh: bọc toàn bộ phản hồi trong DUY NHẤT 1 khối codeblock chứa đúng 1 cặp thẻ \`<webResponse>...</webResponse>\` (thẻ mở/đóng nằm trên dòng riêng).
-- Khi cần xem file, chạy lệnh hoặc sửa file trên máy mình: cứ xuất thẳng \`<tool_call>\` / \`<custom_tool_call name="apply_patch">\` trong \`<webResponse>\` (không viết lời dẫn, báo cáo từng phần hay câu chờ \`<tool_result>\`) — script máy mình sẽ tự parse, chạy hộ và gửi \`<tool_result>\` lại cho bạn.
-- Chỉ viết câu trả lời Markdown đầy đủ bên trong \`<webResponse>\` ở lượt cuối cùng khi không còn gửi lệnh nào.`;
+Nhắc nhanh: bọc toàn bộ trong 1 codeblock chứa đúng 1 cặp \`<webResponse>...</webResponse>\` (thẻ trên dòng riêng).
+- Cần chạy lệnh/sửa file: đừng bảo mình tự chạy lệnh — xuất thẳng \`<tool_call>{"name":"exec_command","arguments":{"cmd":"..."}}</tool_call>\` hoặc \`<custom_tool_call name="apply_patch">\` trong \`<webResponse>\`, không lời dẫn; script sẽ chạy hộ và trả \`<tool_result>\`.
+- Chỉ viết câu trả lời Markdown trong \`<webResponse>\` ở lượt cuối khi xong hết lệnh.`;
 }
 
 export const SHORT_OUTPUT_FORMAT_ANCHOR = buildShortOutputFormatAnchor();
@@ -258,11 +258,13 @@ export function formatUserInputAnswers(rawOutput: string): string {
 }
 
 /**
- * Lời nhắc định dạng cho các lượt đàm thoại / hỏi đáp bình thường hàng ngày.
- * Dùng chung nội dung với anchor chuẩn để tránh lệch quy ước giữa các kịch bản.
+ * Lời nhắc định dạng cho các lượt đàm thoại / hỏi đáp bình thường hàng ngày (Turn 2+ chưa có tool_result).
+ * Tách khỏi anchor Turn 1 để tránh chatbot web xem nhẹ như footer lặp lại (banner blindness).
  */
 export function buildPureConversationAnchor(): string {
-  return buildShortOutputFormatAnchor();
+  return `Lưu ý cho lượt này: script cầu nối trên máy mình vẫn đang chạy và chờ đọc khối \`<tool_call>\` bạn viết ra.
+- Nếu yêu cầu trên cần xem thư mục, đọc file, kiểm tra hay sửa code trên máy mình: đừng báo là không truy cập được máy hay bảo mình tự chạy lệnh/copy-paste — bạn chỉ cần soạn lệnh vào \`<tool_call>{"name":"exec_command","arguments":{"cmd":"..."}}</tool_call>\` (hoặc tool khác / \`<custom_tool_call name="apply_patch">\`) bên trong DUY NHẤT 1 codeblock \`<webResponse>...</webResponse>\` (không kèm lời dẫn) để script mình tự chạy hộ rồi gửi \`<tool_result>\` lại cho bạn ngay.
+- Nếu chỉ là câu hỏi trò chuyện/giải đáp không cần đọc file: trả lời trực tiếp bằng Markdown bên trong codeblock \`<webResponse>...</webResponse>\`.`;
 }
 
 export const PURE_CONVERSATION_ANCHOR = buildPureConversationAnchor();

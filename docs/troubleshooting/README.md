@@ -5,6 +5,8 @@
 
 | ID | Vấn đề / Lỗi | Providers | Trạng thái | File chi tiết |
 | :--- | :--- | :--- | :--- | :--- |
+| **151** | Xử lý cục bộ request `thread_title` (tránh `RATE_LIMIT` 2 tab song song) và tách riêng `PURE_CONVERSATION_ANCHOR` cho Turn 2+ | `all-providers`, `duck-ai`, `web`, `prompt` | ⏳ Chờ User Test & Confirm | [151-local-codex-thread-title-synthesis-and-pure-conversation-anchor.md](./151-local-codex-thread-title-synthesis-and-pure-conversation-anchor.md) |
+| **150** | Chặn chatbot web bảo user tự chạy lệnh thủ công ở Turn 2+ sau lượt chào hỏi | `web`, `prompt`, `duck-ai`, `all-providers` | ⏳ Chờ User Test & Confirm | [150-prevent-manual-shell-instructions-in-web-turn-2.md](./150-prevent-manual-shell-instructions-in-web-turn-2.md) |
 | **149** | Đổi giọng văn Web Prompt tự nhiên, rút gọn Tool Catalog dạng note + `tools.describe(full:1)` và nén Skills Turn 1 | `web`, `prompt`, `skills`, `all-providers` | ⏳ Chờ User Test & Confirm | [149-natural-web-prompt-compact-tool-catalog-and-skills.md](./149-natural-web-prompt-compact-tool-catalog-and-skills.md) |
 | **148** | Báo oan `MISSING_RESPONSE_ENVELOPE` khi `<webResponse>` bọc inline backtick dính liền 1 dòng (`rp_f4601c76`) | `web`, `protocol`, `duck-ai` | ⏳ Chờ User Test & Confirm | [148-unwrap-inline-backtick-webresponse-fence.md](./148-unwrap-inline-backtick-webresponse-fence.md) |
 | **147** | Tích hợp Adapter Duck.ai (`duck-ai`) theo kiến trúc WebTurnEngine (`?chatID=`, `Choose a model`, `Reasoning mode`) | `duck-ai`, `web`, `launcher`, `electron` | ⏳ Chờ User Test & Confirm | [147-add-duck-ai-web-adapter.md](./147-add-duck-ai-web-adapter.md) |

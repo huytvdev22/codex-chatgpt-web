@@ -11,6 +11,8 @@ import {
   TOOL_REMINDER_PROMPT,
   PLAN_MODE_PROMPT,
   IMPLEMENT_PLAN_PROMPT,
+  SHORT_OUTPUT_FORMAT_ANCHOR,
+  PURE_CONVERSATION_ANCHOR,
 } from "../src/adapters/web/prompt/templates";
 import { WebToolBridge, normalizeRequestUserInputArgs } from "../src/adapters/web/tools/tool-bridge";
 
@@ -32,9 +34,15 @@ describe("M365 Prompt Simplification & Parallel Tool Calls Tests", () => {
     expect(UNIFIED_TOOL_PROTOCOL).toContain("`cat`/`echo`/heredoc");
     expect(UNIFIED_TOOL_PROTOCOL).toContain("node_modules");
 
-    // Giải thích rõ chatbot web chỉ trả lời văn bản, script trên máy tự parse & chạy hộ
+    // Giải thích rõ chatbot web chỉ trả lời văn bản, script trên máy tự parse & chạy hộ và không bảo user tự chạy tay
     expect(UNIFIED_TOOL_PROTOCOL).toContain("không tự truy cập được máy mình");
     expect(UNIFIED_TOOL_PROTOCOL).toContain("script cầu nối tự đọc (parse)");
+    expect(UNIFIED_TOOL_PROTOCOL).toContain("đừng bảo mình tự chạy lệnh hay copy-paste kết quả thủ công");
+    expect(SHORT_OUTPUT_FORMAT_ANCHOR).toContain("đừng bảo mình tự chạy lệnh");
+    expect(SHORT_OUTPUT_FORMAT_ANCHOR).toContain('<tool_call>{"name":"exec_command","arguments":{"cmd":"..."}}</tool_call>');
+    expect(PURE_CONVERSATION_ANCHOR).not.toBe(SHORT_OUTPUT_FORMAT_ANCHOR);
+    expect(PURE_CONVERSATION_ANCHOR).toContain("đừng báo là không truy cập được máy");
+    expect(PURE_CONVERSATION_ANCHOR).toContain('<tool_call>{"name":"exec_command","arguments":{"cmd":"..."}}</tool_call>');
   });
 
   test("2. Cảnh báo quét đệ quy node_modules hiện diện trong các mẫu templates", () => {

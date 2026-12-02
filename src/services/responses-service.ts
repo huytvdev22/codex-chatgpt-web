@@ -15,6 +15,7 @@ import {
   ThreadProviderBindingStore,
   threadProviderBindingStore,
 } from "./thread-provider-binding-store";
+import { generateLocalCodexThreadTitle } from "./local-thread-title-generator";
 
 export interface ResponseRequestOptions {
   /** DEV and other in-process harnesses can keep continuation state in their own canonical store. */
@@ -360,41 +361,64 @@ export class ResponsesService {
     }
     const turnTag = `[${effectiveProviderId}-turn]`;
     const streamTag = `[${effectiveProviderId}-stream]`;
+    const useLocalThreadTitle =
+      isTitleRequest && process.env.CODEX_WEB_GPT_REMOTE_THREAD_TITLE !== "1";
 
     console.log(`${turnTag} [start] requestId=${requestId} conversationId=${conversationId} turnId=${identity.turnId ?? "none"} model=${effectiveModel}`);
 
-    const adapter = adapterFactory
-      ? adapterFactory()
-      : this.adapterRegistry.createAdapter(effectiveProviderId);
     const queue = new AsyncEventQueue<AdapterEvent>();
     const abort = new AbortController();
     if (req.signal.aborted) abort.abort();
     else req.signal.addEventListener("abort", () => abort.abort(), { once: true });
 
-    const run = async () => {
-      console.log(`${turnTag} [busy] requestId=${requestId} conversationId=${conversationId} queueSize=${queue.size()}`);
-      try {
-        await adapter.runTurn(parsed, { headers: req.headers, abortSignal: abort.signal }, event => {
+    let run: () => Promise<void>;
+    if (useLocalThreadTitle) {
+      const localTitle = generateLocalCodexThreadTitle(raw);
+      const titleJson = JSON.stringify(localTitle);
+      console.log(
+        `[responses-service] Synthesized local Codex thread-title (no web tab): title=${JSON.stringify(localTitle.title)}`,
+      );
+      run = async () => {
+        try {
+          const deltaEvent: AdapterEvent = { type: "text_delta", text: titleJson };
+          options.onAdapterEvent?.(deltaEvent);
+          queue.push(deltaEvent);
+          const doneEvent: AdapterEvent = { type: "done" };
+          options.onAdapterEvent?.(doneEvent);
+          queue.push(doneEvent);
+        } finally {
+          queue.close();
+        }
+      };
+    } else {
+      const adapter = adapterFactory
+        ? adapterFactory()
+        : this.adapterRegistry.createAdapter(effectiveProviderId);
+      run = async () => {
+        console.log(`${turnTag} [busy] requestId=${requestId} conversationId=${conversationId} queueSize=${queue.size()}`);
+        try {
+          await adapter.runTurn(parsed, { headers: req.headers, abortSignal: abort.signal }, event => {
+            options.onAdapterEvent?.(event);
+            queue.push(event);
+          });
+          console.log(`${turnTag} [completed] requestId=${requestId} conversationId=${conversationId} queueSize=${queue.size()}`);
+        } catch (error) {
+          const rawMsg = error instanceof Error ? error.message : String(error);
+          console.error(`${turnTag} [error] requestId=${requestId} conversationId=${conversationId} error=${rawMsg}`);
+          const classified = adapterFailureFromMessage(rawMsg);
+          const event: AdapterEvent = {
+            type: "error",
+            message: rawMsg,
+            ...(classified.error.code === "insufficient_quota" ? { retryable: false } : {}),
+          };
           options.onAdapterEvent?.(event);
           queue.push(event);
-        });
-        console.log(`${turnTag} [completed] requestId=${requestId} conversationId=${conversationId} queueSize=${queue.size()}`);
-      } catch (error) {
-        const rawMsg = error instanceof Error ? error.message : String(error);
-        console.error(`${turnTag} [error] requestId=${requestId} conversationId=${conversationId} error=${rawMsg}`);
-        const classified = adapterFailureFromMessage(rawMsg);
-        const event: AdapterEvent = {
-          type: "error",
-          message: rawMsg,
-          ...(classified.error.code === "insufficient_quota" ? { retryable: false } : {}),
-        };
-        options.onAdapterEvent?.(event);
-        queue.push(event);
-      } finally {
-        queue.close();
-        console.log(`${turnTag} [idle] requestId=${requestId} conversationId=${conversationId} queueSize=${queue.size()} closed=true`);
-      }
-    };
+        } finally {
+          queue.close();
+          console.log(`${turnTag} [idle] requestId=${requestId} conversationId=${conversationId} queueSize=${queue.size()} closed=true`);
+        }
+      };
+    }
 
     const maps = this.buildToolBridgeMaps(parsed);
     const rememberCompletedResponse = (response: Record<string, unknown>): void => {
