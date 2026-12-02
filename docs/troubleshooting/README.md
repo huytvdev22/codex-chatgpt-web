@@ -5,6 +5,7 @@
 
 | ID | Vấn đề / Lỗi | Providers | Trạng thái | File chi tiết |
 | :--- | :--- | :--- | :--- | :--- |
+| **158** | Duck.ai treo 15 giây tại `submitPrompt` khi ẩn Launcher hoặc mở tab Setup/khác (`rp_dece7a29`) | `duck-ai`, `web`, `launcher`, `playwright`, `cdp` | ✅ Đã Confirm | [158-duck-ai-background-submit-cdp-fallback.md](./158-duck-ai-background-submit-cdp-fallback.md) |
 | **157** | Báo oan `MISSING_RESPONSE_ENVELOPE` trên Duck.ai do dính header Streamdown `markdown` & lệch selector Copy Code (`rp_63a4e20b`) | `duck-ai`, `web`, `protocol` | ⏳ Chờ User Test & Confirm | [157-duck-ai-streamdown-codeblock-header-and-copy-selector.md](./157-duck-ai-streamdown-codeblock-header-and-copy-selector.md) |
 | **156** | Sửa `remote compaction v2 expected exactly one compaction output item` và tự động bấm `Summarize and Continue` trên Duck.ai | `all-providers`, `duck-ai`, `responses-service` | ⏳ Chờ User Test & Confirm | [156-fix-remote-compaction-v2-and-duck-ai-summarize-and-continue.md](./156-fix-remote-compaction-v2-and-duck-ai-summarize-and-continue.md) |
 | **155** | Bắn thẳng `<tool_call>` lên Telegram khi AI mở/đóng fence dính liền ```` ```<webResponse> ```` / ```` </webResponse>``` ```` (`rp_35bf8be2`) | `assistant`, `duck-ai`, `all-providers` | ⏳ Chờ User Test & Confirm | [155-unwrap-inline-webresponse-transport-fence-in-assistant.md](./155-unwrap-inline-webresponse-transport-fence-in-assistant.md) |

@@ -7,6 +7,7 @@ export const DUCK_AI_BASE_INSTRUCTIONS_BACKUP_KEY =
   "codexWebGptDuckAiBaseInstructions";
 
 export const DUCK_AI_CUSTOMIZATION_VERSION = "1";
+export const DUCK_AI_CUSTOM_INSTRUCTIONS_MAX_CHARS = 500;
 
 const MANAGED_BLOCK_START = "<!-- codex-web-gpt:start -->";
 const MANAGED_BLOCK_END = "<!-- codex-web-gpt:end -->";
@@ -16,9 +17,9 @@ const MANAGED_BLOCK_END = "<!-- codex-web-gpt:end -->";
  * được Duck.ai nhúng trực tiếp ở tầng System/Developer Instruction.
  */
 export const DUCK_AI_CODEX_CUSTOM_INSTRUCTIONS = [
-  "luôn bọc toàn bộ trong 1 codeblock chứa đúng 1 cặp `<webResponse>...</webResponse>` (thẻ trên dòng riêng).",
-  '- Cần chạy lệnh/sửa file: đừng bảo mình tự chạy lệnh — xuất thẳng `<tool_call>{"name":"exec_command","arguments":{"cmd":"..."}}</tool_call>` hoặc `<custom_tool_call name="apply_patch">` trong `<webResponse>`, không lời dẫn; script sẽ chạy hộ và trả `<tool_result>`.',
-  "- Chỉ viết câu trả lời Markdown trong `<webResponse>` ở lượt cuối khi xong hết lệnh.",
+  "- Luôn bọc toàn bộ trong 1 codeblock 4 backtick chứa đúng 1 cặp `<webResponse>...</webResponse>` (thẻ dòng riêng).",
+  '- Cần chạy lệnh/sửa file: xuất thẳng `<tool_call>` hoặc `<custom_tool_call name="apply_patch">` trong `<webResponse>`, không lời dẫn, không bảo mình tự chạy tay.',
+  "- Chỉ trả Markdown ở lượt cuối.",
 ].join("\n");
 
 /**
@@ -26,8 +27,8 @@ export const DUCK_AI_CODEX_CUSTOM_INSTRUCTIONS = [
  * giữ Markdown tự nhiên cho Final Answer để stream mượt, chỉ bọc `<webResponse>` khi gọi tool.
  */
 export const DUCK_AI_ASSISTANT_CUSTOM_INSTRUCTIONS = [
-  "Khi hỏi đáp/tư vấn bình thường: trả lời trực tiếp bằng Markdown tự nhiên (KHÔNG bọc `<webResponse>`).",
-  "- Khi cần xem file, chạy lệnh, sửa file hoặc gọi công cụ cục bộ/MCP theo danh sách người dùng cung cấp: đừng bảo người dùng tự chạy tay hay từ chối vì không có công cụ kết nối — xuất thẳng `<tool_call>` hoặc `<custom_tool_call name=\"apply_patch\">` trong đúng 1 codeblock `<webResponse>...</webResponse>` (thẻ trên dòng riêng, không lời dẫn); ứng dụng trên máy người dùng sẽ chạy hộ và trả `<tool_result>`.",
+  "- Hỏi đáp thường: trả lời thẳng bằng Markdown tự nhiên (không bọc `<webResponse>`).",
+  '- Cần gọi tool/chạy lệnh/sửa file: xuất thẳng `<tool_call>` hoặc `<custom_tool_call name="apply_patch">` trong 1 codeblock 4 backtick `<webResponse>...</webResponse>` (thẻ dòng riêng, không lời dẫn), không bảo mình tự chạy tay.',
 ].join("\n");
 
 export interface DuckAiCustomizationData {
@@ -157,19 +158,39 @@ export function buildDuckAiCustomizationSyncPlan(params: {
       : "";
 
   const cleanedUserBase = stripManagedBlock(existingInstructions);
+  const backedUpBase = currentBaseBackupRaw?.trim() ?? "";
   const effectiveUserBase =
     currentCustomizationRaw === null
       ? ""
-      : cleanedUserBase || (currentBaseBackupRaw?.trim() ?? "");
+      : !resolveDuckAiPresetInstructions(mode) &&
+          backedUpBase &&
+          (!cleanedUserBase || backedUpBase.startsWith(cleanedUserBase))
+        ? backedUpBase
+        : cleanedUserBase || backedUpBase;
 
   const preset = resolveDuckAiPresetInstructions(mode);
   const needsActive = Boolean(preset);
 
   let nextInstructions: string | undefined;
   if (preset) {
-    nextInstructions = effectiveUserBase
-      ? `${effectiveUserBase}\n\n${MANAGED_BLOCK_START}\n${preset}\n${MANAGED_BLOCK_END}`
-      : preset;
+    if (effectiveUserBase) {
+      const managedBlock = `${MANAGED_BLOCK_START}\n${preset}\n${MANAGED_BLOCK_END}`;
+      const maxUserChars =
+        DUCK_AI_CUSTOM_INSTRUCTIONS_MAX_CHARS - managedBlock.length - 2;
+      if (maxUserChars > 0) {
+        const fittedUserBase =
+          effectiveUserBase.length > maxUserChars
+            ? effectiveUserBase.slice(0, maxUserChars).trimEnd()
+            : effectiveUserBase;
+        nextInstructions = fittedUserBase
+          ? `${fittedUserBase}\n\n${managedBlock}`
+          : preset;
+      } else {
+        nextInstructions = preset.slice(0, DUCK_AI_CUSTOM_INSTRUCTIONS_MAX_CHARS);
+      }
+    } else {
+      nextInstructions = preset.slice(0, DUCK_AI_CUSTOM_INSTRUCTIONS_MAX_CHARS);
+    }
   } else {
     nextInstructions = effectiveUserBase || undefined;
   }

@@ -187,4 +187,33 @@ describe("DuckAiCustomizeResponsesHelper", () => {
       else process.env.CODEX_WEB_GPT_DUCK_AI_AUTO_CUSTOMIZE = prev;
     }
   });
+
+  test("giữ preset và tổng additionalInstructions luôn <= 500 ký tự kể cả khi user có ghi chú dài", () => {
+    expect(DUCK_AI_CODEX_CUSTOM_INSTRUCTIONS.length).toBeLessThanOrEqual(350);
+    expect(DUCK_AI_ASSISTANT_CUSTOM_INSTRUCTIONS.length).toBeLessThanOrEqual(350);
+
+    const longUserNote = "A".repeat(400);
+    const plan = buildDuckAiCustomizationSyncPlan({
+      mode: "codex",
+      currentCustomizationRaw: JSON.stringify({
+        version: "1",
+        data: { additionalInstructions: longUserNote },
+      }),
+      currentActiveRaw: "true",
+    });
+
+    const next = JSON.parse(plan.nextCustomizationRaw);
+    expect(next.data.additionalInstructions.length).toBeLessThanOrEqual(500);
+    expect(next.data.additionalInstructions).toContain(DUCK_AI_CODEX_CUSTOM_INSTRUCTIONS);
+    expect(plan.nextBaseBackupRaw).toBe(longUserNote);
+
+    const restoredRawPlan = buildDuckAiCustomizationSyncPlan({
+      mode: "raw",
+      currentCustomizationRaw: plan.nextCustomizationRaw,
+      currentActiveRaw: "true",
+      currentBaseBackupRaw: plan.nextBaseBackupRaw,
+    });
+    const restored = JSON.parse(restoredRawPlan.nextCustomizationRaw);
+    expect(restored.data.additionalInstructions).toBe(longUserNote);
+  });
 });

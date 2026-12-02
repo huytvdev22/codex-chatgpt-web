@@ -755,4 +755,100 @@ describe("DuckAiBrowserWorker & DuckAiDomObserver", () => {
       (globalThis as { window?: unknown }).window = origWindow;
     }
   });
+
+  test("submitPrompt tự fallback sang CDP mouse click khi sendLocator.click() bị TimeoutError trên tab nền và không gửi đúp nếu đã submit", async () => {
+    const worker = new TestableDuckAiWorker();
+
+    const runScenario = async (mode: "cdp-submits" | "already-submitted-before-cdp") => {
+      let composerValue = "Xin chào từ tab nền";
+      let stopVisible = false;
+      const cdpEvents: Array<{ method: string; type?: string }> = [];
+      let cdpDetached = false;
+      let handleDisposed = false;
+
+      const fakeSendElement = {
+        evaluate: async (_fn: unknown) => ({ x: 1200, y: 740 }),
+        dispose: async () => {
+          handleDisposed = true;
+        },
+      };
+
+      const makeLocator = (kind: "composer" | "send" | "stop") => {
+        const item = {
+          isVisible: async () => {
+            if (kind === "stop") return stopVisible;
+            if (kind === "send") return composerValue.length > 0;
+            return true;
+          },
+          isEnabled: async () => kind === "send" && composerValue.length > 0,
+          inputValue: async () => composerValue,
+          focus: async () => {},
+          press: async () => {},
+          click: async () => {
+            if (kind === "send") {
+              if (mode === "already-submitted-before-cdp") {
+                composerValue = "";
+                stopVisible = true;
+              }
+              const err = new Error("Timeout 2500ms exceeded");
+              err.name = "TimeoutError";
+              throw err;
+            }
+          },
+          elementHandle: async () => fakeSendElement,
+        };
+        return {
+          count: async () => (kind === "stop" ? (stopVisible ? 1 : 0) : 1),
+          nth: () => item,
+        };
+      };
+
+      const fakeCdpSession = {
+        send: async (method: string, params?: { type?: string }) => {
+          cdpEvents.push({ method, type: params?.type });
+          if (method === "Input.dispatchMouseEvent" && params?.type === "mouseReleased") {
+            composerValue = "";
+            stopVisible = true;
+          }
+        },
+        detach: async () => {
+          cdpDetached = true;
+        },
+      };
+
+      const fakePage = {
+        context: () => ({
+          newCDPSession: async () => fakeCdpSession,
+        }),
+        locator: (selector: string) => {
+          if (selector.includes("Stop")) return makeLocator("stop");
+          if (selector.includes("Send") || selector.includes("submit")) {
+            return makeLocator("send");
+          }
+          return makeLocator("composer");
+        },
+        waitForTimeout: async () => {},
+      } as unknown as Page;
+
+      await worker.callSubmitPrompt(fakePage, { prompt: "Xin chào từ tab nền" });
+      return { composerValue, stopVisible, cdpEvents, cdpDetached, handleDisposed };
+    };
+
+    // 1. Playwright click timeout -> fallback sang CDP mouseMoved/mousePressed/mouseReleased -> gửi thành công
+    const cdpRes = await runScenario("cdp-submits");
+    expect(cdpRes.stopVisible).toBe(true);
+    expect(cdpRes.composerValue).toBe("");
+    expect(cdpRes.cdpEvents).toEqual([
+      { method: "Input.dispatchMouseEvent", type: "mouseMoved" },
+      { method: "Input.dispatchMouseEvent", type: "mousePressed" },
+      { method: "Input.dispatchMouseEvent", type: "mouseReleased" },
+    ]);
+    expect(cdpRes.cdpDetached).toBe(true);
+    expect(cdpRes.handleDisposed).toBe(true);
+
+    // 2. Nếu prompt đã được gửi trước khi CDP click chạy -> dừng ngay, không gửi đúp
+    const alreadyRes = await runScenario("already-submitted-before-cdp");
+    expect(alreadyRes.stopVisible).toBe(true);
+    expect(alreadyRes.cdpEvents).toEqual([]);
+  });
 });

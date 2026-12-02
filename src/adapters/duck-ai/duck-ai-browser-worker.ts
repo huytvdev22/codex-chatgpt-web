@@ -5,9 +5,11 @@ import {
   BaseWebBrowserWorker,
   BrowserHardTimeoutError,
   BrowserIdleTimeoutError,
+  clickWithVerifiedCdpFallback,
   type BaseBrowserRunOptions,
   type BaseBrowserTurnResult,
   type BrowserCompletionContext,
+  type VerifiedClickState,
 } from "../web/browser";
 import type { NormalizedImageAttachment } from "../web/normalization/canonical-types";
 import type { WebBrowserTurnMode } from "../web/definition";
@@ -396,6 +398,32 @@ export class DuckAiBrowserWorker extends BaseWebBrowserWorker<
 
     const submitDeadline = Date.now() + 15_000;
     let clickAttempted = false;
+    let clickOutcome = "not-attempted";
+    let lastComposerLength: number | null = null;
+    let lastErrorDetail = "";
+
+    const readComposerTrimmed = async (): Promise<string> =>
+      (
+        (await composerLocator.inputValue({ timeout: 1_500 }).catch(() => "")) ??
+        ""
+      ).trim();
+
+    const isPromptSubmitted = async (): Promise<{
+      stopVisible: boolean;
+      submitted: boolean;
+      composerLength: number;
+    }> => {
+      const stopVisible = Boolean(
+        await this.findVisibleLocator(page, DUCK_AI_SELECTORS.stopButton),
+      );
+      const composerValue = await readComposerTrimmed();
+      lastComposerLength = composerValue.length;
+      return {
+        stopVisible,
+        submitted: stopVisible || composerValue.length === 0,
+        composerLength: composerValue.length,
+      };
+    };
 
     while (Date.now() < submitDeadline) {
       if (options.signal?.aborted) {
@@ -405,23 +433,12 @@ export class DuckAiBrowserWorker extends BaseWebBrowserWorker<
         );
       }
 
-      const stopVisible = await this.findVisibleLocator(
-        page,
-        DUCK_AI_SELECTORS.stopButton,
-      );
-      const composerValue = (
-        (await composerLocator.inputValue({ timeout: 1_500 }).catch(() => "")) ??
-        ""
-      ).trim();
-
-      if (
-        Boolean(stopVisible) ||
-        (clickAttempted && composerValue.length === 0)
-      ) {
+      const state = await isPromptSubmitted();
+      if (state.stopVisible || (clickAttempted && state.composerLength === 0)) {
         return;
       }
 
-      if (!clickAttempted && composerValue.length === 0) {
+      if (!clickAttempted && state.composerLength === 0) {
         throw new Error(
           "[duck-ai-worker] Composer trống trước khi bấm nút Send.",
         );
@@ -441,12 +458,50 @@ export class DuckAiBrowserWorker extends BaseWebBrowserWorker<
         : false;
 
       if (sendLocator && canClickSend) {
-        clickAttempted = true;
-        await sendLocator
-          .click({
-            timeout: Math.max(1, Math.min(4_000, submitDeadline - Date.now())),
-          })
-          .catch(() => {});
+        const remainingMs = Math.max(1, submitDeadline - Date.now());
+        const readClickState = async (): Promise<VerifiedClickState> => {
+          const current = await isPromptSubmitted();
+          if (current.submitted) return "satisfied";
+          const currentSend = await this.findVisibleLocator(
+            page,
+            DUCK_AI_SELECTORS.sendButton,
+          );
+          const enabled = currentSend
+            ? await currentSend.isEnabled({ timeout: 300 }).catch(() => false)
+            : false;
+          return current.composerLength > 0 && enabled ? "ready" : "unsafe";
+        };
+
+        try {
+          clickOutcome = await clickWithVerifiedCdpFallback(page, sendLocator, {
+            timeoutMs: Math.min(2_500, remainingMs),
+            fallbackTimeoutMs: Math.min(3_500, remainingMs),
+            signal: options.signal,
+            readState: readClickState,
+          });
+          clickAttempted = true;
+        } catch (error) {
+          if (
+            options.signal?.aborted ||
+            (error instanceof Error && error.name === "AbortError")
+          ) {
+            throw error;
+          }
+          lastErrorDetail =
+            error instanceof Error ? error.message : String(error);
+
+          const afterError = await isPromptSubmitted();
+          if (afterError.submitted) {
+            clickAttempted = true;
+            clickOutcome = "already-satisfied";
+            return;
+          }
+
+          clickOutcome = "enter-fallback";
+          clickAttempted = true;
+          await composerLocator.focus({ timeout: 1_000 }).catch(() => {});
+          await composerLocator.press("Enter").catch(() => {});
+        }
       } else {
         const tooLongError = await page
           .evaluate(() => {
@@ -459,7 +514,9 @@ export class DuckAiBrowserWorker extends BaseWebBrowserWorker<
             "[Duck.ai] Tin nhắn vượt quá giới hạn 16.000 ký tự của Duck.ai (\"Please try a shorter message.\").",
           );
         }
+        clickOutcome = "enter-fallback";
         clickAttempted = true;
+        await composerLocator.focus({ timeout: 1_000 }).catch(() => {});
         await composerLocator.press("Enter").catch(() => {});
       }
 
@@ -467,7 +524,7 @@ export class DuckAiBrowserWorker extends BaseWebBrowserWorker<
     }
 
     throw new Error(
-      "[duck-ai-worker] Không thể xác nhận prompt đã được gửi trong 15 giây.",
+      `[duck-ai-worker] Không thể xác nhận prompt đã được gửi trong 15 giây (clickAttempted=${clickAttempted}, clickOutcome=${clickOutcome}, composerLength=${lastComposerLength ?? "unreadable"}${lastErrorDetail ? `, detail=${lastErrorDetail}` : ""}).`,
     );
   }
 
