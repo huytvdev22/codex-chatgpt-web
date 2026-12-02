@@ -144,11 +144,11 @@ Nhắc nhanh: bọc toàn bộ trong 1 codeblock chứa đúng 1 cặp \`<webRes
 export const SHORT_OUTPUT_FORMAT_ANCHOR = buildShortOutputFormatAnchor();
 
 /**
- * Lời nhắc ngắn ngay dưới yêu cầu đầu tiên ở Turn 1 (FIRST_HANDSHAKE)
- * nhằm tránh recency bias khiến chatbot web từ chối vì "không có công cụ truy cập máy".
+ * Lời nhắc ngắn theo hướng khẳng định (positive framing) đặt ngay dưới yêu cầu đầu tiên ở Turn 1,
+ * hướng dẫn chatbot web xuất thẳng `<tool_call>` thay vì bị kích hoạt phản xạ từ chối.
  */
 export const FIRST_HANDSHAKE_ACTION_ANCHOR =
-  `(Nhắc nhanh cho lượt mở đầu: bạn chỉ cần trả lời văn bản trong 1 codeblock \`<webResponse>...</webResponse>\`; nếu cần xem thư mục, đọc/sửa file hay chạy lệnh trên máy mình thì đừng từ chối là "không có quyền/công cụ truy cập", hãy xuất thẳng mẫu \`<tool_call>{"name":"exec_command","arguments":{"cmd":"..."}}</tool_call>\` hoặc \`<custom_tool_call name="apply_patch">\` bên trong \`<webResponse>\` để script trên máy mình chạy hộ rồi dán \`<tool_result>\` lại cho bạn ngay nhé.)`;
+  `(Bước thực hiện ở lượt này: bọc toàn bộ trong 1 codeblock \`<webResponse>...</webResponse>\`; khi cần đọc file, xem thư mục hoặc chạy lệnh trên máy mình, hãy xuất thẳng khối \`<tool_call>{"name":"exec_command","arguments":{"cmd":"..."}}</tool_call>\` hoặc \`<custom_tool_call name="apply_patch">\` để ứng dụng trên máy mình thực thi trực tiếp và gửi lại \`<tool_result>\` ở lượt tiếp theo.)`;
 
 export function buildShortOutputFormatPlanAnchor(): string {
   return `---
