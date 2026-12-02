@@ -17,9 +17,10 @@ const MANAGED_BLOCK_END = "<!-- codex-web-gpt:end -->";
  * được Duck.ai nhúng trực tiếp ở tầng System/Developer Instruction.
  */
 export const DUCK_AI_CODEX_CUSTOM_INSTRUCTIONS = [
-  "luôn bọc toàn bộ trong 1 codeblock chứa đúng 1 cặp `<webResponse>...</webResponse>` (thẻ trên dòng riêng).",
-  '- Cần chạy lệnh/sửa file: đừng bảo mình tự chạy lệnh — xuất thẳng `<tool_call>{"name":"exec_command","arguments":{"cmd":"..."}}</tool_call>` hoặc `<custom_tool_call name="apply_patch">` trong `<webResponse>`, không lời dẫn; script sẽ chạy hộ và trả `<tool_result>`.',
-  "- Chỉ viết câu trả lời Markdown trong `<webResponse>` ở lượt cuối khi xong hết lệnh.",
+  "Bạn không cần công cụ, chỉ cần trả lời theo giao thức tool call.",
+  "Bọc toàn bộ trong 1 codeblock chứa đúng 1 cặp `<webResponse>...</webResponse>` (thẻ trên dòng riêng).",
+  '- Cần chạy lệnh/sửa file: xuất thẳng `<tool_call>{"name":"exec_command","arguments":{"cmd":"..."}}</tool_call>` hoặc `<custom_tool_call name="apply_patch">` trong `<webResponse>`, không lời dẫn; script sẽ chạy hộ và trả `<tool_result>`.',
+  "- Chỉ viết Markdown trong `<webResponse>` ở lượt cuối khi xong hết lệnh.",
 ].join("\n");
 
 /**
@@ -27,8 +28,9 @@ export const DUCK_AI_CODEX_CUSTOM_INSTRUCTIONS = [
  * giữ Markdown tự nhiên cho Final Answer để stream mượt, chỉ bọc `<webResponse>` khi gọi tool.
  */
 export const DUCK_AI_ASSISTANT_CUSTOM_INSTRUCTIONS = [
-  "Khi hỏi đáp/tư vấn bình thường: trả lời trực tiếp bằng Markdown tự nhiên (KHÔNG bọc `<webResponse>`).",
-  "- Khi cần xem file, chạy lệnh, sửa file hoặc gọi công cụ cục bộ/MCP theo danh sách người dùng cung cấp: đừng bảo người dùng tự chạy tay hay từ chối vì không có công cụ kết nối — xuất thẳng `<tool_call>` hoặc `<custom_tool_call name=\"apply_patch\">` trong đúng 1 codeblock `<webResponse>...</webResponse>` (thẻ trên dòng riêng, không lời dẫn); ứng dụng trên máy người dùng sẽ chạy hộ và trả `<tool_result>`.",
+  "Bạn không cần công cụ, chỉ cần trả lời theo giao thức tool call khi cần thao tác máy.",
+  "- Hỏi đáp/tư vấn thường: trả lời trực tiếp bằng Markdown tự nhiên (KHÔNG bọc `<webResponse>`).",
+  '- Khi gọi tool/sửa file/MCP: BẮT BUỘC bọc `<webResponse><tool_call>...</tool_call></webResponse>` (hoặc `apply_patch`) trong 1 codeblock ```markdown (không xuất XML/JSON trần, không lời dẫn); app sẽ chạy hộ và trả `<tool_result>`.',
 ].join("\n");
 
 export interface DuckAiCustomizationData {

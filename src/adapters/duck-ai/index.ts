@@ -52,6 +52,7 @@ import {
   selectPreferredDuckAiResponse,
 } from "./duck-ai-clipboard-salvage";
 import {
+  detectDuckAiDailyLimitError,
   DuckAiDomObserver,
   parseDuckAiConversationLimitPercent,
   restoreWebResponseOpeningTagFromCodeHeader,
@@ -91,6 +92,7 @@ export {
   selectPreferredDuckAiResponse,
 };
 export {
+  detectDuckAiDailyLimitError,
   DuckAiDomObserver,
   parseDuckAiConversationLimitPercent,
   restoreWebResponseOpeningTagFromCodeHeader,

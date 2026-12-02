@@ -11,7 +11,6 @@ import {
   PLAN_SURVEY_CONTINUATION_PROMPT,
   SHORT_OUTPUT_FORMAT_ANCHOR,
   SHORT_OUTPUT_FORMAT_PLAN_ANCHOR,
-  FIRST_HANDSHAKE_ACTION_ANCHOR,
   PURE_CONVERSATION_ANCHOR,
   STRUCTURED_JSON_OUTPUT_ANCHOR,
   WEB_IMAGE_ATTACHMENT_HINT,
@@ -143,49 +142,56 @@ export class ConversationScenarioBuilder {
       }
 
       case "FIRST_HANDSHAKE": {
-        // Turn 1: Thỏa thuận ban đầu, giới thiệu script cầu nối và toàn bộ kho công cụ
+        // Turn 1 (User-first): Đặt yêu cầu thật của người dùng lên dòng đầu tiên để tránh model nhẹ
+        // phân loại nhầm là system-override wrapper; nối ngay sau là giao thức cầu nối gọn nhẹ + môi trường + catalog lệnh,
+        // còn ngữ cảnh tham khảo dài (rules, personalization, skills, history) đặt xuống dưới cùng.
         openingSection = input.fullToolProtocol || UNIFIED_TOOL_PROTOCOL;
-        sections.push(openingSection);
-        sections.push(input.actionContractText);
 
-        const projectContext: string[] = [];
-        if (input.isPlanMode) {
-          projectContext.push(PLAN_MODE_PROMPT);
-        } else if (input.isImplementingPlan) {
-          projectContext.push(IMPLEMENT_PLAN_PROMPT);
+        if (input.includeUserInstruction !== false && input.userInstructionText) {
+          sections.push(input.userInstructionText);
+        }
+        if (input.hasImages) {
+          sections.push(WEB_IMAGE_ATTACHMENT_HINT);
+        }
+        if (input.selectedSkillsText) {
+          sections.push(input.selectedSkillsText);
         }
 
+        sections.push(openingSection);
+        if (input.includeEnvironment !== false && input.environmentText) {
+          sections.push(input.environmentText);
+        }
+        if (input.actionContractText) {
+          sections.push(input.actionContractText);
+        }
+
+        if (input.isPlanMode) {
+          sections.push(PLAN_MODE_PROMPT);
+        } else if (input.isImplementingPlan) {
+          sections.push(IMPLEMENT_PLAN_PROMPT);
+        }
+
+        const projectContext: string[] = [];
         if (input.systemPromptText) projectContext.push(input.systemPromptText);
-        if (input.environmentText) projectContext.push(input.environmentText);
         if (input.developerRulesText) projectContext.push(input.developerRulesText);
         if (input.personalizationText) projectContext.push(input.personalizationText);
         if (input.workspaceMemoryHintText) projectContext.push(input.workspaceMemoryHintText);
         if (input.availableSkillsText) projectContext.push(input.availableSkillsText);
+        if (input.priorHistoryText) projectContext.push(input.priorHistoryText);
+        if (input.toolResultsText) {
+          if (input.hasApplyPatchError) {
+            projectContext.push(APPLY_PATCH_ERROR_RECOVERY_HINT);
+          }
+          projectContext.push(input.toolResultsText);
+        }
 
         if (projectContext.length > 0) {
           sections.push(projectContext.join("\n\n"));
         }
 
-        const taskBlocks: string[] = [];
-        if (input.priorHistoryText) taskBlocks.push(input.priorHistoryText);
-        if (input.toolResultsText) {
-          if (input.hasApplyPatchError) {
-            taskBlocks.push(APPLY_PATCH_ERROR_RECOVERY_HINT);
-          }
-          taskBlocks.push(input.toolResultsText);
-        }
-        if (input.selectedSkillsText) taskBlocks.push(input.selectedSkillsText);
-        if (input.userInstructionText) taskBlocks.push(input.userInstructionText);
-        if (input.hasImages) taskBlocks.push(WEB_IMAGE_ATTACHMENT_HINT);
-
-        // Đặt nhắc ngắn chống từ chối ngay cuối Turn 1 (sau userInstructionText) để tránh recency bias
-        // khiến chatbot web quên đoạn giới thiệu script cầu nối ở đầu prompt; Plan Mode giữ anchor riêng.
         if (input.isPlanMode) {
-          taskBlocks.push(SHORT_OUTPUT_FORMAT_PLAN_ANCHOR);
-        } else if (input.actionContractText?.trim()) {
-          taskBlocks.push(FIRST_HANDSHAKE_ACTION_ANCHOR);
+          sections.push(SHORT_OUTPUT_FORMAT_PLAN_ANCHOR);
         }
-        sections.push(taskBlocks.join("\n\n"));
         break;
       }
 

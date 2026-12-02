@@ -61,7 +61,12 @@ export const DUCK_AI_SELECTORS = {
   /** Nút tóm tắt & tiếp tục khi cuộc trò chuyện Duck.ai chạm giới hạn độ dài tối đa */
   summarizeAndContinueButton: 'button:has-text("Summarize and Continue")',
 
+  /** Nút trên thẻ hỏi chia sẻ vị trí ("Use your approximate location for more accurate results?") */
+  locationUseButton: 'button[aria-label="Use Location"]',
+  locationDeclineButton: 'button[aria-label="Don\'t Use"]',
+
   /** Vùng thông báo trạng thái & cảnh báo lỗi */
+  usageLimitBanner: '[data-testid="UsageLimitBanner"]',
   liveRegion: '[aria-live="polite"]',
   errorBanner: '[role="alert"], [role="status"]',
 } as const;

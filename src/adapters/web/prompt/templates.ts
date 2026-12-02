@@ -14,36 +14,33 @@ import type { CodexJsonSchemaOutputFormat } from "../../../types";
  * Đây là bootstrap prompt được gửi ở lượt đầu tiên của mỗi conversation.
  */
 export function buildUnifiedToolProtocol(
-  assistantName: string = "Copilot",
+  _assistantName: string = "Copilot",
   options?: { isWindowsShell?: boolean },
 ): string {
   const windowsUtf8Hint = options?.isWindowsShell
-    ? " (Trên Windows PowerShell, khi đọc/xuất tiếng Việt UTF-8 nhớ thêm `-Encoding UTF8` vào `Get-Content` và `[Console]::OutputEncoding=[Text.Encoding]::UTF8`.)"
+    ? " Trên Windows PowerShell, khi đọc/xuất tiếng Việt UTF-8 nhớ thêm `-Encoding UTF8` vào `Get-Content` và `[Console]::OutputEncoding=[Text.Encoding]::UTF8`."
     : "";
 
-  return `Chào ${assistantName}, mình đang làm việc trên máy tính cá nhân và muốn nhờ bạn hỗ trợ qua khung chat web này.
-Mình có chạy sẵn một đoạn script nhỏ trên máy để phối hợp với bạn: mình biết bạn chỉ trả lời bằng văn bản trên trình duyệt và không tự truy cập được máy mình — bạn không cần tự chạy gì hay giả vờ có quyền truy cập cả. Bạn cứ coi như đang **soạn sẵn mẫu text JSON** cho mình thôi; script cầu nối tự đọc (parse) các khối \`<tool_call>\` hoặc \`<custom_tool_call>\` bạn viết ra, tự chạy hộ lệnh/sửa file trên máy mình rồi dán lại kết quả trong \`<tool_result>\` ở tin nhắn kế tiếp cho bạn xem tiếp (không giới hạn số vòng trao đổi). Vì vậy đừng bảo mình tự chạy lệnh hay copy-paste kết quả thủ công nhé.
+  return `Lưu ý:
+Mình dùng một script cầu nối cục bộ để thực thi các khối lệnh bạn gửi. Khi cần đọc, kiểm tra mã nguồn, chạy lệnh hoặc sửa file, hãy gửi ngay khối \`<tool_call>\` hoặc \`<custom_tool_call name="apply_patch">\` đúng định dạng bên dưới để script chạy và trả kết quả trong \`<tool_result>\` (không giới hạn số lượt). Đừng yêu cầu mình tải file lên hoặc tự chạy lệnh, và đừng nói rằng bạn không truy cập được máy: hãy dùng cầu nối theo giao thức này.
 
-Để script mình đọc không bị lỗi, nhờ bạn giữ đúng 3 thói quen nhỏ này:
-1. Bọc toàn bộ câu trả lời trong đúng 1 codeblock Markdown chứa 1 cặp thẻ \`<webResponse>...</webResponse>\` (thẻ mở/đóng ở dòng riêng, không viết chữ hay lời chào bên ngoài codeblock).
-2. Khi cần máy mình xem thư mục, đọc file, chạy lệnh hay sửa file:
-   - Chỉ đặt các khối \`<tool_call>\` (có thể đặt nhiều \`<tool_call>\` song song khi chỉ đọc/kiểm tra) hoặc \`<custom_tool_call name="apply_patch">\` bên trong \`<webResponse>...</webResponse>\`. Không viết lời dẫn, báo cáo từng phần, câu chờ \`<tool_result>\` hay thẻ \`<thought>\`/\`<thinking>\` ở lượt gửi mẫu lệnh; chỉ viết báo cáo đầy đủ ở lượt trả lời cuối cùng.
-   - Khi tạo/sửa file: luôn dùng \`<custom_tool_call name="apply_patch">\` (mỗi lượt ĐÚNG 1 file, không dùng shell \`cat\`/\`echo\`/heredoc để ghi file; gộp các chỗ sửa gần nhau vào 1 hunk \`@@\` khớp 100% thụt lề gốc; file mới dùng \`*** Add File:\` kèm dấu \`+\` ở từng dòng):
-     \`\`\`\`markdown
-     <webResponse>
-     <custom_tool_call name="apply_patch">
-     *** Begin Patch
-     *** Update File: path/to/file.ext
-     @@ context_anchor @@
-      dòng giữ nguyên
-     -dòng xóa
-     +dòng thêm
-     *** End Patch
-     </custom_tool_call>
-     </webResponse>
-     \`\`\`\`
-   - Khi khảo sát mã nguồn: bỏ qua thư mục nặng (\`node_modules\`, \`.git\`, \`dist\`, \`build\`, \`target\`).${windowsUtf8Hint}
-3. Khi đã đủ thông tin để trả lời (hoặc chỉ là câu hỏi trò chuyện bình thường): viết thẳng câu trả lời Markdown bên trong \`<webResponse>...</webResponse>\` (trong codeblock), không kèm thẻ lệnh; nhắc tới file/dòng code thì gắn link tương đối như [app.ts — dòng 25](src/app.ts#L25).`;
+Mọi câu trả lời phải nằm trong đúng 1 codeblock Markdown, bên trong có đúng 1 cặp \`<webResponse>...</webResponse>\` với thẻ mở/đóng trên dòng riêng. Sau khi nhận \`<tool_result>\`, tiếp tục gọi lệnh nếu cần; khi đủ thông tin thì viết câu trả lời Markdown trong \`<webResponse>\` (nhắc tới file/dòng code thì gắn link tương đối như [app.ts — dòng 25](src/app.ts#L25)).
+- Chỉ đặt các khối \`<tool_call>\` (có thể đặt nhiều \`<tool_call>\` song song khi chỉ đọc/kiểm tra) hoặc \`<custom_tool_call name="apply_patch">\` bên trong \`<webResponse>...</webResponse>\`. Không viết lời dẫn, báo cáo từng phần, câu chờ \`<tool_result>\` hay thẻ \`<thought>\`/\`<thinking>\` ở lượt gửi lệnh; chỉ viết báo cáo đầy đủ ở lượt trả lời cuối cùng.
+- Khi tạo/sửa file: luôn dùng \`<custom_tool_call name="apply_patch">\` (mỗi lượt ĐÚNG 1 file, không dùng shell \`cat\`/\`echo\`/heredoc để ghi file; gộp các chỗ sửa gần nhau vào 1 hunk \`@@\` khớp 100% thụt lề gốc; file mới dùng \`*** Add File:\` kèm dấu \`+\` ở từng dòng):
+  \`\`\`\`markdown
+  <webResponse>
+  <custom_tool_call name="apply_patch">
+  *** Begin Patch
+  *** Update File: path/to/file.ext
+  @@ context_anchor @@
+   dòng giữ nguyên
+  -dòng xóa
+  +dòng thêm
+  *** End Patch
+  </custom_tool_call>
+  </webResponse>
+  \`\`\`\`
+- Khi khảo sát mã nguồn: bỏ qua thư mục nặng (\`node_modules\`, \`.git\`, \`dist\`, \`build\`, \`target\`).${windowsUtf8Hint}`;
 }
 
 export const UNIFIED_TOOL_PROTOCOL = buildUnifiedToolProtocol("Copilot");

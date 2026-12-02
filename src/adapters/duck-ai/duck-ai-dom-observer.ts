@@ -86,8 +86,34 @@ export interface DuckAiObserverRuntimeState {
   pendingStatus: DuckAiDomStatus | null;
 }
 
+const DUCK_AI_DAILY_LIMIT_REGEX =
+  /daily\s+(?:usage\s+)?limit\s+reached|reached\s+(?:the|your)\s+daily\s+(?:usage\s+)?limit|daily\s+usage\s+limit/i;
+
+/**
+ * Nhận diện thông báo hết hạn mức ngày của Duck.ai (banner `Daily limit reached • Resets in ...`
+ * hoặc thẻ inline `Oops... Daily usage limit reached. You can continue this chat after ...`).
+ * Chỉ khớp văn bản ngắn không chứa code block hay `<webResponse>` / `<tool_call>`.
+ */
+export function detectDuckAiDailyLimitError(rawText: string): string {
+  const normalized = rawText
+    .replace(/\s+/g, " ")
+    .replace(/^Oops\.\.\.\s*/i, "")
+    .replace(/\s*Learn more\.?$/i, "")
+    .trim();
+  if (
+    !normalized ||
+    normalized.length > 400 ||
+    normalized.includes("<webResponse") ||
+    normalized.includes("<tool_call") ||
+    normalized.includes("```")
+  ) {
+    return "";
+  }
+  return DUCK_AI_DAILY_LIMIT_REGEX.test(normalized) ? normalized : "";
+}
+
 const DUCK_AI_WEB_ERROR_REGEX =
-  /rate limit|daily limit|too many requests|something went wrong|error occurred|try again later|temporarily unavailable|blocked|captcha/i;
+  /rate limit|daily limit|daily usage limit|too many requests|something went wrong|error occurred|try again later|temporarily unavailable|blocked|captcha/i;
 
 /**
  * Quan sát DOM câu trả lời trên Duck.ai (`https://duck.ai/`):
@@ -105,6 +131,75 @@ export class DuckAiDomObserver {
       lastStreamSnapshotAt: 0,
       pendingStatus: null,
     };
+  }
+
+  public async detectVisibleDailyLimitError(page: Page): Promise<string> {
+    const candidate = await page
+      .evaluate((selectors) => {
+        const isElementVisible = (el: Element): boolean => {
+          const rect = el.getBoundingClientRect();
+          if (rect.width <= 0 || rect.height <= 0) return false;
+          const style = window.getComputedStyle(el);
+          return style.display !== "none" && style.visibility !== "hidden";
+        };
+
+        const cleanText = (raw: string): string =>
+          raw
+            .replace(/\s+/g, " ")
+            .replace(/^Oops\.\.\.\s*/i, "")
+            .replace(/\s*Learn more\.?$/i, "")
+            .trim();
+
+        let bannerText = "";
+        for (const banner of document.querySelectorAll<HTMLElement>(
+          `${selectors.usageLimitBanner}, ${selectors.errorBanner}`,
+        )) {
+          if (!isElementVisible(banner)) continue;
+          const text = cleanText(banner.innerText || banner.textContent || "");
+          if (
+            text &&
+            text.length <= 320 &&
+            !/<webResponse|<tool_call|```/.test(text) &&
+            /daily\s+(?:usage\s+)?limit\s+reached|daily\s+usage\s+limit/i.test(text)
+          ) {
+            bannerText = text;
+            break;
+          }
+        }
+
+        let inlineDetail = "";
+        for (const el of document.querySelectorAll<HTMLElement>(
+          "main div, main p, [role=\"alert\"], [role=\"status\"]",
+        )) {
+          if (!isElementVisible(el)) continue;
+          if (el.closest("pre, code")) continue;
+          const text = cleanText(el.innerText || el.textContent || "");
+          if (
+            !text ||
+            text.length > 320 ||
+            /<webResponse|<tool_call|```/.test(text)
+          ) {
+            continue;
+          }
+          if (/daily\s+usage\s+limit\s+reached|you can continue this chat after/i.test(text)) {
+            if (!inlineDetail || text.length < inlineDetail.length) {
+              inlineDetail = text;
+            }
+          }
+        }
+
+        if (inlineDetail && bannerText) {
+          const resetsMatch = /resets\s+in\s+[^•\n]+/i.exec(bannerText);
+          if (resetsMatch && !/resets\s+in/i.test(inlineDetail)) {
+            return `${inlineDetail} (${resetsMatch[0].trim()})`;
+          }
+          return inlineDetail;
+        }
+        return inlineDetail || bannerText;
+      }, DUCK_AI_SELECTORS)
+      .catch(() => "");
+
+    return detectDuckAiDailyLimitError(candidate || "");
   }
 
   public async captureBaseline(page: Page): Promise<DuckAiResponseBaseline> {
@@ -196,20 +291,51 @@ export class DuckAiDomObserver {
         const responseCompleteAnnouncement = /response complete/i.test(liveText);
 
         let detectedWebError = "";
+        let inlineLimitDetail = "";
         for (const banner of document.querySelectorAll<HTMLElement>(
-          selectors.errorBanner,
+          `${selectors.usageLimitBanner}, ${selectors.errorBanner}`,
         )) {
           if (!isElementVisible(banner)) continue;
           const text = (banner.innerText || banner.textContent || "").trim();
           if (
             text &&
-            /rate limit|daily limit|too many requests|something went wrong|error occurred|try again later|temporarily unavailable|blocked|captcha/i.test(
+            /rate limit|daily limit|daily usage limit|too many requests|something went wrong|error occurred|try again later|temporarily unavailable|blocked|captcha/i.test(
               text,
             )
           ) {
             detectedWebError = text.replace(/\s+/g, " ").slice(0, 300);
             break;
           }
+        }
+
+        for (const el of document.querySelectorAll<HTMLElement>(
+          "main div, main p",
+        )) {
+          if (!isElementVisible(el)) continue;
+          if (el.closest("pre, code")) continue;
+          const text = (el.innerText || el.textContent || "")
+            .replace(/\s+/g, " ")
+            .replace(/^Oops\.\.\.\s*/i, "")
+            .replace(/\s*Learn more\.?$/i, "")
+            .trim();
+          if (
+            text &&
+            text.length <= 320 &&
+            !/<webResponse|<tool_call|```/.test(text) &&
+            /daily\s+usage\s+limit\s+reached|you can continue this chat after/i.test(text)
+          ) {
+            if (!inlineLimitDetail || text.length < inlineLimitDetail.length) {
+              inlineLimitDetail = text;
+            }
+          }
+        }
+
+        if (inlineLimitDetail) {
+          const resetsMatch = /resets\s+in\s+[^•\n]+/i.exec(detectedWebError);
+          detectedWebError =
+            resetsMatch && !/resets\s+in/i.test(inlineLimitDetail)
+              ? `${inlineLimitDetail} (${resetsMatch[0].trim()})`
+              : inlineLimitDetail;
         }
 
         const assistantHeadings = Array.from(

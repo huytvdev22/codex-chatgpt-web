@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import type { Page } from "playwright-core";
 import {
   clampDuckAiPromptLength,
+  detectDuckAiDailyLimitError,
   DUCK_AI_COMPOSER_SAFE_MAX_CHARS,
   DUCK_AI_SELECTORS,
   DuckAiBrowserWorker,
@@ -12,7 +13,9 @@ import {
   type DuckAiResponseBaseline,
 } from "../src/adapters/duck-ai";
 import { BaseWebBrowserWorker } from "../src/adapters/web/browser";
+import { classifyRuntimeDiagnosticError } from "../src/adapters/web/diagnostics/runtime-error-classifier";
 import { parseStrictWebResponse } from "../src/adapters/web/protocol";
+import { classifyError, httpStatusFromTerminalError } from "../src/lib/errors";
 
 class TestableDuckAiWorker extends DuckAiBrowserWorker {
   public async callNavigate(
@@ -1232,5 +1235,189 @@ describe("DuckAiBrowserWorker & DuckAiDomObserver", () => {
       contextTokens: 32_000,
       source: "duck-ai-dom",
     });
+  });
+
+  test("dismissLocationPromptIfVisible tự động bấm Don't Use khi thẻ vị trí hiển thị và trả false khi không có", async () => {
+    const worker = new DuckAiBrowserWorker();
+    let visible = false;
+    let clicked = false;
+
+    const fakePage = {
+      async evaluate<T, A>(fn: (arg: A) => T, arg: A): Promise<T> {
+        const prevDocument = (globalThis as Record<string, unknown>).document;
+        const useBtn = { label: "Use Location" };
+        const declineBtn = {
+          disabled: false,
+          getBoundingClientRect: () => ({ width: visible ? 88 : 0, height: visible ? 32 : 0 }),
+          parentElement: {
+            querySelector: (sel: string) =>
+              sel === DUCK_AI_SELECTORS.locationUseButton && visible ? useBtn : null,
+          },
+          click: () => {
+            clicked = true;
+            visible = false;
+          },
+        };
+        (globalThis as Record<string, unknown>).document = {
+          querySelectorAll: (sel: string) =>
+            sel === DUCK_AI_SELECTORS.locationDeclineButton && visible ? [declineBtn] : [],
+        };
+        try {
+          return fn(arg);
+        } finally {
+          (globalThis as Record<string, unknown>).document = prevDocument;
+        }
+      },
+      locator: (sel: string) => ({
+        count: async () =>
+          sel === DUCK_AI_SELECTORS.locationDeclineButton && visible ? 1 : 0,
+        nth: () => ({
+          isVisible: async () => visible,
+          click: async () => {
+            clicked = true;
+            visible = false;
+          },
+          boundingBox: async () => (visible ? { x: 10, y: 10, width: 88, height: 32 } : null),
+        }),
+      }),
+    } as unknown as Page;
+
+    // 1. Không hiển thị thẻ hỏi vị trí -> trả false
+    expect(await worker.dismissLocationPromptIfVisible(fakePage)).toBe(false);
+    expect(clicked).toBe(false);
+
+    // 2. Có thẻ hỏi vị trí -> tự động bấm Don't Use và trả true
+    visible = true;
+    expect(await worker.dismissLocationPromptIfVisible(fakePage)).toBe(true);
+    expect(clicked).toBe(true);
+    expect(visible).toBe(false);
+  });
+
+  test("navigate vẫn về trang chủ Duck.ai khi isNewConversation=true dù launcherReused=true và đang ở ?chatID= cũ", async () => {
+    const worker = new TestableDuckAiWorker();
+    const gotoCalls: string[] = [];
+    let currentUrl = "https://duck.ai/?chatID=old-chat-12345678";
+
+    const fakePage = {
+      url: () => currentUrl,
+      goto: async (url: string) => {
+        gotoCalls.push(url);
+        currentUrl = url;
+      },
+    } as unknown as Page;
+
+    await worker.callNavigate(fakePage, {
+      prompt: "hi",
+      launcherReused: true,
+      isNewConversation: true,
+    });
+    expect(gotoCalls).toEqual(["https://duck.ai/"]);
+    expect(currentUrl).toBe("https://duck.ai/");
+  });
+
+  test("detectDuckAiDailyLimitError nhận diện banner và thẻ inline, bỏ qua nội dung kỹ thuật hoặc <webResponse>", () => {
+    expect(detectDuckAiDailyLimitError("Daily limit reached • Resets in 12h")).toBe(
+      "Daily limit reached • Resets in 12h",
+    );
+    expect(
+      detectDuckAiDailyLimitError(
+        "Oops... Daily usage limit reached. You can continue this chat after Dec 3, 2026, 7:00 AM. Learn more",
+      ),
+    ).toBe(
+      "Daily usage limit reached. You can continue this chat after Dec 3, 2026, 7:00 AM.",
+    );
+
+    // Không bắt nhầm nội dung code hoặc bọc trong <webResponse>
+    expect(
+      detectDuckAiDailyLimitError(
+        "<webResponse>\nDaily usage limit reached test\n</webResponse>",
+      ),
+    ).toBe("");
+    expect(
+      detectDuckAiDailyLimitError(
+        `\`\`\`ts\nconst msg = "Daily usage limit reached";\n\`\`\``,
+      ),
+    ).toBe("");
+  });
+
+  test("assertNotAtDailyLimit phát hiện UsageLimitBanner + inline Daily usage limit và classify sang insufficient_quota (429)", async () => {
+    const worker = new TestableDuckAiWorker();
+
+    const makeFakeNode = (text: string, insideCode = false) => ({
+      innerText: text,
+      textContent: text,
+      getBoundingClientRect: () => ({ width: 320, height: 32 }),
+      closest: (sel: string) => (insideCode && sel.includes("pre") ? {} : null),
+    });
+
+    const bannerNode = makeFakeNode("Daily limit reached • Resets in 12h");
+    const inlineNode = makeFakeNode(
+      "Oops... Daily usage limit reached. You can continue this chat after Dec 3, 2026, 7:00 AM. Learn more",
+    );
+
+    const fakePage = {
+      async evaluate<T, A>(fn: (arg: A) => T, arg: A): Promise<T> {
+        const prevDocument = (globalThis as Record<string, unknown>).document;
+        const prevWindow = (globalThis as Record<string, unknown>).window;
+        (globalThis as Record<string, unknown>).window = {
+          getComputedStyle: () => ({ display: "block", visibility: "visible" }),
+        };
+        (globalThis as Record<string, unknown>).document = {
+          querySelectorAll: (sel: string) => {
+            if (sel.includes(DUCK_AI_SELECTORS.usageLimitBanner)) return [bannerNode];
+            if (sel.includes("main div")) return [inlineNode];
+            return [];
+          },
+        };
+        try {
+          return fn(arg);
+        } finally {
+          (globalThis as Record<string, unknown>).document = prevDocument;
+          (globalThis as Record<string, unknown>).window = prevWindow;
+        }
+      },
+      locator: () => ({
+        count: async () => 1,
+        nth: () => ({
+          isVisible: async () => true,
+        }),
+      }),
+    } as unknown as Page;
+
+    let caughtMessage = "";
+    try {
+      await worker.callPrepareProvider(fakePage, { prompt: "chụp ảnh" });
+    } catch (error) {
+      caughtMessage = error instanceof Error ? error.message : String(error);
+    }
+
+    expect(caughtMessage).toContain("[Duck.ai Web Error]");
+    expect(caughtMessage).toContain(
+      "Daily usage limit reached. You can continue this chat after Dec 3, 2026, 7:00 AM.",
+    );
+    expect(caughtMessage).toContain("Resets in 12h");
+
+    const classified = classifyError(500, "upstream_error", `[Duck.ai] ${caughtMessage}`);
+    expect(classified.code).toBe("insufficient_quota");
+    expect(classified.type).toBe("insufficient_quota");
+    expect(httpStatusFromTerminalError(classified)).toBe(429);
+
+    const bannerClassified = classifyError(
+      500,
+      "upstream_error",
+      "[Duck.ai] [Duck.ai Web Error] Daily limit reached • Resets in 12h",
+    );
+    expect(bannerClassified.code).toBe("insufficient_quota");
+    expect(httpStatusFromTerminalError(bannerClassified)).toBe(429);
+
+    const diag = classifyRuntimeDiagnosticError(new Error(caughtMessage));
+    expect(diag?.category).toBe("quota");
+    expect(diag?.errorCode).toBe("INSUFFICIENT_QUOTA");
+
+    const bannerDiag = classifyRuntimeDiagnosticError(
+      new Error("[Duck.ai Web Error] Daily limit reached • Resets in 12h"),
+    );
+    expect(bannerDiag?.category).toBe("quota");
+    expect(bannerDiag?.errorCode).toBe("INSUFFICIENT_QUOTA");
   });
 });

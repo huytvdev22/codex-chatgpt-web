@@ -358,7 +358,7 @@ export class WebPromptCompiler {
 
     let environmentText = "";
     if (normalized.environmentContext) {
-      environmentText = `Môi trường làm việc hiện tại trên máy mình:\n${normalized.environmentContext}`;
+      environmentText = `Môi trường làm việc:\n${normalized.environmentContext}`;
     }
 
     let systemInstructionsContent = "";
@@ -431,10 +431,8 @@ export class WebPromptCompiler {
 
     let userInstructionText = "";
     if (normalized.latestUserInstruction) {
-      if (!structuredOutputFormat && !isNewConversation && !hasToolResults && !isPlanMode && !isImplementingPlan) {
+      if (!structuredOutputFormat && !hasToolResults && !isPlanMode && !isImplementingPlan) {
         userInstructionText = normalized.latestUserInstruction;
-      } else if (!structuredOutputFormat && isNewConversation) {
-        userInstructionText = `Mở đầu câu chuyện, yêu cầu của mình là:\n${normalized.latestUserInstruction}`;
       } else {
         userInstructionText = `Yêu cầu hiện tại của mình:\n${normalized.latestUserInstruction}`;
       }

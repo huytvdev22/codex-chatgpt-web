@@ -107,10 +107,23 @@ function compactShortDescription(tool: NormalizedTool): string {
   return base.length > 110 ? `${base.slice(0, 109).trimEnd()}…` : base;
 }
 
+const MAX_DEFERRED_DESC_CHARS = 60;
+
 function formatDeferredNamespaceEntry(entry: string): string {
   const trimmed = entry.trim();
-  if (trimmed === "mcp__assistant_telegram") {
-    return "mcp__assistant_telegram (gửi file/ảnh & đề xuất thêm MCP trên Telegram: telegram_send_file, telegram_send_photo, telegram_propose_mcp_server)";
+  const colonIdx = trimmed.indexOf(":");
+  const serverName = (colonIdx > 0 ? trimmed.slice(0, colonIdx) : trimmed).trim();
+  if (serverName === "mcp__assistant_telegram") {
+    return "mcp__assistant_telegram (telegram_send_file, telegram_send_photo, telegram_propose_mcp_server)";
+  }
+  if (serverName === "mcp__agent_desktop") {
+    return "mcp__agent_desktop (chụp màn hình & điều khiển app desktop)";
+  }
+  if (colonIdx > 0) {
+    const desc = trimmed.slice(colonIdx + 1).replace(/\s+/g, " ").trim();
+    if (desc.length > MAX_DEFERRED_DESC_CHARS) {
+      return `${serverName}: ${desc.slice(0, MAX_DEFERRED_DESC_CHARS).trimEnd()}…`;
+    }
   }
   return trimmed;
 }
@@ -151,7 +164,7 @@ export class AssistantToolCatalogRenderer {
       else extendedTools.push(tool);
     }
 
-    const lines: string[] = ["Các mẫu text lệnh app trên máy mình nhận diện được:"];
+    const lines: string[] = ["Các lệnh cầu nối hỗ trợ:"];
     for (const tool of coreTools) {
       const wireName = tool.identity.qualifiedName || tool.identity.name;
       const allowedParams =
@@ -175,7 +188,7 @@ export class AssistantToolCatalogRenderer {
       .map(formatDeferredNamespaceEntry);
     if (cleanDeferred.length > 0) {
       lines.push(
-        `- Deferred (gọi tool_search với 1 tên server mỗi lần để mở khóa, vd "assistant_telegram"): ${cleanDeferred.join("; ")}`,
+        `- Deferred (mở khóa qua tool_search, 1 server/lần): ${cleanDeferred.join("; ")}`,
       );
     }
 

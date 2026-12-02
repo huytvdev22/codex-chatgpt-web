@@ -79,8 +79,15 @@ describe("M365 & ChatGPT Web AGENTS.md Instructions Extraction Tests", () => {
     expect(compileResult.finalPrompt).toContain("Một số quy ước làm việc trong dự án của mình:");
     expect(compileResult.finalPrompt).toContain("TodoDay is a simple todo web app");
     expect(compileResult.finalPrompt).toContain("Luôn kiểm tra file trước khi sửa");
-    expect(compileResult.finalPrompt).toContain("Môi trường làm việc hiện tại trên máy mình:");
+    expect(compileResult.finalPrompt).toContain("Môi trường làm việc:");
     expect(compileResult.finalPrompt).toContain("[Yêu cầu cụ thể của mình]:\nxin chào");
+    // Turn 1 User-first: yêu cầu người dùng đứng trước Lưu ý giao thức, và Lưu ý đứng trước quy ước dự án
+    expect(compileResult.finalPrompt.indexOf("xin chào")).toBeLessThan(
+      compileResult.finalPrompt.indexOf("Lưu ý:"),
+    );
+    expect(compileResult.finalPrompt.indexOf("Lưu ý:")).toBeLessThan(
+      compileResult.finalPrompt.indexOf("Một số quy ước làm việc trong dự án của mình:"),
+    );
   });
 
   test("Trích xuất AGENTS.md khi Codex gửi role developer riêng biệt", () => {
