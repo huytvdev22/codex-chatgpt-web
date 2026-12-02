@@ -42,6 +42,7 @@ export function classifyRuntimeDiagnosticError(
     lower.includes("insufficient_quota") ||
     lower.includes("quota exceeded") ||
     lower.includes("usage limit") ||
+    lower.includes("daily limit") ||
     lower.includes("hết hạn mức") ||
     lower.includes("daily chat limit")
   ) {

@@ -208,6 +208,21 @@ export class DuckAiBrowserWorker extends BaseWebBrowserWorker<
   }
 
   /**
+   * Phát hiện sớm trạng thái hết hạn mức ngày trên Duck.ai (banner `Daily limit reached`
+   * hoặc thẻ lỗi `Daily usage limit reached...`) để ném lỗi quota và dừng retry ngay lập tức.
+   */
+  public async assertNotAtDailyLimit(page: Page): Promise<void> {
+    const limitError = await this.domObserver
+      .detectVisibleDailyLimitError(page)
+      .catch(() => "");
+    if (!limitError) return;
+    console.warn(
+      `[${this.logPrefix}] Phát hiện Duck.ai hết hạn mức ngày: ${limitError}`,
+    );
+    throw new Error(`[Duck.ai Web Error] ${limitError}`);
+  }
+
+  /**
    * Khi Duck.ai hiển thị thẻ hỏi vị trí ("Use your approximate location for more accurate results?")
    * và tạm dừng chờ người dùng chọn, tự động bấm "Don't Use" để cuộc hội thoại chạy tiếp.
    */
@@ -370,6 +385,7 @@ export class DuckAiBrowserWorker extends BaseWebBrowserWorker<
     await measure("composerReadyMs", () =>
       this.waitForVisibleComposer(page, 20_000, options.signal),
     );
+    await this.assertNotAtDailyLimit(page);
     await this.dismissLocationPromptIfVisible(page, options.signal);
     await this.ensureChatNotAtMaxLength(page, options.signal);
     const beforePercent = await this.readConversationLimitPercent(page);
@@ -616,6 +632,7 @@ export class DuckAiBrowserWorker extends BaseWebBrowserWorker<
             "[Duck.ai] Tin nhắn vượt quá giới hạn 16.000 ký tự của Duck.ai (\"Please try a shorter message.\").",
           );
         }
+        await this.assertNotAtDailyLimit(page);
         clickOutcome = "enter-fallback";
         clickAttempted = true;
         await composerLocator.focus({ timeout: 1_000 }).catch(() => {});

@@ -66,6 +66,7 @@ export const DUCK_AI_SELECTORS = {
   locationDeclineButton: 'button[aria-label="Don\'t Use"]',
 
   /** Vùng thông báo trạng thái & cảnh báo lỗi */
+  usageLimitBanner: '[data-testid="UsageLimitBanner"]',
   liveRegion: '[aria-live="polite"]',
   errorBanner: '[role="alert"], [role="status"]',
 } as const;

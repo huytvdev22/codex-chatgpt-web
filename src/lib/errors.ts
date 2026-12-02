@@ -84,6 +84,8 @@ export function isInsufficientQuotaMessage(text: string): boolean {
     lower.includes("account quota exceeded") ||
     lower.includes("monthly quota exceeded") ||
     lower.includes("daily quota exceeded") ||
+    lower.includes("daily limit reached") ||
+    lower.includes("daily usage limit") ||
     lower.includes("reached the daily limit") ||
     lower.includes("reached your daily limit") ||
     lower.includes("daily limit of requests") ||

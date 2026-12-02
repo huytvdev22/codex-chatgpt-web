@@ -5,6 +5,7 @@
 
 | ID | Vấn đề / Lỗi | Providers | Trạng thái | File chi tiết |
 | :--- | :--- | :--- | :--- | :--- |
+| **165** | Nhận diện `Daily limit reached` / `Daily usage limit reached` trên Duck.ai, chặn sớm khi composer disable và dừng retry (`429 insufficient_quota`) | `duck-ai`, `web`, `server`, `diagnostics` | ⏳ Chờ User Test & Confirm | [165-duck-ai-daily-usage-limit-stop-retry.md](./165-duck-ai-daily-usage-limit-stop-retry.md) |
 | **164** | Tự động bấm `Don't Use` khi Duck.ai hiển thị thẻ hỏi vị trí, siết guard `navigate` cho phiên mới và nhắc `duy nhất 1 cặp <webResponse>` | `duck-ai`, `assistant`, `web` | ⏳ Chờ User Test & Confirm | [164-duck-ai-auto-dismiss-location-prompt.md](./164-duck-ai-auto-dismiss-location-prompt.md) |
 | **163** | Đồng bộ Turn 1 User-first, gỡ negative priming cho `codex-assistant` (giữ giao thức Hybrid Telegram) và nâng cấp preset Duck.ai Assistant | `assistant`, `duck-ai`, `all-providers` | ⏳ Chờ User Test & Confirm | [163-user-first-turn1-assistant-prompt-and-duck-ai-preset.md](./163-user-first-turn1-assistant-prompt-and-duck-ai-preset.md) |
 | **162** | Chuyển Turn 1 (`FIRST_HANDSHAKE`) sang User-first, gỡ negative priming, rút gọn catalog inline và nâng cấp preset Duck.ai | `web`, `prompt`, `duck-ai`, `all-providers` | ⏳ Chờ User Test & Confirm | [162-user-first-turn1-web-prompt-and-duck-ai-preset.md](./162-user-first-turn1-web-prompt-and-duck-ai-preset.md) |
