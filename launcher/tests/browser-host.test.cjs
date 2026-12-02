@@ -3443,3 +3443,148 @@ test("TurnTabManager giữ 1 tab retained mới nhất mỗi provider 30 phút v
     manager.destroy();
   }
 });
+
+test("TurnTabManager giữ và tái sử dụng tab :assistant khi Turn 1 chưa kịp có persistent conversationId, nhưng vẫn giữ strict cho non-assistant connector", async () => {
+  const { TurnTabManager } = require("../electron/browser/turn-tab-manager.cjs");
+  const assistantKey = "d".repeat(64);
+  const m365Key = "e".repeat(64);
+  const removedTabs = [];
+  const bindCalls = [];
+
+  const assistantTab = {
+    id: "tab-asst-1",
+    surfaceId: "surface-asst-1",
+    traceId: "trace_asst_1",
+    helperPid: 777,
+    provider: "ai-studio",
+    profileId: "p2",
+    status: "running",
+    conversationKey: assistantKey,
+    connectorIdentity: "ai-studio:assistant",
+    connectorBound: false,
+    loading: true,
+    view: {
+      webContents: {
+        isDestroyed: () => false,
+        setBackgroundThrottling() {},
+        close() {},
+        mainFrame: { routingId: 11 },
+      },
+    },
+  };
+
+  const m365Tab = {
+    id: "tab-m365-1",
+    surfaceId: "surface-m365-1",
+    traceId: "trace_m365_1",
+    helperPid: 777,
+    provider: "m365",
+    profileId: "default",
+    status: "running",
+    conversationKey: m365Key,
+    connectorIdentity: "m365-copilot",
+    connectorBound: false,
+    loading: true,
+    view: {
+      webContents: {
+        isDestroyed: () => false,
+        setBackgroundThrottling() {},
+        close() {},
+        mainFrame: { routingId: 12 },
+      },
+    },
+  };
+
+  const turnTabs = new Map([
+    [assistantTab.id, assistantTab],
+    [m365Tab.id, m365Tab],
+  ]);
+
+  const fakeHost = {
+    provider: "ai-studio",
+    turnTabs,
+    userCancelledTurnOwners: new Map(),
+    pendingAllocations: new Map(),
+    providerRegistry: {
+      has: (id) => id === "ai-studio" || id === "m365",
+      get: (id) => ({
+        id,
+        displayName: id === "ai-studio" ? "AI Studio" : "M365 Copilot",
+        isProfileSupported: () => id === "ai-studio",
+        getProfiles: () => [{ id: "default" }, { id: "p2" }],
+        normalizeConversationId: (val) => (typeof val === "string" && val.trim() ? val.trim() : null),
+        bind: (k, cid) => {
+          bindCalls.push([k, cid]);
+          return cid;
+        },
+        prepareAllocation() {},
+      }),
+    },
+    logger: { info() {}, warn() {} },
+    syncPowerSaveBlocker() {},
+    syncViewVisibility() {},
+    parkIdlePrimaryView() {},
+    publishState() {},
+    snapshot: () => ({ tabs: [] }),
+    writeDescriptor() {},
+    hide() {},
+    show() {},
+    removeTurnTab: (tab) => {
+      removedTabs.push(tab.id);
+      turnTabs.delete(tab.id);
+    },
+  };
+
+  const manager = new TurnTabManager(fakeHost, { standalone: true });
+  try {
+    // 1. Assistant tab kết thúc Turn 1 khi chưa kịp có conversationId -> vẫn giữ ready, không đóng tab
+    const asstEnd = await manager.endTurn(
+      "trace_asst_1",
+      777,
+      "completed",
+      false,
+      undefined,
+      true,
+      false,
+      undefined,
+    );
+    assert.deepEqual(asstEnd, { cancelledByUser: false });
+    assert.equal(turnTabs.has(assistantTab.id), true);
+    assert.equal(assistantTab.status, "ready");
+    assert.equal(bindCalls.length, 0);
+
+    // 2. Turn 2 cùng conversationKey + connectorIdentity "ai-studio:assistant" -> tái sử dụng đúng tab cũ
+    const reusedLease = await manager.beginTurn(
+      "trace_asst_2",
+      false,
+      888,
+      assistantKey,
+      "ai-studio:assistant",
+      false,
+      "ai-studio",
+      undefined,
+      null,
+      "p2",
+    );
+    assert.equal(reusedLease.tabId, assistantTab.id);
+    assert.equal(reusedLease.reused, true);
+
+    // 3. Tab non-assistant (m365-copilot) thiếu conversationId vẫn bị fail & đóng như cũ
+    await manager.endTurn(
+      "trace_m365_1",
+      777,
+      "completed",
+      false,
+      undefined,
+      true,
+      false,
+      undefined,
+    );
+    assert.equal(turnTabs.has(m365Tab.id), false);
+    assert.equal(m365Tab.status, "error");
+    assert.match(m365Tab.message, /completed without a valid persistent conversation id/);
+    assert.deepEqual(removedTabs, [m365Tab.id]);
+  } finally {
+    manager.destroy();
+  }
+});

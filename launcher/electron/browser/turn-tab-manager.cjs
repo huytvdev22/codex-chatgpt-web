@@ -1286,7 +1286,7 @@ class TurnTabManager {
         && tab.connectorIdentity === connectorIdentity
         && (tab.provider || "m365") === providerId
         && (tab.profileId || "default") === activeProfileId
-        && (!connectorIdentity || tab.connectorBound === true)
+        && (!connectorIdentity || isAssistantTab(tab) || tab.connectorBound === true)
       )) : [];
       if (retainedMatches.length > 1) {
         this.host.logger.warn("browser.multiple_retained_tabs_reconciled", {
@@ -1616,9 +1616,15 @@ class TurnTabManager {
     const authenticationRequired = tab.authenticationRequired === true;
     if (authenticationRequired && status === "completed") status = "failed";
     let effectiveConnectorBound = connectorBound === true;
-    const requiresConversationIdBinding = Boolean(tab.connectorIdentity) || conversationId !== undefined;
-    if (status === "completed" && retain && requiresConversationIdBinding) {
-      const normalizedConversationId = providerObj.normalizeConversationId(conversationId);
+    const isBotAssistantTab = isAssistantTab(tab);
+    const requiresStrictConnectorBinding = Boolean(tab.connectorIdentity) && !isBotAssistantTab;
+    const candidateConversationId = conversationId !== undefined ? conversationId : tab.conversationId;
+    const shouldBindConversationId =
+      requiresStrictConnectorBinding ||
+      conversationId !== undefined ||
+      Boolean(candidateConversationId);
+    if (status === "completed" && retain && shouldBindConversationId) {
+      const normalizedConversationId = providerObj.normalizeConversationId(candidateConversationId);
       if (!normalizedConversationId || !tab.conversationKey) {
         status = "failed";
         message = `${providerObj.displayName} completed without a valid persistent conversation id`;
@@ -1645,7 +1651,7 @@ class TurnTabManager {
     if (status === "completed"
       && retain
       && tab.conversationKey
-      && (!tab.connectorIdentity || effectiveConnectorBound)) {
+      && (!requiresStrictConnectorBinding || effectiveConnectorBound)) {
       tab.connectorBound = effectiveConnectorBound;
       tab.lastHeartbeatAt = Date.now();
       this.scheduleWarmThrottle(tab);

@@ -662,4 +662,20 @@ describe("AssistantResponseParser", () => {
     const normalRes = parser.parse(normalGluedCode);
     expect(normalRes.kind).toBe("final_answer");
   });
+
+  test("chấp nhận khối ```webResponse chứa <tool_call> trực tiếp trên AssistantResponseParser", () => {
+    const parser = new AssistantResponseParser();
+    const raw = [
+      "```webResponse",
+      '<tool_call>{"name":"exec_command","arguments":{"cmd":"ls -la"}}</tool_call>',
+      "```",
+    ].join("\n");
+    const res = parser.parse(raw);
+    expect(res.kind).toBe("tool_calls");
+    if (res.kind === "tool_calls") {
+      expect(res.calls).toHaveLength(1);
+      expect(res.calls[0]?.name).toBe("exec_command");
+      expect(res.calls[0]?.arguments).toEqual({ cmd: "ls -la" });
+    }
+  });
 });
