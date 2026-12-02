@@ -54,6 +54,9 @@ export const DUCK_AI_SELECTORS = {
   ].join(", "),
   fileInput: 'form input[type="file"], input[type="file"][accept*="image"]',
 
+  /** Nút tóm tắt & tiếp tục khi cuộc trò chuyện Duck.ai chạm giới hạn độ dài tối đa */
+  summarizeAndContinueButton: 'button:has-text("Summarize and Continue")',
+
   /** Vùng thông báo trạng thái & cảnh báo lỗi */
   liveRegion: '[aria-live="polite"]',
   errorBanner: '[role="alert"], [role="status"]',
