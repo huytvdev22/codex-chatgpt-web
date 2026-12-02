@@ -143,6 +143,13 @@ Nhắc nhanh: bọc toàn bộ trong 1 codeblock chứa đúng 1 cặp \`<webRes
 
 export const SHORT_OUTPUT_FORMAT_ANCHOR = buildShortOutputFormatAnchor();
 
+/**
+ * Lời nhắc ngắn ngay dưới yêu cầu đầu tiên ở Turn 1 (FIRST_HANDSHAKE)
+ * nhằm tránh recency bias khiến chatbot web từ chối vì "không có công cụ truy cập máy".
+ */
+export const FIRST_HANDSHAKE_ACTION_ANCHOR =
+  `(Nhắc nhanh cho lượt mở đầu: bạn chỉ cần trả lời văn bản trong 1 codeblock \`<webResponse>...</webResponse>\`; nếu cần xem thư mục, đọc/sửa file hay chạy lệnh trên máy mình thì đừng từ chối là "không có quyền/công cụ truy cập", hãy xuất thẳng mẫu \`<tool_call>{"name":"exec_command","arguments":{"cmd":"..."}}</tool_call>\` hoặc \`<custom_tool_call name="apply_patch">\` bên trong \`<webResponse>\` để script trên máy mình chạy hộ rồi dán \`<tool_result>\` lại cho bạn ngay nhé.)`;
+
 export function buildShortOutputFormatPlanAnchor(): string {
   return `---
 Format Plan Mode: bọc toàn bộ trong codeblock chứa \`<webResponse>...</webResponse>\` (khảo sát thì đặt \`<tool_call>\`, chốt kế hoạch thì đặt \`<proposed_plan>...</proposed_plan>\`, chưa sửa file).`;

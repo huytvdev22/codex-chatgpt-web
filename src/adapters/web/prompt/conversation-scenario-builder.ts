@@ -11,6 +11,7 @@ import {
   PLAN_SURVEY_CONTINUATION_PROMPT,
   SHORT_OUTPUT_FORMAT_ANCHOR,
   SHORT_OUTPUT_FORMAT_PLAN_ANCHOR,
+  FIRST_HANDSHAKE_ACTION_ANCHOR,
   PURE_CONVERSATION_ANCHOR,
   STRUCTURED_JSON_OUTPUT_ANCHOR,
   WEB_IMAGE_ATTACHMENT_HINT,
@@ -177,10 +178,12 @@ export class ConversationScenarioBuilder {
         if (input.userInstructionText) taskBlocks.push(input.userInstructionText);
         if (input.hasImages) taskBlocks.push(WEB_IMAGE_ATTACHMENT_HINT);
 
-        // Không lặp lại SHORT_OUTPUT_FORMAT_ANCHOR ở Turn 1 thường vì fullToolProtocol vừa giải thích quy ước xong;
-        // chỉ giữ anchor ngắn gọn khi đang ở Plan Mode để chốt thẻ <proposed_plan>.
+        // Đặt nhắc ngắn chống từ chối ngay cuối Turn 1 (sau userInstructionText) để tránh recency bias
+        // khiến chatbot web quên đoạn giới thiệu script cầu nối ở đầu prompt; Plan Mode giữ anchor riêng.
         if (input.isPlanMode) {
           taskBlocks.push(SHORT_OUTPUT_FORMAT_PLAN_ANCHOR);
+        } else if (input.actionContractText?.trim()) {
+          taskBlocks.push(FIRST_HANDSHAKE_ACTION_ANCHOR);
         }
         sections.push(taskBlocks.join("\n\n"));
         break;

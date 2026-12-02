@@ -17,6 +17,7 @@ import {
   TOOL_REMINDER_PROMPT,
   TOOL_ERROR_FEEDBACK_PROMPT,
   APPLY_PATCH_ERROR_RECOVERY_HINT,
+  FIRST_HANDSHAKE_ACTION_ANCHOR,
   PURE_CONVERSATION_ANCHOR,
 } from "../src/adapters/web/prompt/templates";
 
@@ -55,6 +56,7 @@ describe("M365 Conversation Scenario Builder & Human-Companion Tone Tests", () =
     });
     expect(res.finalPrompt).toContain("Chào Copilot");
     expect(res.finalPrompt).toContain("<webResponse>");
+    expect(res.finalPrompt).toContain(FIRST_HANDSHAKE_ACTION_ANCHOR);
   });
 
   test("2. Kịch bản PLAN_INITIATION: Khởi tạo Plan Mode không bị chèn câu tool result vô lý", () => {
