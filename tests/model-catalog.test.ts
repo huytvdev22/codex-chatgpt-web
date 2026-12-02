@@ -3,7 +3,10 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AppConfig } from "../src/config";
-import { BaseModelProvider } from "../src/models/base-model-provider";
+import {
+  BaseModelProvider,
+  CODEX_AUTO_COMPACT_DISABLED_LIMIT,
+} from "../src/models/base-model-provider";
 import { ModelCatalog } from "../src/models/model-catalog";
 import { ModelRegistry } from "../src/models/model-registry";
 import type { JsonObject, ModelRouteDefinition } from "../src/models/types";
@@ -45,7 +48,7 @@ describe("model catalog chỉ xuất các model từ adapter qua BaseModelProvid
       context_window: 1_000_000,
       max_context_window: 1_000_000,
       effective_context_window_percent: 90,
-      auto_compact_token_limit: 900_000,
+      auto_compact_token_limit: CODEX_AUTO_COMPACT_DISABLED_LIMIT,
       shell_type: "unified_exec",
       multi_agent_version: "v2",
     });
@@ -65,7 +68,7 @@ describe("model catalog chỉ xuất các model từ adapter qua BaseModelProvid
         default_reasoning_level: route.defaultReasoningLevel,
         context_window: route.contextWindow,
         max_context_window: route.contextWindow,
-        auto_compact_token_limit: route.autoCompactTokenLimit,
+        auto_compact_token_limit: CODEX_AUTO_COMPACT_DISABLED_LIMIT,
       });
       expect(
         (model.supported_reasoning_levels as Array<{ effort: string }>)
@@ -194,7 +197,9 @@ describe("model catalog chỉ xuất các model từ adapter qua BaseModelProvid
       );
       expect(aiStudioModel?.context_window).toBe(1_000_000);
       expect(aiStudioModel?.max_context_window).toBe(1_000_000);
-      expect(aiStudioModel?.auto_compact_token_limit).toBe(900_000);
+      expect(aiStudioModel?.auto_compact_token_limit).toBe(
+        CODEX_AUTO_COMPACT_DISABLED_LIMIT,
+      );
       expect(aiStudioModel?.effective_context_window_percent).toBe(90);
     } finally {
       rmSync(dir, { recursive: true, force: true });
