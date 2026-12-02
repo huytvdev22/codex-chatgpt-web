@@ -138,6 +138,67 @@ export class DuckAiBrowserWorker extends BaseWebBrowserWorker<
     return undefined;
   }
 
+  /**
+   * Khi hội thoại Duck.ai chạm trần độ dài ("You've reached the maximum length for this chat"),
+   * tự động bấm nút "Summarize and Continue" để Duck.ai tạo thẻ Chat Summary ngay trên cùng chatID
+   * và mở khóa lại ô nhập liệu trước khi `captureResponseBaseline` chạy.
+   */
+  public async ensureChatNotAtMaxLength(
+    page: Page,
+    signal?: AbortSignal,
+    timeoutMs = 45_000,
+  ): Promise<boolean> {
+    const summarizeBtn = await this.findVisibleLocator(
+      page,
+      DUCK_AI_SELECTORS.summarizeAndContinueButton,
+    );
+    if (!summarizeBtn) {
+      return false;
+    }
+
+    console.log(
+      `[${this.logPrefix}] Phát hiện hội thoại Duck.ai chạm giới hạn độ dài — tự động bấm "Summarize and Continue".`,
+    );
+    await summarizeBtn.click({ timeout: 5_000 });
+
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      if (signal?.aborted) {
+        throw new DOMException("Duck.ai turn aborted", "AbortError");
+      }
+
+      const stillShowingSummarize = Boolean(
+        await this.findVisibleLocator(
+          page,
+          DUCK_AI_SELECTORS.summarizeAndContinueButton,
+        ),
+      );
+      const isGenerating = Boolean(
+        await this.findVisibleLocator(page, DUCK_AI_SELECTORS.stopButton),
+      );
+      const composer = await this.findVisibleLocator(
+        page,
+        DUCK_AI_SELECTORS.composer,
+      );
+      const composerEnabled = composer
+        ? await composer.isEnabled().catch(() => false)
+        : false;
+
+      if (!stillShowingSummarize && !isGenerating && composerEnabled) {
+        console.log(
+          `[${this.logPrefix}] Đã nén xong Chat Summary trên Duck.ai và mở khóa ô nhập liệu.`,
+        );
+        return true;
+      }
+
+      await new Promise((resolve) => setTimeout(resolve, 300));
+    }
+
+    throw new Error(
+      '[Duck.ai] Đã bấm "Summarize and Continue" nhưng quá thời gian chờ Duck.ai hoàn tất tóm tắt hội thoại.',
+    );
+  }
+
   protected override async navigate(
     page: Page,
     options: DuckAiBrowserRunOptions,
@@ -210,6 +271,7 @@ export class DuckAiBrowserWorker extends BaseWebBrowserWorker<
     await measure("composerReadyMs", () =>
       this.waitForVisibleComposer(page, 20_000, options.signal),
     );
+    await this.ensureChatNotAtMaxLength(page, options.signal);
     try {
       const syncResult = await this.customizeResponses.ensureForTurnMode(
         page,

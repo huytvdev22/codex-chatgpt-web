@@ -3,6 +3,7 @@ import type { Page } from "playwright-core";
 import {
   clampDuckAiPromptLength,
   DUCK_AI_COMPOSER_SAFE_MAX_CHARS,
+  DUCK_AI_SELECTORS,
   DuckAiBrowserWorker,
   DuckAiDomObserver,
   parseDuckAiConversationLimitPercent,
@@ -301,5 +302,57 @@ describe("DuckAiBrowserWorker & DuckAiDomObserver", () => {
       contextTokens: 94_720,
       source: "duck-ai-dom",
     });
+  });
+
+  test("ensureChatNotAtMaxLength tự bấm Summarize and Continue và chờ composer mở khóa", async () => {
+    const worker = new DuckAiBrowserWorker();
+    let clicks = 0;
+    let pollStep = 0;
+
+    const createFakePage = (hasSummarizeButton: boolean) =>
+      ({
+        locator: (selector: string) => ({
+          count: async () => 1,
+          nth: () => ({
+            isVisible: async () => {
+              if (!hasSummarizeButton) return false;
+              if (selector === DUCK_AI_SELECTORS.summarizeAndContinueButton) {
+                return clicks === 0;
+              }
+              if (selector.includes("Stop")) {
+                pollStep += 1;
+                return clicks > 0 && pollStep === 1;
+              }
+              if (selector === DUCK_AI_SELECTORS.composer) {
+                return true;
+              }
+              return false;
+            },
+            isEnabled: async () => {
+              if (selector === DUCK_AI_SELECTORS.composer) {
+                return clicks > 0 && pollStep >= 2;
+              }
+              return true;
+            },
+            click: async () => {
+              clicks += 1;
+            },
+          }),
+        }),
+      }) as unknown as Page;
+
+    // 1. Khi không chạm trần -> bỏ qua ngay, không click
+    const normalResult = await worker.ensureChatNotAtMaxLength(createFakePage(false));
+    expect(normalResult).toBe(false);
+    expect(clicks).toBe(0);
+
+    // 2. Khi hiện nút Summarize and Continue -> bấm 1 lần và đợi mở khóa ô nhập liệu
+    const compactedResult = await worker.ensureChatNotAtMaxLength(
+      createFakePage(true),
+      undefined,
+      5_000,
+    );
+    expect(compactedResult).toBe(true);
+    expect(clicks).toBe(1);
   });
 });

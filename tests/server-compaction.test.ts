@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { defaultConfig } from "../src/config";
-import { compactRequest } from "../src/server";
+import { decodeCompactionSummary } from "../src/responses/compaction";
+import { compactRequest, responseRequest } from "../src/server";
 
 test("compactRequest forwards m365-copilot compaction to the adapter with stream=false", async () => {
   const seen: Array<{ model: string; stream: boolean; hasCompactionTrigger: boolean }> = [];
@@ -111,4 +112,56 @@ test("compactRequest rejects missing or unsupported models with HTTP 400", async
     config,
   );
   expect(missingModel.status).toBe(400);
+});
+
+test("POST /v1/responses remote compaction v2 trả đúng 1 output item type=compaction (stream & non-stream)", async () => {
+  const makeAdapter = () => ({
+    name: "duck-ai-stub",
+    async runTurn(_parsed: unknown, _incoming: unknown, emit: (event: any) => void) {
+      emit({ type: "text_delta", text: "Checkpoint handoff summary." });
+      emit({ type: "done" });
+    },
+  });
+
+  const payload = {
+    model: "duck-ai/gpt-6-luna",
+    stream: false,
+    input: [
+      { role: "user", content: "Commit diagnostics-analyzer skill" },
+      { type: "compaction_trigger" },
+    ],
+  };
+
+  const jsonRes = await responseRequest(
+    new Request("http://127.0.0.1/v1/responses", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+    defaultConfig("browser-only"),
+    makeAdapter,
+  );
+  expect(jsonRes.status).toBe(200);
+  const jsonBody = (await jsonRes.json()) as {
+    output?: Array<{ type?: string; encrypted_content?: string }>;
+  };
+  expect(jsonBody.output).toHaveLength(1);
+  expect(jsonBody.output?.[0]?.type).toBe("compaction");
+  expect(decodeCompactionSummary(jsonBody.output?.[0]?.encrypted_content ?? "")).toBe(
+    "Checkpoint handoff summary.",
+  );
+
+  const sseRes = await responseRequest(
+    new Request("http://127.0.0.1/v1/responses", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ ...payload, stream: true }),
+    }),
+    defaultConfig("browser-only"),
+    makeAdapter,
+  );
+  expect(sseRes.status).toBe(200);
+  const sseText = await sseRes.text();
+  expect(sseText).toContain('"type":"compaction"');
+  expect(sseText).toContain('"encrypted_content":"ocx1:');
 });
