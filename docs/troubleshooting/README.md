@@ -5,6 +5,7 @@
 
 | ID | Vấn đề / Lỗi | Providers | Trạng thái | File chi tiết |
 | :--- | :--- | :--- | :--- | :--- |
+| **154** | Tinh chỉnh gọn nhẹ & tự nhiên cho prompt `codex-assistant` (bỏ wrapper `[...]`, gỡ `<tool_result id="">`, nén skills và nhắc nhẹ Turn 2) | `assistant`, `all-providers` | ⏳ Chờ User Test & Confirm | [154-lean-natural-assistant-prompt-and-turn2-hint.md](./154-lean-natural-assistant-prompt-and-turn2-hint.md) |
 | **153** | Tự động đồng bộ `Customize Responses` trên Duck.ai theo từng `turnMode` (`codex`, `assistant`, `raw` `/v2/responses`, `structured_json`) qua `localStorage` + `StorageEvent` | `duck-ai`, `web`, `assistant`, `v2-responses` | ⏳ Chờ User Test & Confirm | [153-duck-ai-auto-customize-responses-by-turn-mode.md](./153-duck-ai-auto-customize-responses-by-turn-mode.md) |
 | **152** | Chuyển Web Prompt sang giọng mở lời tự nhiên, bỏ wrapper `[...]`, bỏ lặp anchor Turn 1 và gỡ `<tool_result id="">` mồ côi | `web`, `prompt`, `personalization`, `skills`, `all-providers` | ⏳ Chờ User Test & Confirm | [152-conversational-opening-prompt-and-remove-bracket-wrappers.md](./152-conversational-opening-prompt-and-remove-bracket-wrappers.md) |
 | **151** | Xử lý cục bộ request `thread_title` (tránh `RATE_LIMIT` 2 tab song song) và tách riêng `PURE_CONVERSATION_ANCHOR` cho Turn 2+ | `all-providers`, `duck-ai`, `web`, `prompt` | ⏳ Chờ User Test & Confirm | [151-local-codex-thread-title-synthesis-and-pure-conversation-anchor.md](./151-local-codex-thread-title-synthesis-and-pure-conversation-anchor.md) |

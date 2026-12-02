@@ -164,8 +164,40 @@ describe("AssistantPromptCompiler & AssistantToolCatalogRenderer", () => {
     expect(prompt).toContain("Plugin_Management");
     expect(prompt).toContain('"query":"assistant_telegram"');
     expect(prompt).toContain("ứng dụng trên máy mình sẽ chạy hộ");
+    expect(prompt).toContain("đừng bảo mình tự chạy tay");
     expect(prompt).toContain("gemini-image");
+    expect(prompt).not.toContain("[TOOL CATALOG]");
     expect(prompt.length).toBeLessThan(3500);
+  });
+
+  test("Turn 2 CONVERSATION đặt tin nhắn user lên đầu kèm nhắc nhẹ gọn và không bọc <tool_result id=\"\"> mồ côi", () => {
+    const compiler = new AssistantPromptCompiler();
+    const base = createSampleNormalizedRequest();
+
+    const turn1WithOrphanTool = compiler.compile({
+      normalized: {
+        ...base,
+        priorHistory: [{ role: "tool", callId: "", content: "# Context from IDE" }],
+      },
+      assistantName: "Duck.ai",
+      isNewConversation: true,
+    });
+    expect(turn1WithOrphanTool.finalPrompt).not.toContain('<tool_result id="">');
+    expect(turn1WithOrphanTool.finalPrompt).toContain("# Context from IDE");
+
+    const turn2 = compiler.compile({
+      normalized: {
+        ...base,
+        environmentContext: "- cwd: /Users/test/CodexAssistant",
+        latestUserInstruction: "Chụp màn hình gửi mình xem",
+      },
+      assistantName: "Duck.ai",
+      isNewConversation: false,
+    });
+    expect(turn2.scenario).toBe("CONVERSATION");
+    expect(turn2.finalPrompt.startsWith("Chụp màn hình gửi mình xem")).toBe(true);
+    expect(turn2.finalPrompt).toContain("soạn thẳng `<tool_call>`");
+    expect(turn2.finalPrompt.length).toBeLessThan(500);
   });
 
   test("ASSISTANT_TOOL_RESULT_HEADER dùng giọng người dùng và nhắc không giới hạn số bước tool", () => {

@@ -151,7 +151,7 @@ export class AssistantToolCatalogRenderer {
       else extendedTools.push(tool);
     }
 
-    const lines: string[] = ["[TOOL CATALOG]"];
+    const lines: string[] = ["Các mẫu text lệnh app trên máy mình nhận diện được:"];
     for (const tool of coreTools) {
       const wireName = tool.identity.qualifiedName || tool.identity.name;
       const allowedParams =
