@@ -2,6 +2,7 @@ import type { Page } from "playwright-core";
 import { installInPageClipboardHook } from "../web/browser/in-page-clipboard-hook";
 import {
   normalizeCopiedDuckAiSnippet,
+  restoreWebResponseOpeningTagFromCodeHeader,
   type DuckAiResponseBaseline,
 } from "./duck-ai-dom-observer";
 import { DUCK_AI_SELECTORS } from "./selectors";
@@ -55,7 +56,7 @@ export class DuckAiClipboardSalvage {
 
     try {
       const markInfo = await page.evaluate(
-        ({ baselineCount, baselineLatestText, token }) => {
+        ({ baselineCount, baselineLatestText, token, messageActionsSelector }) => {
           const win = window as unknown as Record<string, unknown>;
           win.__duck_ai_last_copied_code = null;
           win.__codex_suppress_os_clipboard_write = true;
@@ -101,20 +102,106 @@ export class DuckAiClipboardSalvage {
           }
 
           if (!latestResp) {
-            return { marked: false, singleCodeBlock: false };
+            return {
+              marked: false,
+              singleCodeBlockOnly: false,
+              singleCodeBlockLang: null as string | null,
+            };
           }
 
           latestResp.setAttribute("data-codex-duck-ai-target", token);
-          const preBlocks = latestResp.querySelectorAll("pre");
+
+          const clone = latestResp.cloneNode(true) as HTMLElement;
+          for (const h3 of Array.from(clone.querySelectorAll("h3"))) {
+            if ((h3.textContent || "").trim() === "Duck.ai said") {
+              const next = h3.nextElementSibling;
+              if (
+                next &&
+                next.tagName !== "P" &&
+                next.tagName !== "PRE" &&
+                next.tagName !== "UL" &&
+                next.tagName !== "OL" &&
+                (next.textContent || "").trim().length <= 40 &&
+                !next.querySelector("p, pre, code")
+              ) {
+                next.remove();
+              }
+              h3.remove();
+            }
+          }
+          for (const btn of Array.from(clone.querySelectorAll("button"))) {
+            const label = (
+              btn.getAttribute("aria-label") ||
+              btn.textContent ||
+              ""
+            ).trim();
+            if (/^(?:show|hide)\s+reasoning\b/i.test(label)) {
+              const panelId = btn.getAttribute("aria-controls");
+              if (panelId) {
+                clone.querySelector(`#${CSS.escape(panelId)}`)?.remove();
+              }
+            }
+            btn.remove();
+          }
+          for (const bar of Array.from(clone.querySelectorAll(messageActionsSelector))) {
+            bar.remove();
+          }
+          for (const hidden of Array.from(clone.querySelectorAll('[aria-hidden="true"]'))) {
+            hidden.remove();
+          }
+          const headerLangByBlock = new Map<HTMLElement, string>();
+          for (const header of Array.from(
+            clone.querySelectorAll<HTMLElement>(
+              '[data-streamdown="code-block-header"]',
+            ),
+          )) {
+            const headerLang = (
+              header.getAttribute("data-language") ||
+              header.textContent ||
+              ""
+            ).trim();
+            const parentBlock = header.closest<HTMLElement>(
+              '[data-streamdown="code-block"]',
+            );
+            if (headerLang && parentBlock && !headerLangByBlock.has(parentBlock)) {
+              headerLangByBlock.set(parentBlock, headerLang);
+            }
+            header.remove();
+          }
+
+          const preBlocks = Array.from(clone.querySelectorAll<HTMLElement>("pre"));
+          let singleCodeBlockLang: string | null = null;
+          if (preBlocks.length === 1) {
+            const singlePre = preBlocks[0]!;
+            const streamdownBlock = singlePre.closest<HTMLElement>(
+              '[data-streamdown="code-block"]',
+            );
+            const rawLang = (
+              streamdownBlock?.getAttribute("data-language") ||
+              (streamdownBlock ? headerLangByBlock.get(streamdownBlock) : "") ||
+              ""
+            ).trim();
+            singleCodeBlockLang = rawLang || null;
+          }
+          for (const pre of preBlocks) {
+            pre.remove();
+          }
+          const outsideText = (clone.textContent || "").trim();
+
           return {
             marked: true,
-            singleCodeBlock: preBlocks.length === 1,
+            singleCodeBlockOnly: preBlocks.length === 1 && outsideText.length === 0,
+            singleCodeBlockLang:
+              preBlocks.length === 1 && outsideText.length === 0
+                ? singleCodeBlockLang
+                : null,
           };
         },
         {
           baselineCount: baseline.responseCount,
           baselineLatestText: baseline.initialLatestText,
           token: targetToken,
+          messageActionsSelector: DUCK_AI_SELECTORS.messageActions,
         },
       );
 
@@ -130,48 +217,58 @@ export class DuckAiClipboardSalvage {
         .locator(DUCK_AI_SELECTORS.copyButton)
         .last();
 
-      let usedCodeCopy = false;
-      let copyButton = undefined;
-      if (
-        markInfo.singleCodeBlock &&
-        (await codeCopyBtn.isVisible().catch(() => false))
-      ) {
-        copyButton = codeCopyBtn;
-        usedCodeCopy = true;
-      } else if (await footerCopyBtn.isVisible().catch(() => false)) {
-        copyButton = footerCopyBtn;
-      } else if (await codeCopyBtn.isVisible().catch(() => false)) {
-        copyButton = codeCopyBtn;
-        usedCodeCopy = true;
-      }
+      const candidates = markInfo.singleCodeBlockOnly
+        ? [
+            { button: codeCopyBtn, usedCodeCopy: true, waitMs: 1_200 },
+            { button: footerCopyBtn, usedCodeCopy: false, waitMs: 1_500 },
+          ]
+        : [{ button: footerCopyBtn, usedCodeCopy: false, waitMs: 2_200 }];
 
-      if (!copyButton) return null;
+      for (const candidate of candidates) {
+        const isVisible = await candidate.button.isVisible().catch(() => false);
+        if (!isVisible) continue;
 
-      const clicked = await (async () => {
-        await copyButton.scrollIntoViewIfNeeded({ timeout: 2_000 });
-        await copyButton.click({ timeout: 2_000 });
-        return true;
-      })().catch(() => false);
-      if (!clicked) return null;
-
-      const readDeadline = Date.now() + 2_200;
-      while (Date.now() < readDeadline) {
-        await page.waitForTimeout(100);
-        const copied = await page
+        await page
           .evaluate(() => {
-            const win = window as unknown as Record<string, unknown>;
-            if (
-              typeof win.__duck_ai_last_copied_code === "string" &&
-              win.__duck_ai_last_copied_code.trim().length > 0
-            ) {
-              return win.__duck_ai_last_copied_code.trim();
-            }
-            return null;
+            (window as unknown as Record<string, unknown>).__duck_ai_last_copied_code =
+              null;
           })
-          .catch(() => null);
+          .catch(() => {});
 
-        if (copied) {
-          return usedCodeCopy ? normalizeCopiedDuckAiSnippet(copied) : copied;
+        const clicked = await (async () => {
+          await candidate.button.scrollIntoViewIfNeeded({ timeout: 2_000 });
+          await candidate.button.click({ timeout: 2_000 });
+          return true;
+        })().catch(() => false);
+        if (!clicked) continue;
+
+        const readDeadline = Date.now() + candidate.waitMs;
+        while (Date.now() < readDeadline) {
+          await page.waitForTimeout(100);
+          const copied = await page
+            .evaluate(() => {
+              const win = window as unknown as Record<string, unknown>;
+              if (
+                typeof win.__duck_ai_last_copied_code === "string" &&
+                win.__duck_ai_last_copied_code.trim().length > 0
+              ) {
+                return win.__duck_ai_last_copied_code.trim();
+              }
+              return null;
+            })
+            .catch(() => null);
+
+          if (copied) {
+            return candidate.usedCodeCopy
+              ? normalizeCopiedDuckAiSnippet(
+                  restoreWebResponseOpeningTagFromCodeHeader(
+                    copied,
+                    (markInfo as { singleCodeBlockLang?: string | null })
+                      .singleCodeBlockLang,
+                  ),
+                )
+              : copied;
+          }
         }
       }
       return null;

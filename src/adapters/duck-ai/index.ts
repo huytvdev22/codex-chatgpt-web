@@ -1,7 +1,13 @@
 import { randomUUID } from "node:crypto";
-import { hasActualPriorAssistantReply, type ProviderAdapter } from "../base";
-import type { CodexParsedRequest } from "../../types";
+import {
+  hasActualPriorAssistantReply,
+  type IncomingMeta,
+  type ManagedTurnResult,
+  type ProviderAdapter,
+} from "../base";
+import type { AdapterEvent, CodexParsedRequest } from "../../types";
 import { computeAccurateTurnUsage } from "../../usage";
+import type { ProviderReportedTokens } from "../../usage/types";
 import { CodexPayloadNormalizer, CodexRawPayload } from "../web/normalization";
 import { isStructuredJsonOutputTurn } from "../web/prompt";
 import { WebProviderAdapter } from "../web/web-provider-adapter";
@@ -48,11 +54,13 @@ import {
 import {
   DuckAiDomObserver,
   parseDuckAiConversationLimitPercent,
+  restoreWebResponseOpeningTagFromCodeHeader,
   type DuckAiDomStatus,
   type DuckAiObserverRuntimeState,
   type DuckAiResponseBaseline,
   type DuckAiResponseObservation,
 } from "./duck-ai-dom-observer";
+import { DuckAiCompactionHandler } from "./duck-ai-compaction-handler";
 import {
   buildDuckAiDiscoveredModels,
   DuckAiModelDiscovery,
@@ -85,11 +93,13 @@ export {
 export {
   DuckAiDomObserver,
   parseDuckAiConversationLimitPercent,
+  restoreWebResponseOpeningTagFromCodeHeader,
   type DuckAiDomStatus,
   type DuckAiObserverRuntimeState,
   type DuckAiResponseBaseline,
   type DuckAiResponseObservation,
 };
+export { DuckAiCompactionHandler };
 export { DuckAiCapabilityPicker, type DuckAiCapabilityResult };
 export {
   buildDuckAiCustomizationSyncPlan,
@@ -146,16 +156,65 @@ function isEphemeralStructuredTurn(
   return isStructuredJsonOutputTurn(parsed, trailingTools) && !priorAssistant;
 }
 
+function resolveAdapterConversationKey(
+  parsed: CodexParsedRequest,
+  incoming: IncomingMeta,
+  turnTraceId?: string,
+): string | undefined {
+  if (isEphemeralStructuredTurn(parsed)) {
+    return duckAiConversationKey(
+      parsed,
+      `ephemeral:${turnTraceId || randomUUID()}`,
+    );
+  }
+  const rawPayload = CodexRawPayload.from(parsed._rawBody || parsed);
+  const rawConversationKey =
+    incoming.headers.get("x-codex-conversation-key") ||
+    rawPayload.getThreadId() ||
+    undefined;
+  return duckAiConversationKey(parsed, rawConversationKey);
+}
+
+function sanitizeDuckAiReportedTokens(
+  providerReportedTokens?:
+    | ProviderReportedTokens
+    | ManagedTurnResult["providerReportedTokens"],
+): ProviderReportedTokens | undefined {
+  if (!providerReportedTokens) return undefined;
+  if (
+    providerReportedTokens.source !== "duck-ai-dom" &&
+    providerReportedTokens.source !== "ai-studio-dom"
+  ) {
+    return undefined;
+  }
+  const normalized: ProviderReportedTokens = {
+    ...providerReportedTokens,
+    source: providerReportedTokens.source,
+  };
+  if (
+    normalized.source === "duck-ai-dom" &&
+    normalized.beforeContextTokens === undefined
+  ) {
+    return {
+      ...normalized,
+      turnDeltaTokens: undefined,
+    };
+  }
+  return normalized;
+}
+
 /**
  * Adapter Duck.ai (`https://duck.ai/`) điều phối qua `WebTurnEngine`
  * và thực thi trực tiếp qua Playwright CDP trên tab Launcher.
  */
 export class DuckAiAdapter extends WebProviderAdapter {
   override readonly name = "duck-ai";
+  private readonly compactionHandler = new DuckAiCompactionHandler();
 
   constructor() {
     const worker = new DuckAiBrowserWorker();
     const modelDiscovery = new DuckAiModelDiscovery();
+    const compactionHandler = new DuckAiCompactionHandler();
     super({
       id: "duck-ai",
       assistantName: "Duck.ai",
@@ -172,20 +231,8 @@ export class DuckAiAdapter extends WebProviderAdapter {
         maxPromptChars: DUCK_AI_MAX_PROMPT_CHARS,
       },
       conversation: {
-        resolveConversationKey: ({ parsed, incoming, turnTraceId }) => {
-          if (isEphemeralStructuredTurn(parsed)) {
-            return duckAiConversationKey(
-              parsed,
-              `ephemeral:${turnTraceId || randomUUID()}`,
-            );
-          }
-          const rawPayload = CodexRawPayload.from(parsed._rawBody || parsed);
-          const rawConversationKey =
-            incoming.headers.get("x-codex-conversation-key") ||
-            rawPayload.getThreadId() ||
-            undefined;
-          return duckAiConversationKey(parsed, rawConversationKey);
-        },
+        resolveConversationKey: ({ parsed, incoming, turnTraceId }) =>
+          resolveAdapterConversationKey(parsed, incoming, turnTraceId),
         resolveState: ({ leaseConversationId, launcherReused }) => {
           const existingConversationId =
             normalizeDuckAiConversationId(leaseConversationId);
@@ -274,8 +321,21 @@ export class DuckAiAdapter extends WebProviderAdapter {
               "[duck-ai-adapter] Không có Playwright Page kết nối CDP tới Launcher.",
             );
           }
+          let effectivePrompt = prompt;
+          if (attempt === 0 && !isNewConversation) {
+            const trailingSummary =
+              compactionHandler.extractTrailingCompactionSummary(parsed);
+            if (trailingSummary) {
+              effectivePrompt = clampDuckAiPromptLength(
+                compactionHandler.buildPostCompactionContinuationPrompt(
+                  trailingSummary,
+                ),
+                DUCK_AI_MAX_PROMPT_CHARS,
+              );
+            }
+          }
           return worker.executeTurn(page, {
-            prompt,
+            prompt: effectivePrompt,
             onChunk: onChunk ?? (() => {}),
             onTextSnapshot,
             streamIncremental: streamIncremental === true,
@@ -310,9 +370,119 @@ export class DuckAiAdapter extends WebProviderAdapter {
           computeAccurateTurnUsage({
             prompts: prompts ?? [initialPrompt],
             rawOutputs: rawOutputs ?? [lastRaw],
-            providerReportedTokens,
+            providerReportedTokens: sanitizeDuckAiReportedTokens(
+              providerReportedTokens,
+            ),
           }).usage,
       },
+    });
+  }
+
+  override async runTurn(
+    parsed: CodexParsedRequest,
+    incoming: IncomingMeta,
+    emit: (event: AdapterEvent) => void,
+  ): Promise<void> {
+    if (parsed._compactionRequest !== true) {
+      await super.runTurn(parsed, incoming, emit);
+      return;
+    }
+
+    if (incoming.abortSignal?.aborted) {
+      emit({ type: "error", message: "[Duck.ai] Duck.ai turn aborted before start" });
+      return;
+    }
+
+    const payload = CodexRawPayload.from(parsed._rawBody || parsed);
+    const normalized = CodexPayloadNormalizer.normalize(payload, {
+      parsed,
+      maxImages: 3,
+    });
+
+    if (
+      this.compactionHandler.isAutoMidTurnCompaction(
+        parsed,
+        normalized,
+        incoming.headers,
+      )
+    ) {
+      const summary =
+        this.compactionHandler.buildLocalCompactionSummary(normalized);
+      emit({ type: "text_delta", text: summary });
+      emit({
+        type: "done",
+        finalText: summary,
+        usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
+      });
+      return;
+    }
+
+    const localFallback =
+      this.compactionHandler.buildLocalCompactionSummary(normalized);
+    const conversationKey =
+      resolveAdapterConversationKey(parsed, incoming) ||
+      duckAiConversationKey(parsed, randomUUID()) ||
+      `duck-ai-compact-${randomUUID()}`;
+    const isNewConversation = !hasActualPriorAssistantReply(
+      parsed.context?.messages,
+    );
+    const prompt = this.compactionHandler.buildManualCompactionPrompt(
+      normalized,
+      isNewConversation,
+      DUCK_AI_MAX_PROMPT_CHARS,
+    );
+
+    let managed: ManagedTurnResult | null = null;
+    try {
+      managed = await this.runManagedTurn(
+        {
+          modelId: parsed.modelId,
+          prompt,
+          reasoning: parsed.options.reasoning,
+          conversationKey,
+          retain: true,
+          streamIncremental: false,
+        },
+        incoming,
+      );
+    } catch (error) {
+      if (
+        incoming.abortSignal?.aborted ||
+        (error instanceof Error && error.name === "AbortError")
+      ) {
+        emit({
+          type: "error",
+          message: "[Duck.ai] Duck.ai turn aborted",
+        });
+        return;
+      }
+      console.warn(
+        `[duck-ai-adapter] Manual compaction runManagedTurn lỗi, fallback sang local checkpoint: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+    }
+
+    const cleanSummary = managed
+      ? this.compactionHandler.extractCleanCompactionSummary(managed.rawResponse)
+      : null;
+    const summary = cleanSummary || localFallback;
+    const usage = managed
+      ? computeAccurateTurnUsage({
+          prompts: [prompt],
+          rawOutputs: [managed.rawResponse],
+          providerReportedTokens: sanitizeDuckAiReportedTokens(
+            managed.providerReportedTokens,
+          ),
+          modelId: parsed.modelId,
+        }).usage
+      : { inputTokens: 0, outputTokens: 0, totalTokens: 0 };
+
+    emit({ type: "text_delta", text: summary });
+    emit({
+      type: "done",
+      finalText: summary,
+      usage,
     });
   }
 }

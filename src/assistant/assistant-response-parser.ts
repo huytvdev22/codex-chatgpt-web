@@ -23,7 +23,7 @@ const FULL_TRANSPORT_FENCE_REGEX = new RegExp(
 );
 
 const TRAILING_WEBRESPONSE_FENCE_REGEX = new RegExp(
-  `(?:^|\\n)((\`{3,4})(?:(?:markdown|md|xml|text|txt)?[ \\t]*\\r?\\n|[ \\t]*)(?=[ \\t]*<webResponse\\b)[\\s\\S]*<\\/\\s*webResponse\\s*>[ \\t]*(?:\\r?\\n[ \\t]*)?\\2${TRAILING_CLOSE_NOISE_PATTERN})$`,
+  `(?:^|(?<!\`))((\`{3,4})(?:(?:markdown|md|xml|text|txt)?[ \\t]*\\r?\\n|[ \\t]*)(?=[ \\t]*<webResponse\\b)[\\s\\S]*<\\/\\s*webResponse\\s*>[ \\t]*(?:\\r?\\n[ \\t]*)?\\2${TRAILING_CLOSE_NOISE_PATTERN})$`,
   "i",
 );
 
@@ -196,6 +196,28 @@ function hasUnbalancedClosingTripleFenceOutsidePatch(innerBody: string): boolean
 }
 
 /**
+ * Kiểm tra đoạn tiền tố trước trailing fence có đang mở dở một code block chưa đóng không,
+ * tránh tách nhầm `<webResponse>` minh họa bên trong một code block lớn đang mở ở phía trên.
+ */
+function hasUnclosedCodeFence(text: string): boolean {
+  let activeFence: { char: "`" | "~"; len: number } | null = null;
+  for (const line of text.split(/\r?\n/)) {
+    if (!activeFence) {
+      const openMatch = /^[ \t]*(`{3,}|~{3,})(.*)$/.exec(line);
+      if (openMatch && (openMatch[1][0] !== "`" || !openMatch[2].includes("`"))) {
+        activeFence = { char: openMatch[1][0] as "`" | "~", len: openMatch[1].length };
+      }
+      continue;
+    }
+    const closeMatch = /^[ \t]*(`{3,}|~{3,})[ \t]*$/.exec(line);
+    if (closeMatch && closeMatch[1][0] === activeFence.char && closeMatch[1].length >= activeFence.len) {
+      activeFence = null;
+    }
+  }
+  return activeFence !== null;
+}
+
+/**
  * Gỡ wrapper vận chuyển tùy chọn (4-backtick hoặc 3-backtick kèm `<webResponse>...</webResponse>`)
  * để làm sạch câu trả lời cuối khi cần (vd. đồng bộ finalize text trên Stream Gate).
  */
@@ -300,7 +322,11 @@ export class AssistantResponseParser {
       const fenceStart = trailingFenceMatch.index + (trailingFenceMatch[0].length - fenceText.length);
       const preamble = normalized.slice(0, fenceStart).trim();
 
-      if (extractedTrailing && !RESERVED_CONTROL_MARKER_REGEX.test(stripNonTransportCodeBlocks(preamble))) {
+      if (
+        extractedTrailing &&
+        !hasUnclosedCodeFence(preamble) &&
+        !RESERVED_CONTROL_MARKER_REGEX.test(stripNonTransportCodeBlocks(preamble))
+      ) {
         const strictResult = parseStrictWebResponse(
           toCanonicalQuadTransportFence(extractedTrailing.inner),
         );

@@ -76,8 +76,8 @@ describe("DuckAiCustomizeResponsesHelper", () => {
     const helper = new DuckAiCustomizeResponsesHelper();
 
     const first = await helper.ensureForTurnMode(page, "codex");
-    expect(first).toEqual({ mode: "codex", changed: true, reloaded: false });
-    expect(getReloadCount()).toBe(0);
+    expect(first).toEqual({ mode: "codex", changed: true, reloaded: true });
+    expect(getReloadCount()).toBe(1);
     expect(dispatchedEvents).toHaveLength(1);
     expect(dispatchedEvents[0]?.key).toBe(DUCK_AI_CUSTOMIZATION_STORAGE_KEY);
 
@@ -86,9 +86,10 @@ describe("DuckAiCustomizeResponsesHelper", () => {
     expect(parsed.data.shouldSeekClarity).toBe(false);
     expect(parsed.data.additionalInstructions).toBe(DUCK_AI_CODEX_CUSTOM_INSTRUCTIONS);
 
-    // Lượt 2 cùng mode codex -> không ghi lại localStorage, không bắn StorageEvent
+    // Lượt 2 cùng mode codex -> không ghi lại localStorage, không bắn StorageEvent, không reload thêm
     const second = await helper.ensureForTurnMode(page, "codex");
     expect(second).toEqual({ mode: "codex", changed: false, reloaded: false });
+    expect(getReloadCount()).toBe(1);
     expect(dispatchedEvents).toHaveLength(1);
   });
 
@@ -109,20 +110,22 @@ describe("DuckAiCustomizeResponsesHelper", () => {
     });
     const helper = new DuckAiCustomizeResponsesHelper();
 
-    // 1. Codex mode: giữ nguyên userName/tone/ghi chú riêng + nối preset Codex
+    // 1. Codex mode: tổng độ dài giữ <= 500, ưu tiên preset Codex và backup ghi chú cá nhân
     await helper.ensureForTurnMode(page, "codex");
     const codexRec = JSON.parse(storage.get(DUCK_AI_CUSTOMIZATION_STORAGE_KEY) || "{}");
     expect(codexRec.data.userName).toBe("Huy");
     expect(codexRec.data.tone).toBe("concise");
-    expect(codexRec.data.additionalInstructions).toContain("Ưu tiên ví dụ Java 21.");
+    expect(codexRec.data.additionalInstructions.length).toBeLessThanOrEqual(500);
     expect(codexRec.data.additionalInstructions).toContain(DUCK_AI_CODEX_CUSTOM_INSTRUCTIONS);
     expect(storage.get(DUCK_AI_BASE_INSTRUCTIONS_BACKUP_KEY)).toBe("Ưu tiên ví dụ Java 21.");
 
-    // 2. Assistant mode: chuyển sang preset Markdown tự nhiên cho Final Answer + <webResponse> chỉ khi gọi tool
+    // 2. Assistant mode: giữ <= 500 và ưu tiên preset Assistant
     await helper.ensureForTurnMode(page, "assistant");
     const assistantRec = JSON.parse(storage.get(DUCK_AI_CUSTOMIZATION_STORAGE_KEY) || "{}");
-    expect(assistantRec.data.additionalInstructions).toContain("Ưu tiên ví dụ Java 21.");
-    expect(assistantRec.data.additionalInstructions).toContain(DUCK_AI_ASSISTANT_CUSTOM_INSTRUCTIONS);
+    expect(assistantRec.data.additionalInstructions.length).toBeLessThanOrEqual(500);
+    expect(assistantRec.data.additionalInstructions).toContain(
+      DUCK_AI_ASSISTANT_CUSTOM_INSTRUCTIONS.slice(0, 500),
+    );
     expect(assistantRec.data.additionalInstructions).not.toContain(DUCK_AI_CODEX_CUSTOM_INSTRUCTIONS);
 
     // 3. Raw mode (/v2/responses): gỡ hoàn toàn preset bridge, chỉ còn đúng ghi chú cá nhân
@@ -151,7 +154,7 @@ describe("DuckAiCustomizeResponsesHelper", () => {
       currentActiveRaw: "true",
     });
     expect(plan.changed).toBe(true);
-    expect(plan.needsReload).toBe(false);
+    expect(plan.needsReload).toBe(true);
     const next = JSON.parse(plan.nextCustomizationRaw);
     expect(next.data.additionalInstructions).toBeUndefined();
   });
@@ -186,5 +189,31 @@ describe("DuckAiCustomizeResponsesHelper", () => {
       if (prev === undefined) delete process.env.CODEX_WEB_GPT_DUCK_AI_AUTO_CUSTOMIZE;
       else process.env.CODEX_WEB_GPT_DUCK_AI_AUTO_CUSTOMIZE = prev;
     }
+  });
+
+  test("giữ preset và tổng additionalInstructions luôn <= 500 ký tự kể cả khi user có ghi chú dài", () => {
+    const longUserNote = "A".repeat(400);
+    const plan = buildDuckAiCustomizationSyncPlan({
+      mode: "codex",
+      currentCustomizationRaw: JSON.stringify({
+        version: "1",
+        data: { additionalInstructions: longUserNote },
+      }),
+      currentActiveRaw: "true",
+    });
+
+    const next = JSON.parse(plan.nextCustomizationRaw);
+    expect(next.data.additionalInstructions.length).toBeLessThanOrEqual(500);
+    expect(next.data.additionalInstructions).toContain(DUCK_AI_CODEX_CUSTOM_INSTRUCTIONS);
+    expect(plan.nextBaseBackupRaw).toBe(longUserNote);
+
+    const restoredRawPlan = buildDuckAiCustomizationSyncPlan({
+      mode: "raw",
+      currentCustomizationRaw: plan.nextCustomizationRaw,
+      currentActiveRaw: "true",
+      currentBaseBackupRaw: plan.nextBaseBackupRaw,
+    });
+    const restored = JSON.parse(restoredRawPlan.nextCustomizationRaw);
+    expect(restored.data.additionalInstructions).toBe(longUserNote);
   });
 });

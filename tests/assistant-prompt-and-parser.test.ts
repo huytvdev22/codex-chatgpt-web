@@ -597,4 +597,56 @@ describe("AssistantResponseParser", () => {
       expect(resWithPreamble.calls).toHaveLength(1);
     }
   });
+
+  test("tách commentaryText và parse tool_calls khi câu dẫn dính liền ```text hoặc ````markdown trên cùng dòng (rp_99d552c2)", () => {
+    const gluedTriple = [
+      'Mình có thể mở khóa ngay trong cuộc trò chuyện này.```text',
+      "<webResponse>",
+      '<tool_call>{"name":"tool_search","arguments":{"query":"daily_podcast_studio"}}</tool_call>',
+      "</webResponse>",
+      "```",
+    ].join("\n");
+
+    const resTriple = parser.parse(gluedTriple);
+    expect(resTriple.kind).toBe("tool_calls");
+    if (resTriple.kind === "tool_calls") {
+      expect(resTriple.commentaryText).toBe("Mình có thể mở khóa ngay trong cuộc trò chuyện này.");
+      expect(resTriple.calls).toHaveLength(1);
+      expect(resTriple.calls[0]?.name).toBe("tool_search");
+      expect(resTriple.calls[0]?.arguments).toEqual({ query: "daily_podcast_studio" });
+    }
+
+    const gluedQuad = [
+      "Để mình kiểm tra ngay.````markdown",
+      "<webResponse>",
+      '<tool_call>{"name":"exec_command","arguments":{"cmd":"pwd"}}</tool_call>',
+      "</webResponse>",
+      "````",
+    ].join("\n");
+
+    const resQuad = parser.parse(gluedQuad);
+    expect(resQuad.kind).toBe("tool_calls");
+    if (resQuad.kind === "tool_calls") {
+      expect(resQuad.commentaryText).toBe("Để mình kiểm tra ngay.");
+      expect(resQuad.calls).toHaveLength(1);
+      expect(resQuad.calls[0]?.name).toBe("exec_command");
+    }
+
+    // Bảo vệ: nếu câu dẫn ở trên đang mở dở code block chưa đóng thì không tách nhầm trailing fence.
+    const insideUnclosedFence = [
+      "Ví dụ hướng dẫn:",
+      "````markdown",
+      "Câu dẫn mẫu.```text",
+      "<webResponse>",
+      '<tool_call>{"name":"exec_command","arguments":{"cmd":"ls"}}</tool_call>',
+      "</webResponse>",
+      "```",
+    ].join("\n");
+    expect(parser.parse(insideUnclosedFence).kind).toBe("protocol_error");
+
+    // Code block thường không chứa <webResponse> vẫn là final_answer.
+    const normalGluedCode = "Xem mẫu sau.```ts\nconst ok = true;\n```";
+    const normalRes = parser.parse(normalGluedCode);
+    expect(normalRes.kind).toBe("final_answer");
+  });
 });

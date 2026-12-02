@@ -228,6 +228,7 @@ export class ResponsesService {
     const input = Array.isArray(payload.input) ? payload.input : [];
     const headers = new Headers(req.headers);
     headers.set("content-type", "application/json");
+    headers.set("x-codex-compact-v1", "1");
     const compactionPayload: Record<string, unknown> = {
       ...payload,
       stream: false,
@@ -434,6 +435,12 @@ export class ResponsesService {
       }
     };
 
+    const isV1UnaryCompact = req.headers.get("x-codex-compact-v1") === "1";
+    const emitV2CompactionItem =
+      parsed._compactionRequest === true &&
+      parsed._compactionResponseFormat !== "message" &&
+      !isV1UnaryCompact;
+
     if (parsed.stream) {
       console.log(`${streamTag} [open] requestId=${requestId} conversationId=${conversationId}`);
       void run();
@@ -450,6 +457,7 @@ export class ResponsesService {
         2_000,
         {
           hideThinkingSummary: parsed.options.hideThinkingSummary,
+          compaction: emitV2CompactionItem,
           onCompletedResponse: rememberCompletedResponse,
           onTerminal: status => {
             console.log(`${streamTag} [terminal] requestId=${requestId} conversationId=${conversationId} status=${status}`);
@@ -470,6 +478,7 @@ export class ResponsesService {
     const events = await queue.collect();
     const json = buildResponseJSON(events, requestedModel, {
       hideThinkingSummary: parsed.options.hideThinkingSummary,
+      compaction: emitV2CompactionItem,
       toolNsMap: maps.toolNsMap,
       freeformToolNames: maps.freeformToolNames,
       toolSearchToolNames: maps.toolSearchToolNames,

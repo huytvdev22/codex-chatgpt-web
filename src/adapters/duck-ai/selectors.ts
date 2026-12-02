@@ -44,7 +44,11 @@ export const DUCK_AI_SELECTORS = {
   /** Nút Copy câu trả lời và Copy code block */
   copyButton:
     'button[data-copyairesponse="true"], button[aria-label="Copy to clipboard"]',
-  copyCodeButton: 'button[aria-label*="Copy code" i]',
+  copyCodeButton: [
+    'button[data-streamdown="code-block-copy-button"]',
+    'button[title*="Copy Code" i]',
+    'button[aria-label*="Copy code" i]',
+  ].join(", "),
 
   /** Khu vực đính kèm ảnh / tệp trong form */
   attachButton: [
@@ -53,6 +57,9 @@ export const DUCK_AI_SELECTORS = {
     'form button[aria-label*="Add images" i]',
   ].join(", "),
   fileInput: 'form input[type="file"], input[type="file"][accept*="image"]',
+
+  /** Nút tóm tắt & tiếp tục khi cuộc trò chuyện Duck.ai chạm giới hạn độ dài tối đa */
+  summarizeAndContinueButton: 'button:has-text("Summarize and Continue")',
 
   /** Vùng thông báo trạng thái & cảnh báo lỗi */
   liveRegion: '[aria-live="polite"]',

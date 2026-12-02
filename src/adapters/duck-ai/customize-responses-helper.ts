@@ -7,6 +7,7 @@ export const DUCK_AI_BASE_INSTRUCTIONS_BACKUP_KEY =
   "codexWebGptDuckAiBaseInstructions";
 
 export const DUCK_AI_CUSTOMIZATION_VERSION = "1";
+export const DUCK_AI_CUSTOM_INSTRUCTIONS_MAX_CHARS = 500;
 
 const MANAGED_BLOCK_START = "<!-- codex-web-gpt:start -->";
 const MANAGED_BLOCK_END = "<!-- codex-web-gpt:end -->";
@@ -157,19 +158,39 @@ export function buildDuckAiCustomizationSyncPlan(params: {
       : "";
 
   const cleanedUserBase = stripManagedBlock(existingInstructions);
+  const backedUpBase = currentBaseBackupRaw?.trim() ?? "";
   const effectiveUserBase =
     currentCustomizationRaw === null
       ? ""
-      : cleanedUserBase || (currentBaseBackupRaw?.trim() ?? "");
+      : !resolveDuckAiPresetInstructions(mode) &&
+          backedUpBase &&
+          (!cleanedUserBase || backedUpBase.startsWith(cleanedUserBase))
+        ? backedUpBase
+        : cleanedUserBase || backedUpBase;
 
   const preset = resolveDuckAiPresetInstructions(mode);
   const needsActive = Boolean(preset);
 
   let nextInstructions: string | undefined;
   if (preset) {
-    nextInstructions = effectiveUserBase
-      ? `${effectiveUserBase}\n\n${MANAGED_BLOCK_START}\n${preset}\n${MANAGED_BLOCK_END}`
-      : preset;
+    if (effectiveUserBase) {
+      const managedBlock = `${MANAGED_BLOCK_START}\n${preset}\n${MANAGED_BLOCK_END}`;
+      const maxUserChars =
+        DUCK_AI_CUSTOM_INSTRUCTIONS_MAX_CHARS - managedBlock.length - 2;
+      if (maxUserChars > 0) {
+        const fittedUserBase =
+          effectiveUserBase.length > maxUserChars
+            ? effectiveUserBase.slice(0, maxUserChars).trimEnd()
+            : effectiveUserBase;
+        nextInstructions = fittedUserBase
+          ? `${fittedUserBase}\n\n${managedBlock}`
+          : preset;
+      } else {
+        nextInstructions = preset.slice(0, DUCK_AI_CUSTOM_INSTRUCTIONS_MAX_CHARS);
+      }
+    } else {
+      nextInstructions = preset.slice(0, DUCK_AI_CUSTOM_INSTRUCTIONS_MAX_CHARS);
+    }
   } else {
     nextInstructions = effectiveUserBase || undefined;
   }
@@ -190,10 +211,10 @@ export function buildDuckAiCustomizationSyncPlan(params: {
   // Duck.ai mặc định `isCustomizationActive = true` khi key chưa tồn tại hoặc "true".
   const isCurrentlyExplicitlyDisabled = currentActiveRaw === "false";
   const nextActiveRaw = needsActive && isCurrentlyExplicitlyDisabled ? "true" : undefined;
-  const needsReload = Boolean(nextActiveRaw);
 
   const customizationChanged = currentCustomizationRaw !== nextCustomizationRaw;
   const activeChanged = Boolean(nextActiveRaw);
+  const needsReload = customizationChanged || activeChanged;
   const nextBaseBackupRaw = effectiveUserBase || undefined;
 
   return {
@@ -292,8 +313,8 @@ export class DuckAiCustomizeResponsesHelper {
 
     let reloaded = false;
     if (plan.needsReload) {
-      // `CustomizationProvider` chỉ đọc `duckaiCustomizationActive` lúc mount;
-      // reload 1 lần duy nhất nếu người dùng từng tắt toggle Customize Responses trước đó.
+      // `CustomizationProvider` chỉ đọc `duckaiCustomization` / `duckaiCustomizationActive` lúc mount;
+      // reload 1 lần duy nhất khi giá trị thay đổi để React state và UI cập nhật đồng bộ.
       await page.reload({ waitUntil: "domcontentloaded", timeout: 30_000 });
       reloaded = true;
     }

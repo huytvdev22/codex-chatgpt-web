@@ -1,0 +1,17 @@
+# 161: Sửa lỗi lặp tin nhắn sau Remote Compaction v2 và mất `<webResponse>` từ `code-block-header` trên Duck.ai
+
+> **Trạng thái:** ✅ Đã Confirm  
+> **Providers:** `duck-ai`, `web`  
+> **Keywords:** `remote compaction v2`, `compaction_trigger`, `ocx1`, `turnDeltaTokens`, `beforeContextTokens`, `code-block-header`, `data-language`, `DuckAiCompactionHandler`, `DuckAiAdapter`
+
+## ⚡ TL;DR
+1. **Triệu chứng:** Trên `duck-ai/gpt-6-luna`, ở các hội thoại dài (`Conversation limit: 80–84%`), ngay sau khi model trả `<tool_call>` hợp lệ, Codex tự kích hoạt Remote Compaction v2 mid-turn khiến bridge trả `{ type: "compaction", encrypted_content: "ocx1:" }` rỗng và ~90ms sau gửi lặp lại tin nhắn gốc của user; ngoài ra khi model viết ```` ```<webResponse> ````, Streamdown tách `<webResponse>` lên `code-block-header` gây `MISSING_RESPONSE_ENVELOPE`.
+2. **Nguyên nhân gốc rễ:** (1) `DuckAiBrowserWorker` không đo `beforeContextTokens` nên `WebTurnEngine` gán nhầm tổng `contextTokens` (`102,400`/`107,520`) làm `turnDeltaTokens` của 1 lượt; (2) `DuckAiAdapter` chưa xử lý riêng `_compactionRequest` và lượt tiếp nối chứa trailing `compaction("ocx1:...")`, dẫn đến gửi nguyên câu compaction lên Duck.ai và mất `tool_call`; (3) `DuckAiDomObserver`/`DuckAiClipboardSalvage` xóa `[data-streamdown="code-block-header"]` mà chưa khôi phục thẻ mở `<webResponse>` khi `data-language`/`header` là `<webResponse>`.
+3. **Cách sửa:** Tạo `DuckAiCompactionHandler` cô lập hoàn toàn trong `src/adapters/duck-ai/` (auto mid-turn compaction trả checkpoint cục bộ kèm `trailingToolResults` không gọi web; manual `/compact` gọi `runManagedTurn` cấm `<tool_call>` kèm fallback an toàn; lượt sau compaction gửi checkpoint tiếp nối; bỏ `turnDeltaTokens` của `duck-ai-dom` khi thiếu `beforeContextTokens`), bổ sung đo `beforeContextTokens` trong `DuckAiBrowserWorker` và khôi phục thẻ mở `<webResponse>` từ `data-language` / `code-block-header` trong `DuckAiDomObserver` & `DuckAiClipboardSalvage`.
+
+## Thay đổi chính
+- [src/adapters/duck-ai/duck-ai-compaction-handler.ts](../../src/adapters/duck-ai/duck-ai-compaction-handler.ts): Tạo `DuckAiCompactionHandler` xử lý phân loại auto vs manual compaction, dựng local checkpoint giữ nguyên kết quả tool mới nhất, parse/fallback an toàn cho manual `/compact`, và giải mã `ocx1:` để dựng prompt tiếp nối cho lượt kế tiếp.
+- [src/adapters/duck-ai/index.ts](../../src/adapters/duck-ai/index.ts): Override `DuckAiAdapter.runTurn` cho `_compactionRequest === true`, thay prompt tiếp nối sau compaction tại `browser.executeTurn` khi `attempt === 0 && !isNewConversation`, và lọc `turnDeltaTokens` ở `response.computeUsage` khi `duck-ai-dom` chưa có `beforeContextTokens`.
+- [src/adapters/duck-ai/duck-ai-browser-worker.ts](../../src/adapters/duck-ai/duck-ai-browser-worker.ts): Đo `beforePercent` trong `prepareProvider()` (sau `ensureChatNotAtMaxLength`) và gắn `beforeContextTokens` vào `providerReportedTokens` khi `contextTokens >= beforeContextTokens`.
+- [src/adapters/duck-ai/duck-ai-dom-observer.ts](../../src/adapters/duck-ai/duck-ai-dom-observer.ts) & [src/adapters/duck-ai/duck-ai-clipboard-salvage.ts](../../src/adapters/duck-ai/duck-ai-clipboard-salvage.ts): Thêm `restoreWebResponseOpeningTagFromCodeHeader` và khôi phục thẻ mở `<webResponse>\n` trước khi xóa `[data-streamdown="code-block-header"]`.
+- **Kiểm thử:** [tests/duck-ai-compaction.test.ts](../../tests/duck-ai-compaction.test.ts), [tests/duck-ai-browser-worker.test.ts](../../tests/duck-ai-browser-worker.test.ts).

@@ -9,6 +9,13 @@ import type {
 } from "./types";
 
 /**
+ * Ngưỡng `auto_compact_token_limit` rất cao ghi vào Codex `catalog.json` / `/v1/models`
+ * để Codex CLI không tự kích hoạt auto-compact xen ngang luồng web/tool-call trên mọi adapter
+ * (vẫn giữ nguyên `context_window` và lệnh `/compact` thủ công).
+ */
+export const CODEX_AUTO_COMPACT_DISABLED_LIMIT = 999_999_999;
+
+/**
  * Abstract base class chuẩn OOP (Template Method Pattern) cho mỗi Adapter Model Provider.
  *
  * Trách nhiệm:
@@ -150,7 +157,7 @@ export abstract class BaseModelProvider<
       context_window: route.contextWindow,
       max_context_window: route.contextWindow,
       effective_context_window_percent: route.effectiveContextWindowPercent,
-      auto_compact_token_limit: route.autoCompactTokenLimit,
+      auto_compact_token_limit: CODEX_AUTO_COMPACT_DISABLED_LIMIT,
       ...this.buildModelOverrides(route, config),
     };
   }
@@ -191,7 +198,7 @@ export abstract class BaseModelProvider<
         model.context_window !== route.contextWindow ||
         model.max_context_window !== route.contextWindow ||
         model.effective_context_window_percent !== route.effectiveContextWindowPercent ||
-        model.auto_compact_token_limit !== route.autoCompactTokenLimit
+        model.auto_compact_token_limit !== CODEX_AUTO_COMPACT_DISABLED_LIMIT
       ) {
         return false;
       }

@@ -105,6 +105,36 @@ function stripOptionalOpeningWrappers(input: string): {
   return { stripped: cursor, stillAmbiguous: false };
 }
 
+const TRANSPORT_FENCE_TAGS = ["markdown", "md", "xml", "text", "txt"] as const;
+
+function isTransportFenceOpening(
+  fenceLen: number,
+  inlineInfo: string,
+  nextBody: string,
+): boolean {
+  const lowerInline = inlineInfo.toLowerCase();
+  if (/^<webResponse\b/i.test(inlineInfo) || isPrefixOfAny(lowerInline, ["<webresponse>"])) {
+    return true;
+  }
+  if (inlineInfo && !TRANSPORT_FENCE_TAGS.includes(lowerInline as (typeof TRANSPORT_FENCE_TAGS)[number])) {
+    return false;
+  }
+
+  const lowerNext = nextBody.toLowerCase();
+  if (fenceLen >= 4) {
+    return (
+      /^(?:<webResponse\b|<tool_call\b|<custom_tool_call\b|<\/?(?:thought|thinking)\b|\*{3}\s*Begin Patch)/i.test(
+        nextBody,
+      ) ||
+      isPrefixOfAny(lowerNext, ["<webresponse>", "<tool_call>", "<custom_tool_call>", "*** begin patch"])
+    );
+  }
+  if (fenceLen === 3) {
+    return /^<webResponse\b/i.test(nextBody) || isPrefixOfAny(lowerNext, ["<webresponse>"]);
+  }
+  return false;
+}
+
 /**
  * Tìm vị trí bắt đầu của thẻ công cụ thực thi nằm NGOÀI code fence ` ```...``` `.
  */
@@ -121,32 +151,15 @@ function findExecutableToolMarkerIndex(text: string): number {
 
     const fenceMatch = /^[ \t]*(`{3,}|~{3,})(.*)$/.exec(line);
     if (!inFence) {
+      const nextBody = text.slice(nl === -1 ? text.length : nl + 1).trimStart();
       if (fenceMatch) {
         const inlineInfo = (fenceMatch[2] || "").trim();
-        const lowerInline = inlineInfo.toLowerCase();
-        const nextBody = text.slice(nl === -1 ? text.length : nl + 1).trimStart();
-        const lowerNext = nextBody.toLowerCase();
         if (
           fenceMatch[1][0] === "`" &&
           fenceMatch[1].length >= 3 &&
-          (/^<webResponse\b/i.test(inlineInfo) || isPrefixOfAny(lowerInline, ["<webresponse>"]))
+          isTransportFenceOpening(fenceMatch[1].length, inlineInfo, nextBody)
         ) {
           return lineStart;
-        }
-        // Khối 4-backtick Action Turn hoặc khối 3-backtick bọc `<webResponse>`: cắt ngay tại dấu mở fence.
-        if (fenceMatch[1].length >= 4 && fenceMatch[1][0] === "`") {
-          if (
-            /^(?:<webResponse\b|<tool_call\b|<custom_tool_call\b|<\/?(?:thought|thinking)\b|\*{3}\s*Begin Patch)/i.test(
-              nextBody,
-            ) ||
-            isPrefixOfAny(lowerNext, ["<webresponse>", "<tool_call>", "<custom_tool_call>", "*** begin patch"])
-          ) {
-            return lineStart;
-          }
-        } else if (fenceMatch[1].length === 3 && fenceMatch[1][0] === "`") {
-          if (/^<webResponse\b/i.test(nextBody) || isPrefixOfAny(lowerNext, ["<webresponse>"])) {
-            return lineStart;
-          }
         }
         inFence = true;
         fenceChar = fenceMatch[1][0];
@@ -154,6 +167,16 @@ function findExecutableToolMarkerIndex(text: string): number {
         lineStart = nl === -1 ? text.length : nl + 1;
         continue;
       }
+
+      // Hỗ trợ trường hợp AI viết câu dẫn dính liền mở fence trên cùng 1 dòng (vd: `Mở khóa ngay.```text\n<webResponse>...`).
+      const inlineFenceMatch = /(?<!`)(`{3,4})([^\r\n`]*)$/.exec(line);
+      if (inlineFenceMatch) {
+        const inlineInfo = (inlineFenceMatch[2] || "").trim();
+        if (isTransportFenceOpening(inlineFenceMatch[1].length, inlineInfo, nextBody)) {
+          return lineStart + inlineFenceMatch.index;
+        }
+      }
+
       const markerMatch = MIDSTREAM_TOOL_REGEX.exec(line);
       if (markerMatch) {
         return lineStart + markerMatch.index;
@@ -182,13 +205,32 @@ function computeTailHoldbackLength(text: string): number {
   const tailWindow = text.slice(-MAX_TAIL_HOLDBACK_CHARS);
   const tailLower = tailWindow.toLowerCase();
 
+  let holdback = 0;
   for (let len = tailLower.length; len >= 1; len -= 1) {
     const suffix = tailLower.slice(tailLower.length - len);
     if (isPrefixOfAny(suffix, TRAILING_MARKER_PREFIXES)) {
-      return len;
+      holdback = len;
+      break;
     }
   }
-  return 0;
+
+  // Giữ lại phần mở fence transport (kể cả khi dính liền câu dẫn hoặc dùng tag `text`/`xml`/`md`/`txt`)
+  // cho tới khi biết chắc dòng tiếp theo không phải `<webResponse>`.
+  const openFenceTail = /(?<!`)(`{3,4})([^\r\n`]*)(?:\r?\n[ \t]*)?$/.exec(tailWindow);
+  if (openFenceTail) {
+    const hasTrailingNewline = openFenceTail[0].includes("\n");
+    const tagLower = openFenceTail[2].trim().toLowerCase();
+    const isPendingTransportTag = hasTrailingNewline
+      ? tagLower === "" || TRANSPORT_FENCE_TAGS.includes(tagLower as (typeof TRANSPORT_FENCE_TAGS)[number])
+      : tagLower === "" ||
+        TRANSPORT_FENCE_TAGS.some((tag) => tag.startsWith(tagLower)) ||
+        isPrefixOfAny(tagLower, ["<webresponse>"]);
+    if (isPendingTransportTag) {
+      holdback = Math.max(holdback, openFenceTail[0].length);
+    }
+  }
+
+  return holdback;
 }
 
 function longestCommonPrefixLength(a: string, b: string): number {

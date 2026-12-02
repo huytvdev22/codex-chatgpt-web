@@ -13,6 +13,20 @@ export function parseDuckAiConversationLimitPercent(
   return value;
 }
 
+export function restoreWebResponseOpeningTagFromCodeHeader(
+  codeText: string,
+  headerOrLangLabel?: string | null,
+): string {
+  if (!codeText) return codeText;
+  const label = (headerOrLangLabel || "").trim();
+  if (!/^<webResponse>$/i.test(label)) return codeText;
+  if (/<webResponse\b/i.test(codeText)) return codeText;
+  if (!/<\/webResponse>|<tool_call\b|<custom_tool_call\b/i.test(codeText)) {
+    return codeText;
+  }
+  return `<webResponse>\n${codeText.trimStart()}`;
+}
+
 export function normalizeCopiedDuckAiSnippet(raw: string): string {
   let trimmed = raw.trim();
   if (!trimmed) return "";
@@ -21,10 +35,16 @@ export function normalizeCopiedDuckAiSnippet(raw: string): string {
       .replace(/\\`/g, "`")
       .replace(/\\(<\/?webResponse>)/gi, "$1");
   }
-  const strippedLangHeader =
-    /^markdown\r?\n(<webResponse\b[\s\S]*<\/webResponse>)$/i
+  const strippedLangAndFence =
+    /^(?:markdown|md|xml|text|plaintext|txt)[ \t]*\r?\n\s*`{3,4}[\w+-]*[ \t]*\r?\n(<webResponse\b[\s\S]*<\/webResponse>)[ \t]*\r?\n`{3,4}$/i
       .exec(trimmed)?.[1]
-      ?.trim() || trimmed;
+      ?.trim();
+  const strippedLangHeader =
+    strippedLangAndFence ||
+    /^(?:markdown|md|xml|text|plaintext|txt)[ \t]*\r?\n(<webResponse\b[\s\S]*<\/webResponse>)$/i
+      .exec(trimmed)?.[1]
+      ?.trim() ||
+    trimmed;
   if (/^`{4}markdown\b/i.test(strippedLangHeader)) return strippedLangHeader;
   if (/^<webResponse\b/i.test(strippedLangHeader)) {
     return `\`\`\`\`markdown\n${strippedLangHeader}\n\`\`\`\``;
@@ -319,6 +339,73 @@ export class DuckAiDomObserver {
           clone.querySelectorAll('[aria-hidden="true"]'),
         )) {
           hidden.remove();
+        }
+        // Lưu nhãn ngôn ngữ từ Streamdown code-block-header trước khi xóa header
+        // (khi model viết ```<webResponse>, Streamdown tách "<webResponse>" ra header/data-language).
+        const headerLangByBlock = new Map<HTMLElement, string>();
+        for (const codeHeader of Array.from(
+          clone.querySelectorAll<HTMLElement>(
+            '[data-streamdown="code-block-header"]',
+          ),
+        )) {
+          const headerLang = (
+            codeHeader.getAttribute("data-language") ||
+            codeHeader.textContent ||
+            ""
+          ).trim();
+          const parentBlock = codeHeader.closest<HTMLElement>(
+            '[data-streamdown="code-block"]',
+          );
+          if (headerLang && parentBlock && !headerLangByBlock.has(parentBlock)) {
+            headerLangByBlock.set(parentBlock, headerLang);
+          }
+          codeHeader.remove();
+        }
+
+        // Streamdown render mỗi dòng code bằng <span class="block"> không có text node \n ở giữa;
+        // nối lại bằng \n trước khi đọc textContent hoặc chuyển qua Turndown.
+        for (const pre of Array.from(clone.querySelectorAll<HTMLElement>("pre"))) {
+          const codeEl = pre.querySelector<HTMLElement>("code");
+          if (codeEl) {
+            const lineSpans = Array.from(codeEl.children).filter(
+              (child): child is HTMLElement =>
+                child.tagName === "SPAN" && child.classList.contains("block"),
+            );
+            const hasNewlineBetweenChildren = Array.from(codeEl.childNodes).some(
+              (node) => node.nodeType === 3 && (node.textContent || "").includes("\n"),
+            );
+            if (lineSpans.length >= 2 && !hasNewlineBetweenChildren) {
+              codeEl.textContent = lineSpans
+                .map((span) => (span.textContent || "").replace(/\r?\n$/, ""))
+                .join("\n");
+            }
+            const streamdownBlock = pre.closest<HTMLElement>(
+              '[data-streamdown="code-block"]',
+            );
+            const lang = (
+              streamdownBlock?.getAttribute("data-language") ||
+              (streamdownBlock ? headerLangByBlock.get(streamdownBlock) : "") ||
+              ""
+            ).trim();
+            if (/^<webResponse>$/i.test(lang)) {
+              const rawCode = codeEl.textContent || "";
+              if (
+                !/<webResponse\b/i.test(rawCode) &&
+                /<\/webResponse>|<tool_call\b|<custom_tool_call\b/i.test(rawCode)
+              ) {
+                codeEl.textContent = `<webResponse>\n${rawCode.trimStart()}`;
+              }
+            }
+            const effectiveLang = /^<webResponse>$/i.test(lang)
+              ? "markdown"
+              : lang;
+            if (
+              effectiveLang &&
+              !/\blanguage-/.test(codeEl.className || "")
+            ) {
+              codeEl.className = `${codeEl.className || ""} language-${effectiveLang}`.trim();
+            }
+          }
         }
 
         let singleCodeBlockText: string | null = null;

@@ -201,7 +201,7 @@ describe("ModelConfigStore overlay, auto-discovery merge & constraints", () => {
       expect(gemini).toMatchObject({
         display_name: "Gemini 4 Custom",
         context_window: 500_000,
-        auto_compact_token_limit: 450_000,
+        auto_compact_token_limit: 999_999_999,
         input_modalities: ["text"],
         default_reasoning_level: "medium",
       });

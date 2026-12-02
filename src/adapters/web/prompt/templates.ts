@@ -143,6 +143,13 @@ Nhắc nhanh: bọc toàn bộ trong 1 codeblock chứa đúng 1 cặp \`<webRes
 
 export const SHORT_OUTPUT_FORMAT_ANCHOR = buildShortOutputFormatAnchor();
 
+/**
+ * Lời nhắc ngắn theo hướng khẳng định (positive framing) đặt ngay dưới yêu cầu đầu tiên ở Turn 1,
+ * hướng dẫn chatbot web xuất thẳng `<tool_call>` thay vì bị kích hoạt phản xạ từ chối.
+ */
+export const FIRST_HANDSHAKE_ACTION_ANCHOR =
+  `(Bước thực hiện ở lượt này: bọc toàn bộ trong 1 codeblock \`<webResponse>...</webResponse>\`; khi cần đọc file, xem thư mục hoặc chạy lệnh trên máy mình, hãy xuất thẳng khối \`<tool_call>{"name":"exec_command","arguments":{"cmd":"..."}}</tool_call>\` hoặc \`<custom_tool_call name="apply_patch">\` để ứng dụng trên máy mình thực thi trực tiếp và gửi lại \`<tool_result>\` ở lượt tiếp theo.)`;
+
 export function buildShortOutputFormatPlanAnchor(): string {
   return `---
 Format Plan Mode: bọc toàn bộ trong codeblock chứa \`<webResponse>...</webResponse>\` (khảo sát thì đặt \`<tool_call>\`, chốt kế hoạch thì đặt \`<proposed_plan>...</proposed_plan>\`, chưa sửa file).`;

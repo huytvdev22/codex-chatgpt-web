@@ -146,6 +146,30 @@ describe("DuckAiAdapter contract, URL helpers & response selection", () => {
       normalizeCopiedDuckAiSnippet("markdown\n<webResponse><final_answer>ok</final_answer></webResponse>"),
     ).toBe("````markdown\n<webResponse><final_answer>ok</final_answer></webResponse>\n````");
 
+    // Payload thực tế từ bản ghi rp_63a4e20b khi header Streamdown dính vào DOM fallback
+    expect(
+      normalizeCopiedDuckAiSnippet(
+        "markdown\n\n```\n<webResponse>Xin chào! Bạn cần mình giúp gì?</webResponse>\n```",
+      ),
+    ).toBe(
+      "````markdown\n<webResponse>Xin chào! Bạn cần mình giúp gì?</webResponse>\n````",
+    );
+
+    expect(
+      normalizeCopiedDuckAiSnippet(
+        "xml\n\n```xml\n<webResponse>\n<tool_call>\n{\"name\":\"exec_command\",\"arguments\":{\"cmd\":\"ls\"}}\n</tool_call>\n</webResponse>\n```",
+      ),
+    ).toBe(
+      "````markdown\n<webResponse>\n<tool_call>\n{\"name\":\"exec_command\",\"arguments\":{\"cmd\":\"ls\"}}\n</tool_call>\n</webResponse>\n````",
+    );
+
+    // Không tự ý xóa lời dẫn tự nhiên ngoài envelope
+    const naturalProsePrefix =
+      "Chào bạn!\n\n```\n<webResponse>Xin chào!</webResponse>\n```";
+    expect(normalizeCopiedDuckAiSnippet(naturalProsePrefix)).toBe(
+      naturalProsePrefix,
+    );
+
     const preferred = selectPreferredDuckAiResponse(
       "<webResponse><final_answer>partial",
       "<webResponse><final_answer>complete</final_answer></webResponse>",
