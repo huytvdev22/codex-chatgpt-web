@@ -1,6 +1,6 @@
 # Codex M365 Copilot
 
-> **Phiên bản hiện tại:** `6.17.1`
+> **Phiên bản hiện tại:** `6.17.2`
 >
 > **Runtime:** Bun `1.4.0`
 >
