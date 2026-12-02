@@ -240,4 +240,34 @@ describe("AssistantStreamGate", () => {
     expect(midDeltas.join("")).not.toContain("webResponse");
     expect(midDeltas.join("")).not.toContain("tool_call");
   });
+
+  test("giữ holdback và chặn ```text<webResponse> dính liền sau câu dẫn trên cùng dòng (rp_99d552c2)", () => {
+    const deltas: string[] = [];
+    const gate = new AssistantStreamGate((delta) => deltas.push(delta));
+
+    gate.pushSnapshot("Mình có thể mở khóa ngay trong cuộc trò chuyện này.");
+    gate.pushSnapshot("Mình có thể mở khóa ngay trong cuộc trò chuyện này.```");
+    gate.pushSnapshot("Mình có thể mở khóa ngay trong cuộc trò chuyện này.```text");
+    gate.pushSnapshot("Mình có thể mở khóa ngay trong cuộc trò chuyện này.```text\n");
+    expect(deltas.join("")).toBe("Mình có thể mở khóa ngay trong cuộc trò chuyện này.");
+
+    gate.pushSnapshot(
+      'Mình có thể mở khóa ngay trong cuộc trò chuyện này.```text\n<webResponse>\n<tool_call>{"name":"tool_search","arguments":{"query":"daily_podcast_studio"}}</tool_call>\n</webResponse>\n```',
+    );
+    expect(gate.getState()).toBe("BLOCKED_TOOL_CALL");
+    expect(deltas.join("")).toBe("Mình có thể mở khóa ngay trong cuộc trò chuyện này.");
+    expect(deltas.join("")).not.toContain("```");
+    expect(deltas.join("")).not.toContain("webResponse");
+
+    // Khi ```text là code block bình thường (không có <webResponse>), vẫn stream đầy đủ.
+    const normalDeltas: string[] = [];
+    const normalGate = new AssistantStreamGate((delta) => normalDeltas.push(delta));
+    const sample = "Xem kết quả:\n```text\nOK 200\n```";
+    normalGate.pushSnapshot("Xem kết quả:\n```text");
+    normalGate.pushSnapshot("Xem kết quả:\n```text\nOK 200");
+    normalGate.pushSnapshot(sample);
+    normalGate.finalizeAsFinalAnswer(sample);
+    expect(normalGate.getState()).toBe("STREAMING_TEXT");
+    expect(normalDeltas.join("")).toBe(sample);
+  });
 });
