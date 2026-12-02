@@ -121,6 +121,15 @@ function extractRequestedToolNames(calls: StrictWebToolCall[]): string[] {
       }
     }
 
+    const wantsFullCatalog =
+      obj.full === 1 ||
+      obj.full === true ||
+      obj.all === 1 ||
+      obj.all === true;
+    if (wantsFullCatalog && !names.includes("*")) {
+      names.push("*");
+    }
+
     const candidates = Array.isArray(obj.names)
       ? obj.names
       : Array.isArray(obj.tools)
@@ -423,11 +432,16 @@ export class WebTurnEngine {
         useCompiledPrompt && directives?.includeAvailableSkills
           ? skillPromptBuilder.buildAvailableSkillsSection(filteredHostSkills)
           : "";
+      const selectedSkillsMaxChars = Math.max(
+        2_500,
+        Math.floor((this.definition.policies?.maxPromptChars ?? 95_000) * 0.35),
+      );
       const selectedSkillsText =
         useCompiledPrompt && directives?.includeSelectedSkills && skillsSnapshot
           ? skillPromptBuilder.buildSelectedSkillsSection(
               resolvedSelectedSkills,
               skillsSnapshot.settings,
+              { maxChars: selectedSkillsMaxChars },
             )
           : "";
 

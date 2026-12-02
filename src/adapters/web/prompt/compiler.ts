@@ -335,6 +335,13 @@ export class WebPromptCompiler {
       ? parsed?.options?.outputFormat
       : undefined;
 
+    const isWindowsShell = Boolean(
+      normalized.environmentContext &&
+      /\b(?:powershell|pwsh|cmd\.exe|win32)\b|[A-Z]:\\/i.test(
+        normalized.environmentContext,
+      ),
+    );
+
     // 2. Chuẩn bị các thành phần nội dung ngữ cảnh đã được làm sạch
     const actionContractText = structuredOutputFormat
       ? ""
@@ -343,6 +350,7 @@ export class WebPromptCompiler {
             tools: normalized.activeCodingTools,
             deferredNamespaces: normalized.deferredNamespaces,
             assistantName,
+            cwd: normalized.workspaceCwd,
           })
         : input.toolDelta
           ? mcpToolCatalogRenderer.renderToolDelta(input.toolDelta)
@@ -463,7 +471,7 @@ export class WebPromptCompiler {
 
     const fullToolProtocol = structuredOutputFormat
       ? ""
-      : buildUnifiedToolProtocol(assistantName);
+      : buildUnifiedToolProtocol(assistantName, { isWindowsShell });
 
     const includeEnvironment = input.includeEnvironment ?? (isNewConversation || !hasToolResults);
     const includeUserInstruction = input.includeUserInstruction ?? true;
@@ -540,6 +548,7 @@ export class WebPromptCompiler {
         selectedSkillsText = skillPromptBuilder.buildSelectedSkillsSection(
           resolvedSelected,
           fallbackSkillsSnapshot.settings,
+          { maxChars: Math.max(2_500, Math.floor(maxPromptChars * 0.35)) },
         );
       }
     }

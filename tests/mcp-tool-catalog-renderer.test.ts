@@ -86,18 +86,19 @@ describe("McpToolCatalogRenderer & Lean Turn 2+ Tests", () => {
       tools: normalized.activeCodingTools,
       deferredNamespaces: normalized.deferredNamespaces,
       assistantName: "M365",
+      cwd: "/repo/demo",
     });
 
-    const jsonBlock = catalog.match(/```json\n([\s\S]*?)\n```/)?.[1];
-    expect(jsonBlock).toBeDefined();
-    const spec = JSON.parse(jsonBlock!);
-
-    expect(spec.core_tools.map((t: any) => t.name)).toEqual(["exec_command", "apply_patch", "tool_search"]);
-    expect(spec.core_tools[0].inputSchema.required).toEqual(["cmd"]);
-    expect(spec.extended_catalog.map((t: any) => t.name)).toEqual(["create_goal", "web.run"]);
-    expect(spec.extended_catalog[0].inputSchema).toBeUndefined();
-    expect(spec.lookup_tool.name).toBe("tools.describe");
-    expect(spec.deferred_namespaces).toEqual(["multi_agent_v1: Subagent tools"]);
+    expect(catalog).toContain("[Các mẫu lệnh script máy mình nhận diện được]:");
+    expect(catalog).toContain('{"full":1}');
+    expect(catalog).toContain("- `exec_command` (`cmd*`):");
+    expect(catalog).toContain("- `apply_patch` (`<custom_tool_call name=\"apply_patch\">`");
+    expect(catalog).toContain("- `tool_search` (`query*`, `limit`):");
+    expect(catalog).toContain("- Nhóm khác (gọi `tools.describe` để xem tham số khi cần): `create_goal`, `web.run`.");
+    expect(catalog).toContain("- Nhóm lệnh ẩn (mở khóa qua `tool_search`): multi_agent_v1: Subagent tools.");
+    expect(catalog).toContain('{"name":"exec_command","arguments":{"cmd":"git status --short","workdir":"/repo/demo"}}');
+    expect(catalog).not.toContain('"core_tools"');
+    expect(catalog).not.toContain('"inputSchema"');
   });
 
   test("renderToolDelta chỉ sinh output khi có delta hoặc schema correction", () => {

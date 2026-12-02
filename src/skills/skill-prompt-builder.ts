@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { homedir } from "node:os";
 import { dirname, posix, win32 } from "node:path";
 import { skillDirectoryScanner } from "./skill-directory-scanner";
 import type {
@@ -25,6 +26,40 @@ function resolveSkillDir(filePath: string): string {
     return win32.dirname(filePath);
   }
   return posix.dirname(filePath);
+}
+
+function compactHomePrefix(dirPath: string): string {
+  const home = homedir();
+  if (!home || !dirPath) return dirPath;
+  if (dirPath === home) return "~";
+  if (dirPath.startsWith(`${home}/`) || dirPath.startsWith(`${home}\\`)) {
+    return `~${dirPath.slice(home.length)}`;
+  }
+  return dirPath;
+}
+
+function summarizeLongSkillBody(
+  body: string,
+  maxChars: number,
+  skillPath?: string,
+  skillDir?: string,
+): string {
+  if (body.length <= maxChars) return body;
+  const headBudget = Math.max(400, Math.floor(maxChars * 0.45));
+  const head = body.slice(0, headBudget).trimEnd();
+  const headings = body
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => /^#{1,4}\s+\S/.test(line))
+    .slice(0, 20);
+  const toc =
+    headings.length > 0
+      ? `\n\n[Mục lục các phần còn lại của SKILL.md]:\n${headings.map((h) => `- ${h}`).join("\n")}`
+      : "";
+  const readHint = skillPath
+    ? `\n\n[Skill dài (${body.length} ký tự) đã rút gọn cho phù hợp giới hạn khung chat; khi cần chi tiết mục nào hãy đọc thêm file ${skillPath}${skillDir ? ` (thư mục gốc: ${skillDir})` : ""}].`
+    : `\n\n[Skill dài (${body.length} ký tự) đã được rút gọn cho phù hợp giới hạn khung chat].`;
+  return `${head}${toc}${readHint}`;
 }
 
 /**
@@ -178,13 +213,41 @@ export class SkillPromptBuilder {
   ): string {
     if (filteredSkills.length === 0) return "";
 
-    const lines = filteredSkills.map(
-      (skill) => `- ${skill.name} -> ${skill.absolutePath}`,
-    );
+    const grouped = new Map<string, string[]>();
+    const standalone: string[] = [];
+
+    for (const skill of filteredSkills) {
+      const absPath = skill.absolutePath || "";
+      const isWin = absPath.includes("\\") && !absPath.includes("/");
+      const pathMod = isWin ? win32 : posix;
+      const baseFile = pathMod.basename(absPath);
+      const skillFolder = pathMod.dirname(absPath);
+      const folderName = pathMod.basename(skillFolder);
+      const rootDir = pathMod.dirname(skillFolder);
+
+      if (
+        /^skill\.md$/i.test(baseFile) &&
+        rootDir &&
+        rootDir !== "." &&
+        folderName.toLowerCase() === skill.name.trim().toLowerCase()
+      ) {
+        const displayRoot = compactHomePrefix(rootDir);
+        const list = grouped.get(displayRoot) ?? [];
+        list.push(skill.name);
+        grouped.set(displayRoot, list);
+      } else {
+        standalone.push(`- ${skill.name} -> ${absPath}`);
+      }
+    }
+
+    const lines: string[] = [];
+    for (const [rootDir, names] of grouped.entries()) {
+      lines.push(`- ${rootDir}: ${names.join(", ")}`);
+    }
+    lines.push(...standalone);
 
     return [
-      "[Danh sách Skills khả dụng]:",
-      "Khi mình nhắc tới tên skill (như $tên-skill) hoặc yêu cầu dùng một skill trong danh sách dưới đây, bạn dùng công cụ đọc file SKILL.md tại đường dẫn tương ứng (nếu bên trong nhắc tới scripts/ hoặc references/ thì mở rộng theo thư mục chứa SKILL.md đó):",
+      "[Skills khả dụng] (khi mình nhắc `$tên-skill` hoặc yêu cầu dùng skill, đọc file `<thư_mục>/<tên>/SKILL.md` qua lệnh đọc file):",
       ...lines,
     ].join("\n");
   }
@@ -207,12 +270,18 @@ export class SkillPromptBuilder {
   public buildSelectedSkillsSection(
     selectedSkills: readonly SelectedSkillEntry[] | undefined,
     settings: SkillsSettings,
+    options?: { maxChars?: number },
   ): string {
     if (!settings.enabled || !selectedSkills || selectedSkills.length === 0) {
       return "";
     }
     const active = this.filterSelectedSkills(selectedSkills, settings);
     if (active.length === 0) return "";
+
+    const perSkillBudget =
+      options?.maxChars && options.maxChars > 0
+        ? Math.max(800, Math.floor(options.maxChars / active.length))
+        : undefined;
 
     const blocks = active.map((skill) => {
       const skillDir = skill.path ? resolveSkillDir(skill.path) || dirname(skill.path) : "";
@@ -223,7 +292,10 @@ export class SkillPromptBuilder {
       if (skillDir && skillDir !== ".") {
         metaLines.push(`- Thư mục gốc skill (cho scripts/ hoặc references/ tương đối): ${skillDir}`);
       }
-      return `${metaLines.join("\n")}\n\n${skill.body}`;
+      const effectiveBody = perSkillBudget
+        ? summarizeLongSkillBody(skill.body, perSkillBudget, skill.path, skillDir)
+        : skill.body;
+      return `${metaLines.join("\n")}\n\n${effectiveBody}`;
     });
 
     return [

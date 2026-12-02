@@ -5,6 +5,7 @@
 
 | ID | Vấn đề / Lỗi | Providers | Trạng thái | File chi tiết |
 | :--- | :--- | :--- | :--- | :--- |
+| **149** | Đổi giọng văn Web Prompt tự nhiên, rút gọn Tool Catalog dạng note + `tools.describe(full:1)` và nén Skills Turn 1 | `web`, `prompt`, `skills`, `all-providers` | ⏳ Chờ User Test & Confirm | [149-natural-web-prompt-compact-tool-catalog-and-skills.md](./149-natural-web-prompt-compact-tool-catalog-and-skills.md) |
 | **148** | Báo oan `MISSING_RESPONSE_ENVELOPE` khi `<webResponse>` bọc inline backtick dính liền 1 dòng (`rp_f4601c76`) | `web`, `protocol`, `duck-ai` | ⏳ Chờ User Test & Confirm | [148-unwrap-inline-backtick-webresponse-fence.md](./148-unwrap-inline-backtick-webresponse-fence.md) |
 | **147** | Tích hợp Adapter Duck.ai (`duck-ai`) theo kiến trúc WebTurnEngine (`?chatID=`, `Choose a model`, `Reasoning mode`) | `duck-ai`, `web`, `launcher`, `electron` | ⏳ Chờ User Test & Confirm | [147-add-duck-ai-web-adapter.md](./147-add-duck-ai-web-adapter.md) |
 | **146** | Luồng Assistant/Telegram trên Gemini đứng ~31s sau khi chọn model do `thinkingTrigger.hover()` và lệnh đọc picker thiếu `{ timeout }` | `gemini`, `assistant`, `playwright` | ⏳ Chờ User Test & Confirm | [146-gemini-thinking-hover-missing-timeout-30s-stall.md](./146-gemini-thinking-hover-missing-timeout-30s-stall.md) |
