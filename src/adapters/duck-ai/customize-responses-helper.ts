@@ -211,10 +211,10 @@ export function buildDuckAiCustomizationSyncPlan(params: {
   // Duck.ai mặc định `isCustomizationActive = true` khi key chưa tồn tại hoặc "true".
   const isCurrentlyExplicitlyDisabled = currentActiveRaw === "false";
   const nextActiveRaw = needsActive && isCurrentlyExplicitlyDisabled ? "true" : undefined;
-  const needsReload = Boolean(nextActiveRaw);
 
   const customizationChanged = currentCustomizationRaw !== nextCustomizationRaw;
   const activeChanged = Boolean(nextActiveRaw);
+  const needsReload = customizationChanged || activeChanged;
   const nextBaseBackupRaw = effectiveUserBase || undefined;
 
   return {
@@ -313,8 +313,8 @@ export class DuckAiCustomizeResponsesHelper {
 
     let reloaded = false;
     if (plan.needsReload) {
-      // `CustomizationProvider` chỉ đọc `duckaiCustomizationActive` lúc mount;
-      // reload 1 lần duy nhất nếu người dùng từng tắt toggle Customize Responses trước đó.
+      // `CustomizationProvider` chỉ đọc `duckaiCustomization` / `duckaiCustomizationActive` lúc mount;
+      // reload 1 lần duy nhất khi giá trị thay đổi để React state và UI cập nhật đồng bộ.
       await page.reload({ waitUntil: "domcontentloaded", timeout: 30_000 });
       reloaded = true;
     }

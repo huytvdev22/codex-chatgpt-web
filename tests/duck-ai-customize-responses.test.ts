@@ -76,8 +76,8 @@ describe("DuckAiCustomizeResponsesHelper", () => {
     const helper = new DuckAiCustomizeResponsesHelper();
 
     const first = await helper.ensureForTurnMode(page, "codex");
-    expect(first).toEqual({ mode: "codex", changed: true, reloaded: false });
-    expect(getReloadCount()).toBe(0);
+    expect(first).toEqual({ mode: "codex", changed: true, reloaded: true });
+    expect(getReloadCount()).toBe(1);
     expect(dispatchedEvents).toHaveLength(1);
     expect(dispatchedEvents[0]?.key).toBe(DUCK_AI_CUSTOMIZATION_STORAGE_KEY);
 
@@ -86,9 +86,10 @@ describe("DuckAiCustomizeResponsesHelper", () => {
     expect(parsed.data.shouldSeekClarity).toBe(false);
     expect(parsed.data.additionalInstructions).toBe(DUCK_AI_CODEX_CUSTOM_INSTRUCTIONS);
 
-    // Lượt 2 cùng mode codex -> không ghi lại localStorage, không bắn StorageEvent
+    // Lượt 2 cùng mode codex -> không ghi lại localStorage, không bắn StorageEvent, không reload thêm
     const second = await helper.ensureForTurnMode(page, "codex");
     expect(second).toEqual({ mode: "codex", changed: false, reloaded: false });
+    expect(getReloadCount()).toBe(1);
     expect(dispatchedEvents).toHaveLength(1);
   });
 
@@ -151,7 +152,7 @@ describe("DuckAiCustomizeResponsesHelper", () => {
       currentActiveRaw: "true",
     });
     expect(plan.changed).toBe(true);
-    expect(plan.needsReload).toBe(false);
+    expect(plan.needsReload).toBe(true);
     const next = JSON.parse(plan.nextCustomizationRaw);
     expect(next.data.additionalInstructions).toBeUndefined();
   });
