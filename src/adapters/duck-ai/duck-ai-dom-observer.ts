@@ -21,10 +21,16 @@ export function normalizeCopiedDuckAiSnippet(raw: string): string {
       .replace(/\\`/g, "`")
       .replace(/\\(<\/?webResponse>)/gi, "$1");
   }
-  const strippedLangHeader =
-    /^markdown\r?\n(<webResponse\b[\s\S]*<\/webResponse>)$/i
+  const strippedLangAndFence =
+    /^(?:markdown|md|xml|text|plaintext|txt)[ \t]*\r?\n\s*`{3,4}[\w+-]*[ \t]*\r?\n(<webResponse\b[\s\S]*<\/webResponse>)[ \t]*\r?\n`{3,4}$/i
       .exec(trimmed)?.[1]
-      ?.trim() || trimmed;
+      ?.trim();
+  const strippedLangHeader =
+    strippedLangAndFence ||
+    /^(?:markdown|md|xml|text|plaintext|txt)[ \t]*\r?\n(<webResponse\b[\s\S]*<\/webResponse>)$/i
+      .exec(trimmed)?.[1]
+      ?.trim() ||
+    trimmed;
   if (/^`{4}markdown\b/i.test(strippedLangHeader)) return strippedLangHeader;
   if (/^<webResponse\b/i.test(strippedLangHeader)) {
     return `\`\`\`\`markdown\n${strippedLangHeader}\n\`\`\`\``;
@@ -319,6 +325,42 @@ export class DuckAiDomObserver {
           clone.querySelectorAll('[aria-hidden="true"]'),
         )) {
           hidden.remove();
+        }
+        // Xóa header nhãn ngôn ngữ của Streamdown code-block (vd: "markdown") nằm ngoài <pre>
+        for (const codeHeader of Array.from(
+          clone.querySelectorAll('[data-streamdown="code-block-header"]'),
+        )) {
+          codeHeader.remove();
+        }
+
+        // Streamdown render mỗi dòng code bằng <span class="block"> không có text node \n ở giữa;
+        // nối lại bằng \n trước khi đọc textContent hoặc chuyển qua Turndown.
+        for (const pre of Array.from(clone.querySelectorAll<HTMLElement>("pre"))) {
+          const codeEl = pre.querySelector<HTMLElement>("code");
+          if (codeEl) {
+            const lineSpans = Array.from(codeEl.children).filter(
+              (child): child is HTMLElement =>
+                child.tagName === "SPAN" && child.classList.contains("block"),
+            );
+            const hasNewlineBetweenChildren = Array.from(codeEl.childNodes).some(
+              (node) => node.nodeType === 3 && (node.textContent || "").includes("\n"),
+            );
+            if (lineSpans.length >= 2 && !hasNewlineBetweenChildren) {
+              codeEl.textContent = lineSpans
+                .map((span) => (span.textContent || "").replace(/\r?\n$/, ""))
+                .join("\n");
+            }
+            const streamdownBlock = pre.closest<HTMLElement>(
+              '[data-streamdown="code-block"]',
+            );
+            const lang = streamdownBlock?.getAttribute("data-language")?.trim();
+            if (
+              lang &&
+              !/\blanguage-/.test(codeEl.className || "")
+            ) {
+              codeEl.className = `${codeEl.className || ""} language-${lang}`.trim();
+            }
+          }
         }
 
         let singleCodeBlockText: string | null = null;

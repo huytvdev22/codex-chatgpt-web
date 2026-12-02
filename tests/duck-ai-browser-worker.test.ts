@@ -5,11 +5,13 @@ import {
   DUCK_AI_COMPOSER_SAFE_MAX_CHARS,
   DUCK_AI_SELECTORS,
   DuckAiBrowserWorker,
+  DuckAiClipboardSalvage,
   DuckAiDomObserver,
   parseDuckAiConversationLimitPercent,
   type DuckAiResponseBaseline,
 } from "../src/adapters/duck-ai";
 import { BaseWebBrowserWorker } from "../src/adapters/web/browser";
+import { parseStrictWebResponse } from "../src/adapters/web/protocol";
 
 class TestableDuckAiWorker extends DuckAiBrowserWorker {
   public async callNavigate(
@@ -354,5 +356,403 @@ describe("DuckAiBrowserWorker & DuckAiDomObserver", () => {
     );
     expect(compactedResult).toBe(true);
     expect(clicks).toBe(1);
+  });
+
+  test("DUCK_AI_SELECTORS.copyCodeButton khớp nút Copy Code của Streamdown", () => {
+    expect(DUCK_AI_SELECTORS.copyCodeButton).toContain(
+      'button[data-streamdown="code-block-copy-button"]',
+    );
+    expect(DUCK_AI_SELECTORS.copyCodeButton).toContain(
+      'button[title*="Copy Code" i]',
+    );
+  });
+
+  test("DuckAiDomObserver xử lý Streamdown code-block không dính nhãn markdown và giữ nguyên xuống dòng", async () => {
+    class FakeDomNode {
+      public readonly nodeType = 1;
+      public readonly tagName: string;
+      public readonly children: FakeDomNode[] = [];
+      public parentElement: FakeDomNode | null = null;
+      public className = "";
+      private readonly attrs: Record<string, string> = {};
+      private _text = "";
+
+      constructor(
+        tagName: string,
+        opts: {
+          className?: string;
+          attrs?: Record<string, string>;
+          text?: string;
+          children?: FakeDomNode[];
+        } = {},
+      ) {
+        this.tagName = tagName.toUpperCase();
+        if (opts.className) {
+          this.className = opts.className;
+          this.attrs.class = opts.className;
+        }
+        if (opts.attrs) Object.assign(this.attrs, opts.attrs);
+        if (typeof opts.text === "string") this._text = opts.text;
+        for (const ch of opts.children ?? []) this.appendChild(ch);
+      }
+
+      get childNodes(): FakeDomNode[] {
+        return this.children;
+      }
+
+      get classList() {
+        const self = this;
+        return {
+          contains(token: string) {
+            return self.className.split(/\s+/).includes(token);
+          },
+        };
+      }
+
+      get nextElementSibling(): FakeDomNode | null {
+        if (!this.parentElement) return null;
+        const idx = this.parentElement.children.indexOf(this);
+        return idx >= 0 ? this.parentElement.children[idx + 1] ?? null : null;
+      }
+
+      get textContent(): string {
+        if (this.children.length === 0) return this._text;
+        return this._text + this.children.map((c) => c.textContent).join("");
+      }
+
+      set textContent(value: string) {
+        this._text = value;
+        this.children.length = 0;
+      }
+
+      get innerText(): string {
+        return this.textContent;
+      }
+
+      get innerHTML(): string {
+        return `${this._text}${this.children.map((c) => c.outerHTML).join("")}`;
+      }
+
+      get outerHTML(): string {
+        const mergedAttrs: Record<string, string> = { ...this.attrs };
+        if (this.className) mergedAttrs.class = this.className;
+        const attrsStr = Object.entries(mergedAttrs)
+          .map(([k, v]) => ` ${k}="${v}"`)
+          .join("");
+        const tag = this.tagName.toLowerCase();
+        return `<${tag}${attrsStr}>${this.innerHTML}</${tag}>`;
+      }
+
+      appendChild(child: FakeDomNode): FakeDomNode {
+        child.parentElement = this;
+        this.children.push(child);
+        return child;
+      }
+
+      remove(): void {
+        if (!this.parentElement) return;
+        const idx = this.parentElement.children.indexOf(this);
+        if (idx >= 0) this.parentElement.children.splice(idx, 1);
+        this.parentElement = null;
+      }
+
+      getAttribute(name: string): string | null {
+        if (name === "class") return this.className || null;
+        return this.attrs[name] ?? null;
+      }
+
+      setAttribute(name: string, value: string): void {
+        this.attrs[name] = value;
+      }
+
+      removeAttribute(name: string): void {
+        delete this.attrs[name];
+      }
+
+      getBoundingClientRect() {
+        return { width: 100, height: 32 };
+      }
+
+      matches(selector: string): boolean {
+        return selector
+          .split(",")
+          .map((s) => s.trim())
+          .some((part) => {
+            if (!part) return false;
+            if (part === "h3" || part === "pre" || part === "code" || part === "button" || part === "p") {
+              return this.tagName.toLowerCase() === part;
+            }
+            if (part === '[data-streamdown="code-block-header"]') {
+              return this.attrs["data-streamdown"] === "code-block-header";
+            }
+            if (part === '[data-streamdown="code-block"]') {
+              return this.attrs["data-streamdown"] === "code-block";
+            }
+            if (part === '[data-message-actions="true"]') {
+              return this.attrs["data-message-actions"] === "true";
+            }
+            if (part === '[aria-hidden="true"]') {
+              return this.attrs["aria-hidden"] === "true";
+            }
+            if (part === 'button[aria-label="Copy to clipboard"]') {
+              return this.tagName === "BUTTON" && this.attrs["aria-label"] === "Copy to clipboard";
+            }
+            if (part.includes('data-copyairesponse="true"')) {
+              return (
+                this.tagName === "BUTTON" &&
+                (this.attrs["data-copyairesponse"] === "true" ||
+                  this.attrs["aria-label"] === "Copy to clipboard")
+              );
+            }
+            if (part.includes("code-block-copy-button")) {
+              return (
+                this.tagName === "BUTTON" &&
+                this.attrs["data-streamdown"] === "code-block-copy-button"
+              );
+            }
+            return false;
+          });
+      }
+
+      closest(selector: string): FakeDomNode | null {
+        let cur: FakeDomNode | null = this;
+        while (cur) {
+          if (cur.matches(selector)) return cur;
+          cur = cur.parentElement;
+        }
+        return null;
+      }
+
+      querySelector(selector: string): FakeDomNode | null {
+        return this.querySelectorAll(selector)[0] ?? null;
+      }
+
+      querySelectorAll(selector: string): FakeDomNode[] {
+        const results: FakeDomNode[] = [];
+        const walk = (node: FakeDomNode) => {
+          for (const ch of node.children) {
+            if (ch.matches(selector)) results.push(ch);
+            walk(ch);
+          }
+        };
+        walk(this);
+        return results;
+      }
+
+      cloneNode(deep = false): FakeDomNode {
+        const clone = new FakeDomNode(this.tagName.toLowerCase(), {
+          className: this.className,
+          attrs: { ...this.attrs },
+          text: this._text,
+        });
+        if (deep) {
+          for (const ch of this.children) {
+            clone.appendChild(ch.cloneNode(true));
+          }
+        }
+        return clone;
+      }
+    }
+
+    const buildStreamdownCodeBlock = (lang: string, lines: string[]) =>
+      new FakeDomNode("div", {
+        attrs: { "data-streamdown": "code-block", "data-language": lang },
+        children: [
+          new FakeDomNode("div", {
+            attrs: { "data-streamdown": "code-block-header", "data-language": lang },
+            text: lang,
+          }),
+          new FakeDomNode("div", {
+            children: [
+              new FakeDomNode("button", {
+                attrs: { "data-streamdown": "code-block-copy-button", title: "Copy Code" },
+              }),
+            ],
+          }),
+          new FakeDomNode("div", {
+            attrs: { "data-streamdown": "code-block-body", "data-language": lang },
+            children: [
+              new FakeDomNode("pre", {
+                children: [
+                  new FakeDomNode("code", {
+                    children: lines.map(
+                      (line) => new FakeDomNode("span", { className: "block", text: line }),
+                    ),
+                  }),
+                ],
+              }),
+            ],
+          }),
+        ],
+      });
+
+    const makeTurnContainer = (bodyNodes: FakeDomNode[]) =>
+      new FakeDomNode("div", {
+        children: [
+          new FakeDomNode("h3", { text: "Duck.ai said" }),
+          new FakeDomNode("div", { text: "GPT-6 Luna" }),
+          ...bodyNodes,
+          new FakeDomNode("div", {
+            attrs: { "data-message-actions": "true" },
+            children: [
+              new FakeDomNode("button", {
+                attrs: { "aria-label": "Copy to clipboard", "data-copyairesponse": "true" },
+              }),
+            ],
+          }),
+        ],
+      });
+
+    const origDocument = (globalThis as { document?: unknown }).document;
+    const origWindow = (globalThis as { window?: unknown }).window;
+    let currentContainer = makeTurnContainer([
+      buildStreamdownCodeBlock("markdown", [
+        "<webResponse>",
+        "Xin chào! Bạn cần mình giúp gì?",
+        "</webResponse>",
+      ]),
+    ]);
+
+    (globalThis as { window?: unknown }).window = {
+      getComputedStyle: () => ({ display: "block", visibility: "visible" }),
+    };
+    (globalThis as { document?: unknown }).document = {
+      body: {},
+      querySelectorAll: (sel: string) => {
+        if (sel === "h3") return currentContainer.querySelectorAll("h3");
+        return [];
+      },
+    };
+
+    try {
+      const observer = new DuckAiDomObserver();
+      const fakePage = {
+        evaluate: async (fn: (arg: unknown) => unknown, arg: unknown) => fn(arg),
+      } as unknown as Page;
+
+      const baseline: DuckAiResponseBaseline = {
+        responseCount: 0,
+        initialLatestText: "",
+        previousLatestText: "",
+        hasSeenGenerating: true,
+        stableCount: 0,
+      };
+
+      // Case A: Phản hồi chỉ gồm 1 Streamdown code block chứa <webResponse>
+      const statusA = await observer.captureStatus(fakePage, baseline);
+      expect(statusA.hasCopyControl).toBe(true);
+      expect(statusA.singleCodeBlockText).toBe(
+        "<webResponse>\nXin chào! Bạn cần mình giúp gì?\n</webResponse>",
+      );
+
+      const obsA = observer.applyStatus(observer.createRuntimeState(), baseline, statusA);
+      expect(obsA.text).toBe(
+        "````markdown\n<webResponse>\nXin chào! Bạn cần mình giúp gì?\n</webResponse>\n````",
+      );
+      expect(parseStrictWebResponse(obsA.text)).toEqual({
+        kind: "final_answer",
+        content: "Xin chào! Bạn cần mình giúp gì?",
+        rawResponse: obsA.text,
+      });
+
+      // Case B: Phản hồi hỗn hợp có prose bên ngoài + 1 Streamdown code block
+      currentContainer = makeTurnContainer([
+        new FakeDomNode("p", { text: "Ví dụ cấu hình:" }),
+        buildStreamdownCodeBlock("ts", ["const a = 1;", "const b = 2;"]),
+      ]);
+      const statusB = await observer.captureStatus(fakePage, baseline);
+      expect(statusB.singleCodeBlockText).toBeNull();
+      const obsB = observer.applyStatus(observer.createRuntimeState(), baseline, statusB);
+      expect(obsB.text).toContain("Ví dụ cấu hình:");
+      expect(obsB.text).toContain("const a = 1;\nconst b = 2;");
+      expect(obsB.text).not.toMatch(/^ts\b/m);
+      expect(obsB.text).not.toContain("\nts\n");
+    } finally {
+      (globalThis as { document?: unknown }).document = origDocument;
+      (globalThis as { window?: unknown }).window = origWindow;
+    }
+  });
+
+  test("DuckAiClipboardSalvage ưu tiên codeCopyBtn + fallback footerCopyBtn khi chỉ có 1 code block, và bỏ qua codeCopyBtn khi có văn bản ngoài", async () => {
+    const salvage = new DuckAiClipboardSalvage();
+    const baseline: DuckAiResponseBaseline = {
+      responseCount: 0,
+      initialLatestText: "",
+      previousLatestText: "",
+      hasSeenGenerating: true,
+      stableCount: 1,
+    };
+
+    const origDocument = (globalThis as { document?: unknown }).document;
+    const origWindow = (globalThis as { window?: unknown }).window;
+    const fakeWin: Record<string, unknown> = {};
+    (globalThis as { window?: unknown }).window = fakeWin;
+    (globalThis as { document?: unknown }).document = {
+      querySelector: () => null,
+    };
+
+    try {
+      const clickLog: string[] = [];
+      let singleCodeBlockOnly = true;
+      let codeCopyBehavior: "empty" | "value" = "empty";
+
+      const makeBtn = (kind: "code" | "footer") => ({
+        isVisible: async () => true,
+        scrollIntoViewIfNeeded: async () => {},
+        click: async () => {
+          clickLog.push(kind);
+          if (kind === "code") {
+            fakeWin.__duck_ai_last_copied_code =
+              codeCopyBehavior === "value"
+                ? "<webResponse>\nfrom code button\n</webResponse>"
+                : "";
+          } else {
+            fakeWin.__duck_ai_last_copied_code =
+              "````markdown\n<webResponse>\nfrom footer button\n</webResponse>\n````";
+          }
+        },
+      });
+
+      const fakePage = {
+        evaluate: async (fn: (arg?: unknown) => unknown, arg?: unknown) => {
+          if (arg && typeof arg === "object" && "token" in (arg as Record<string, unknown>)) {
+            return { marked: true, singleCodeBlockOnly };
+          }
+          return fn(arg);
+        },
+        locator: () => ({
+          locator: (selector: string) => ({
+            last: () =>
+              selector.includes("code-block-copy-button")
+                ? makeBtn("code")
+                : makeBtn("footer"),
+          }),
+        }),
+        waitForTimeout: async () => {},
+      } as unknown as Page;
+
+      // 1. Khi singleCodeBlockOnly=true nhưng nút copy code không trả kết quả -> fallback sang footerCopyBtn
+      singleCodeBlockOnly = true;
+      codeCopyBehavior = "empty";
+      clickLog.length = 0;
+      const resFallback = await salvage.extractCopiedResponse(fakePage, baseline);
+      expect(clickLog).toEqual(["code", "footer"]);
+      expect(resFallback).toBe(
+        "````markdown\n<webResponse>\nfrom footer button\n</webResponse>\n````",
+      );
+
+      // 2. Khi singleCodeBlockOnly=false (có văn bản ngoài code block) -> tuyệt đối không click codeCopyBtn
+      singleCodeBlockOnly = false;
+      codeCopyBehavior = "value";
+      clickLog.length = 0;
+      const resMixed = await salvage.extractCopiedResponse(fakePage, baseline);
+      expect(clickLog).toEqual(["footer"]);
+      expect(resMixed).toBe(
+        "````markdown\n<webResponse>\nfrom footer button\n</webResponse>\n````",
+      );
+    } finally {
+      (globalThis as { document?: unknown }).document = origDocument;
+      (globalThis as { window?: unknown }).window = origWindow;
+    }
   });
 });
