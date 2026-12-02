@@ -9,6 +9,7 @@ export interface McpInitialCatalogOptions {
   tools: NormalizedTool[];
   deferredNamespaces?: string[];
   assistantName?: string;
+  cwd?: string;
 }
 
 export interface McpToolDeltaOptions {
@@ -23,6 +24,17 @@ export interface McpToolDeltaOptions {
 }
 
 const MAX_PARAM_DESC_CHARS = 120;
+
+/** Tham số thiết yếu cần hiển thị cho các lệnh core hay dùng (ẩn bớt các tham số sandbox nội bộ). */
+const PREFERRED_PARAM_ORDER: Record<string, readonly string[]> = {
+  exec_command: ["cmd", "workdir", "yield_time_ms", "max_output_tokens"],
+  write_stdin: ["session_id", "chars", "yield_time_ms"],
+  view_image: ["path"],
+  tool_search: ["query", "limit"],
+};
+
+/** Các lệnh có object/array lồng nhau nhiều cấp nên tra schema qua tools.describe trước khi dùng. */
+const COMPLEX_CORE_TOOL_NAMES = new Set(["request_user_input"]);
 
 function compactInputSchema(rawParameters: Record<string, unknown>): Record<string, unknown> {
   const propertiesRaw =
@@ -91,78 +103,139 @@ function buildCompactCoreSpec(tool: NormalizedTool): Record<string, unknown> {
   };
 }
 
-function buildCatalogLineSpec(tool: NormalizedTool): Record<string, unknown> {
+function formatParamList(tool: NormalizedTool): string {
   const wireName = tool.identity.qualifiedName || tool.identity.name;
-  return {
-    name: wireName,
-    kind: tool.kind,
-    ...(tool.identity.namespace ? { namespace: tool.identity.namespace } : {}),
-    description: WebToolRegistry.getCuratedDescription(tool, true),
-  };
+  if (tool.kind === "custom") {
+    return wireName === "apply_patch"
+      ? '`<custom_tool_call name="apply_patch">` freeform `*** Begin Patch ... *** End Patch`'
+      : "raw freeform text";
+  }
+
+  const rawParams = tool.rawParameters || {};
+  const propertiesRaw =
+    rawParams.properties &&
+    typeof rawParams.properties === "object" &&
+    !Array.isArray(rawParams.properties)
+      ? (rawParams.properties as Record<string, unknown>)
+      : {};
+  const required = new Set(
+    Array.isArray(rawParams.required) ? rawParams.required.map(String) : [],
+  );
+
+  const allKeys = Object.keys(propertiesRaw);
+  const preferred = PREFERRED_PARAM_ORDER[wireName];
+  const selectedKeys = preferred
+    ? preferred.filter((key) => allKeys.includes(key))
+    : [
+        ...allKeys.filter((key) => required.has(key)),
+        ...allKeys.filter((key) => !required.has(key)),
+      ].slice(0, 4);
+
+  if (selectedKeys.length === 0) return "";
+  return selectedKeys
+    .map((key) => `\`${key}${required.has(key) ? "*" : ""}\``)
+    .join(", ");
+}
+
+function buildExampleSnippet(tools: NormalizedTool[], cwd?: string): string {
+  const execTool = tools.find(
+    (t) => (t.identity.qualifiedName || t.identity.name) === "exec_command",
+  );
+  if (execTool) {
+    const args: Record<string, unknown> = {
+      cmd: "git status --short",
+      ...(cwd ? { workdir: cwd } : {}),
+    };
+    return [
+      "Ví dụ đầy đủ 1 lượt gửi lệnh `exec_command`:",
+      "````markdown",
+      "<webResponse>",
+      "<tool_call>",
+      JSON.stringify({ name: "exec_command", arguments: args }),
+      "</tool_call>",
+      "</webResponse>",
+      "````",
+    ].join("\n");
+  }
+
+  const firstFunc = tools.find((t) => t.kind === "function");
+  if (!firstFunc) return "";
+  const wireName = firstFunc.identity.qualifiedName || firstFunc.identity.name;
+  return [
+    `Ví dụ đầy đủ 1 lượt gửi lệnh \`${wireName}\`:`,
+    "````markdown",
+    "<webResponse>",
+    "<tool_call>",
+    JSON.stringify({ name: wireName, arguments: {} }),
+    "</tool_call>",
+    "</webResponse>",
+    "````",
+  ].join("\n");
 }
 
 /**
- * Render danh sách tool theo chuẩn MCP JSON Catalog 2 tầng:
- * - Turn 1: `core_tools` có inline compact inputSchema; `extended_catalog` chỉ 1 dòng tóm tắt
- *   kèm meta-tool `tools.describe` để tra cứu full inputSchema khi cần.
- * - Turn 2+: Chỉ render `[MCP TOOL DELTA]` khi danh sách tool thay đổi hoặc có lỗi schema.
+ * Render danh sách mẫu lệnh cho Turn 1 dạng note ngắn gọn kèm 1 ví dụ đầy đủ
+ * và hướng dẫn tra full schema qua `tools.describe` (`{"names":[...]}` hoặc `{"full":1}`).
+ * Turn 2+ chỉ render `[MCP TOOL DELTA]` khi danh sách lệnh thay đổi hoặc có lỗi schema.
  */
 export class McpToolCatalogRenderer {
   renderInitialCatalog(options: McpInitialCatalogOptions): string {
-    const { tools, deferredNamespaces = [], assistantName = "trợ lý web" } = options;
+    const { tools, deferredNamespaces = [], cwd } = options;
 
     if (tools.length === 0) {
-      return "[MCP TOOL CATALOG]\nHiện không có công cụ nào khả dụng ở lượt này.";
+      return "Các mẫu text lệnh mà script máy mình hiểu:\nHiện không có mẫu lệnh nào khả dụng ở lượt này.";
     }
 
-    const coreTools = tools.filter(tool => WebToolRegistry.getTier(tool) === "core");
-    const extendedTools = tools.filter(tool => WebToolRegistry.getTier(tool) === "extended");
+    const coreTools: NormalizedTool[] = [];
+    const describeNeededTools: NormalizedTool[] = [];
 
-    const catalogPayload: Record<string, unknown> = {
-      core_tools: coreTools.map(buildCompactCoreSpec),
-    };
-
-    if (extendedTools.length > 0) {
-      catalogPayload.extended_catalog = extendedTools.map(buildCatalogLineSpec);
-      catalogPayload.lookup_tool = {
-        name: INTERNAL_TOOL_DESCRIBE_NAME,
-        kind: "function",
-        description:
-          "Tra cứu full MCP JSON Schema cho các tool trong extended_catalog (trả kết quả nội bộ ngay trước khi gọi tool).",
-        inputSchema: {
-          type: "object",
-          properties: {
-            names: {
-              type: "array",
-              items: { type: "string" },
-              description: "Danh sách tên tool cần xem schema chi tiết.",
-            },
-          },
-          required: ["names"],
-        },
-      };
-    }
-
-    if (deferredNamespaces.length > 0) {
-      catalogPayload.deferred_namespaces = deferredNamespaces;
+    for (const tool of tools) {
+      const wireName = tool.identity.qualifiedName || tool.identity.name;
+      if (
+        WebToolRegistry.getTier(tool) === "core" &&
+        !COMPLEX_CORE_TOOL_NAMES.has(wireName)
+      ) {
+        coreTools.push(tool);
+      } else {
+        describeNeededTools.push(tool);
+      }
     }
 
     const lines: string[] = [
-      "[MCP TOOL CATALOG]",
-      `- Chỉ gọi đúng tên tool có trong catalog bên dưới; không dùng web search hay python nội bộ của ${assistantName}.`,
+      `Các mẫu text lệnh mà script máy mình hiểu (chỉ là định dạng text cho script cục bộ, không phải tính năng nội bộ của trang web; nếu cần xem đầy đủ tham số của 1 lệnh hay toàn bộ danh sách, bạn cứ gửi \`${INTERNAL_TOOL_DESCRIBE_NAME}\` với \`{"names":["..."]}\` hoặc \`{"full":1}\` — script mình sẽ trả lại schema ngay):`,
     ];
-    if (extendedTools.length > 0) {
+
+    for (const tool of coreTools) {
+      const wireName = tool.identity.qualifiedName || tool.identity.name;
+      const desc = WebToolRegistry.getCuratedDescription(tool, true);
+      const paramText = formatParamList(tool);
       lines.push(
-        `- Với tool trong \`extended_catalog\`, gọi \`${INTERNAL_TOOL_DESCRIBE_NAME}\` trước nếu bạn chưa chắc schema tham số.`,
-      );
-    }
-    if (deferredNamespaces.length > 0) {
-      lines.push(
-        "- Với nhóm trong `deferred_namespaces`, gọi `tool_search` để mở khóa rồi dùng.",
+        paramText
+          ? `- \`${wireName}\` (${paramText}): ${desc}`
+          : `- \`${wireName}\`: ${desc}`,
       );
     }
 
-    lines.push("", "```json", JSON.stringify(catalogPayload), "```");
+    if (describeNeededTools.length > 0) {
+      const names = describeNeededTools
+        .map((tool) => `\`${tool.identity.qualifiedName || tool.identity.name}\``)
+        .join(", ");
+      lines.push(
+        `- Nhóm khác (gọi \`${INTERNAL_TOOL_DESCRIBE_NAME}\` để xem tham số khi cần): ${names}.`,
+      );
+    }
+
+    if (deferredNamespaces.length > 0) {
+      lines.push(
+        `- Nhóm lệnh ẩn (mở khóa qua \`tool_search\`): ${deferredNamespaces.join("; ")}.`,
+      );
+    }
+
+    const example = buildExampleSnippet(tools, cwd);
+    if (example) {
+      lines.push("", example);
+    }
+
     return lines.join("\n");
   }
 

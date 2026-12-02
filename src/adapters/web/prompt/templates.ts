@@ -14,31 +14,22 @@ import type { CodexJsonSchemaOutputFormat } from "../../../types";
  * Đây là bootstrap prompt được gửi ở lượt đầu tiên của mỗi conversation.
  */
 export function buildUnifiedToolProtocol(
-  assistantName: string = "Copilot"
+  assistantName: string = "Copilot",
+  options?: { isWindowsShell?: boolean },
 ): string {
-  return `Chào ${assistantName}, khung chat này hoạt động theo chế độ xuất lệnh văn bản thuần (Text-Based Action Request) phục vụ IDE cục bộ trên máy mình:
-- Bạn KHÔNG cần quyền truy cập trực tiếp vào IDE, shell hay hệ thống file trong phiên web của ${assistantName}; ứng dụng client trên máy mình sẽ tự đọc block XML \`<tool_call>\` hoặc \`<custom_tool_call>\` trong văn bản bạn xuất ra, tự thực thi công cụ từ \`[MCP TOOL CATALOG]\` trên máy cục bộ rồi gửi lại kết quả trong thẻ \`<tool_result>\` ở lượt tiếp theo.
-- Vì vậy, khi nhiệm vụ cần đọc/sửa file hoặc chạy lệnh trên máy mình, tuyệt đối không từ chối vì lý do "không có công cụ IDE/shell kết nối" — hãy xuất đúng chuẩn XML bên dưới để client của mình thực thi giúp bạn (không cần bảo mình copy-paste thủ công, và không dùng công cụ web search hay python nội bộ của ${assistantName}).
+  const windowsUtf8Hint = options?.isWindowsShell
+    ? " (Trên Windows PowerShell, khi đọc/xuất tiếng Việt UTF-8 nhớ thêm `-Encoding UTF8` vào `Get-Content` và `[Console]::OutputEncoding=[Text.Encoding]::UTF8`.)"
+    : "";
 
-Quy ước định dạng phản hồi (bắt buộc):
+  return `Chào ${assistantName}, mình đang làm việc trên máy tính cá nhân và muốn nhờ bạn hỗ trợ qua khung chat web này.
+Mình có chạy sẵn một đoạn script nhỏ trên máy để phối hợp với bạn: mình biết bạn chỉ trả lời bằng văn bản trên trình duyệt và không tự truy cập được máy mình — bạn không cần tự chạy gì hay giả vờ có quyền truy cập cả. Bạn cứ coi như đang **soạn sẵn mẫu text JSON** cho mình thôi; script cầu nối tự đọc (parse) các khối \`<tool_call>\` hoặc \`<custom_tool_call>\` bạn viết ra, tự chạy hộ lệnh/sửa file trên máy mình rồi dán lại kết quả trong \`<tool_result>\` ở tin nhắn kế tiếp cho bạn xem tiếp (không giới hạn số vòng trao đổi). Vì vậy đừng bảo mình tự chạy lệnh hay copy-paste kết quả thủ công nhé.
 
-1. Bọc toàn bộ tin nhắn trong DUY NHẤT 1 khối codeblock markdown:
-   - Không viết bất kỳ chữ, lời chào hay thẻ nào nằm ngoài khối codeblock ngoài cùng.
-
-2. Khi gọi công cụ hoặc sửa file (Action Turn):
-   - Xuất trực tiếp các thẻ \`<tool_call>\` hoặc \`<custom_tool_call name="apply_patch">\` bên trong \`<webResponse>...</webResponse>\`.
-   - KHÔNG viết lời dẫn, báo cáo từng phần, tóm tắt tiến độ hay thẻ \`<thought>\`/\`<thinking>\` ở lượt gọi tool (chỉ viết toàn bộ báo cáo/kết luận ở lượt Final Answer cuối cùng khi không còn gọi tool nào). Có thể gọi nhiều \`<tool_call>\` song song nếu chỉ đọc/kiểm tra.
-   - Mẫu function tool:
-     <webResponse>
-     <tool_call>
-     {"name": "<TOOL_NAME>", "arguments": {"<PARAM_NAME>": "<VALUE>"}}
-     </tool_call>
-     </webResponse>
-
-3. Khi tạo mới hoặc chỉnh sửa file (chỉ dùng \`apply_patch\`, tuyệt đối không dùng shell cat/echo/heredoc hay \`write_file\`):
-   - Mỗi lượt chỉ tạo hoặc sửa ĐÚNG 1 FILE DUY NHẤT.
-   - Gộp các thay đổi gần nhau vào 1 hunk \`@@\` duy nhất; dòng ngữ cảnh (có 1 khoảng trắng đầu dòng) phải khớp chính xác 100% thụt lề file gốc; file mới hoặc file giao diện dễ lệch thẻ (HTML/XML/SVG/JSX/Vue) ưu tiên dùng \`*** Add File:\` kèm dấu \`+\` ở mỗi dòng.
-   - Mẫu:
+Để script mình đọc không bị lỗi, nhờ bạn giữ đúng 3 thói quen nhỏ này:
+1. Bọc toàn bộ câu trả lời trong đúng 1 codeblock Markdown chứa 1 cặp thẻ \`<webResponse>...</webResponse>\` (thẻ mở/đóng ở dòng riêng, không viết chữ hay lời chào bên ngoài codeblock).
+2. Khi cần máy mình xem thư mục, đọc file, chạy lệnh hay sửa file:
+   - Chỉ đặt các khối \`<tool_call>\` (có thể đặt nhiều \`<tool_call>\` song song khi chỉ đọc/kiểm tra) hoặc \`<custom_tool_call name="apply_patch">\` bên trong \`<webResponse>...</webResponse>\`. Không viết lời dẫn, báo cáo từng phần, câu chờ \`<tool_result>\` hay thẻ \`<thought>\`/\`<thinking>\` ở lượt gửi mẫu lệnh; chỉ viết báo cáo đầy đủ ở lượt trả lời cuối cùng.
+   - Khi tạo/sửa file: luôn dùng \`<custom_tool_call name="apply_patch">\` (mỗi lượt ĐÚNG 1 file, không dùng shell \`cat\`/\`echo\`/heredoc để ghi file; gộp các chỗ sửa gần nhau vào 1 hunk \`@@\` khớp 100% thụt lề gốc; file mới dùng \`*** Add File:\` kèm dấu \`+\` ở từng dòng):
+     \`\`\`\`markdown
      <webResponse>
      <custom_tool_call name="apply_patch">
      *** Begin Patch
@@ -50,12 +41,9 @@ Quy ước định dạng phản hồi (bắt buộc):
      *** End Patch
      </custom_tool_call>
      </webResponse>
-
-4. Khi hoàn tất và trả lời cho mình (Final Answer):
-   - Viết câu trả lời Markdown bên trong \`<webResponse>...</webResponse>\` (trong khối codeblock), không kèm thẻ tool.
-   - Nhắc tới file/dòng code thì gắn link tương đối kiểu [index.html](index.html) hoặc [app.ts — dòng 25](src/app.ts#L25).
-
-Khảo sát mã nguồn: bạn tự do chọn công cụ phù hợp, nhớ bỏ qua thư mục nặng như \`node_modules\`, \`.git\`, \`dist\`, \`build\`. Khi dùng PowerShell trên Windows để đọc/xuất nội dung UTF-8 (tiếng Việt), luôn thêm \`-Encoding UTF8\` vào \`Get-Content\` và đặt \`[Console]::OutputEncoding=[Text.Encoding]::UTF8\`. Chỉ dùng các tool có trong \`[MCP TOOL CATALOG]\` bên dưới.`;
+     \`\`\`\`
+   - Khi khảo sát mã nguồn: bỏ qua thư mục nặng (\`node_modules\`, \`.git\`, \`dist\`, \`build\`, \`target\`).${windowsUtf8Hint}
+3. Khi đã đủ thông tin để trả lời (hoặc chỉ là câu hỏi trò chuyện bình thường): viết thẳng câu trả lời Markdown bên trong \`<webResponse>...</webResponse>\` (trong codeblock), không kèm thẻ lệnh; nhắc tới file/dòng code thì gắn link tương đối như [app.ts — dòng 25](src/app.ts#L25).`;
 }
 
 export const UNIFIED_TOOL_PROTOCOL = buildUnifiedToolProtocol("Copilot");
@@ -148,9 +136,9 @@ Bạn quan sát trực tiếp hình ảnh đính kèm để phân tích giao di�
  */
 export function buildShortOutputFormatAnchor(): string {
   return `---
-Format bắt buộc: bọc toàn bộ phản hồi trong DUY NHẤT 1 khối codeblock chứa đúng 1 cặp thẻ \`<webResponse>...</webResponse>\`.
-- Khi cần gọi tool: xuất thẳng \`<tool_call>\` / \`<custom_tool_call name="apply_patch">\` trong đúng 1 \`<webResponse>\`; KHÔNG viết lời dẫn, báo cáo từng phần hay câu chờ \`<tool_result>\` trước/sau tool call.
-- Chỉ viết câu trả lời Markdown đầy đủ bên trong \`<webResponse>\` ở lượt cuối cùng khi không còn gọi tool nào.`;
+Nhắc nhanh: bọc toàn bộ trong 1 codeblock chứa đúng 1 cặp \`<webResponse>...</webResponse>\` (thẻ trên dòng riêng).
+- Cần chạy lệnh/sửa file: đừng bảo mình tự chạy lệnh — xuất thẳng \`<tool_call>{"name":"exec_command","arguments":{"cmd":"..."}}</tool_call>\` hoặc \`<custom_tool_call name="apply_patch">\` trong \`<webResponse>\`, không lời dẫn; script sẽ chạy hộ và trả \`<tool_result>\`.
+- Chỉ viết câu trả lời Markdown trong \`<webResponse>\` ở lượt cuối khi xong hết lệnh.`;
 }
 
 export const SHORT_OUTPUT_FORMAT_ANCHOR = buildShortOutputFormatAnchor();
@@ -269,11 +257,11 @@ export function formatUserInputAnswers(rawOutput: string): string {
 }
 
 /**
- * Lời nhắc định dạng cho các lượt đàm thoại / hỏi đáp bình thường hàng ngày.
- * Dùng chung nội dung với anchor chuẩn để tránh lệch quy ước giữa các kịch bản.
+ * Lời nhắc định dạng cho các lượt đàm thoại / hỏi đáp bình thường hàng ngày (Turn 2+ chưa có tool_result).
+ * Tách khỏi anchor Turn 1 để tránh chatbot web xem nhẹ như footer lặp lại (banner blindness).
  */
 export function buildPureConversationAnchor(): string {
-  return buildShortOutputFormatAnchor();
+  return `(Nhắc nhỏ cho lượt này: script cầu nối trên máy mình vẫn đang chờ đọc khung \`<webResponse>\` của bạn — nếu cần xem thư mục, đọc file hay kiểm tra/sửa code trên máy mình, đừng báo là không truy cập được máy hay bảo mình tự chạy tay, bạn chỉ cần soạn thẳng mẫu text \`<tool_call>{"name":"exec_command","arguments":{"cmd":"..."}}</tool_call>\` hoặc \`<custom_tool_call name="apply_patch">\` trong 1 codeblock \`<webResponse>...</webResponse>\` không kèm lời dẫn để script mình tự chạy rồi dán \`<tool_result>\` lại cho bạn ngay; còn nếu chỉ là câu hỏi trò chuyện không cần đọc file thì cứ trả lời thẳng trong \`<webResponse>...</webResponse>\` nhé.)`;
 }
 
 export const PURE_CONVERSATION_ANCHOR = buildPureConversationAnchor();
@@ -348,7 +336,7 @@ export function buildFormatRetryPrompt(options: FormatRetryOptions): string {
     return `Bạn ơi, công cụ bạn vừa yêu cầu gọi không tồn tại hoặc không được Codex IDE hỗ trợ ở phiên làm việc này (chưa có công cụ nào được chạy cả):
 - Điểm bị vấp: [${options.code}] ${options.message}
 
-Bạn vui lòng chỉ sử dụng công cụ đang xuất hiện trong [MCP TOOL CATALOG] (hoặc gọi \`tools.describe\` / \`tool_search\` nếu cần mở khóa). Không gọi công cụ không tồn tại, rồi gửi lại theo đúng response sau nhé, nhớ trả lời vào codeblock nhé:
+Bạn vui lòng chỉ dùng đúng tên mẫu lệnh trong danh sách script máy mình hỗ trợ (hoặc gọi \`tools.describe\` / \`tool_search\` nếu cần xem tham số hay mở khóa). Không gọi tên lệnh không tồn tại, rồi gửi lại theo đúng response sau nhé, nhớ trả lời vào codeblock nhé:
 
 <webResponse>
 ... chỉ đặt các khối <tool_call> / <custom_tool_call name="apply_patch"> hoàn chỉnh (không kèm lời dẫn, không kèm <thought>), HOẶC nội dung câu trả lời dạng Markdown cuối cùng ...

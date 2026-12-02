@@ -12,6 +12,7 @@ import { M365ModelProvider } from "../adapters/m365-copilot/model-provider";
 import { AiStudioModelProvider } from "../adapters/ai-studio/model-provider";
 import { GeminiModelProvider } from "../adapters/gemini/model-provider";
 import { ChatGptModelProvider } from "../adapters/chatgpt/model-provider";
+import { DuckAiModelProvider } from "../adapters/duck-ai/model-provider";
 
 /**
  * Registry trung tâm (Singleton + hỗ trợ DI khi test) quản lý toàn bộ `BaseModelProvider` đã đăng ký,
@@ -23,6 +24,7 @@ export class ModelRegistry {
     AiStudioModelProvider.getInstance(),
     GeminiModelProvider.getInstance(),
     ChatGptModelProvider.getInstance(),
+    DuckAiModelProvider.getInstance(),
   ]);
 
   private readonly providers: BaseModelProvider[];

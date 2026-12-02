@@ -135,7 +135,8 @@ describe("WebTurnEngine MCP Catalog, Internal Lookup & Session Delta", () => {
     );
 
     expect(capturedPrompts.length).toBe(2);
-    expect(capturedPrompts[0]).toContain("[MCP TOOL CATALOG]");
+    expect(capturedPrompts[0]).toContain("Các mẫu text lệnh mà script máy mình hiểu");
+    expect(capturedPrompts[0]).toContain('{"full":1}');
     expect(capturedPrompts[1]).toContain('<tool_result name="tools.describe">');
     expect(capturedPrompts[1]).toContain('"search_query"');
 
@@ -323,11 +324,11 @@ describe("WebTurnEngine MCP Catalog, Internal Lookup & Session Delta", () => {
       () => {},
     );
 
-    expect(sentPrompts[0]).toContain("[MCP TOOL CATALOG]");
+    expect(sentPrompts[0]).toContain("Các mẫu text lệnh mà script máy mình hiểu");
     expect(sentPrompts[0]).toContain("/repo/demo");
 
-    // Turn 2 phải siêu gọn: không có MCP TOOL CATALOG, không lặp lại cwd, không lặp lại longPlan!
-    expect(sentPrompts[1]).not.toContain("[MCP TOOL CATALOG]");
+    // Turn 2 phải siêu gọn: không có catalog Turn 1, không lặp lại cwd, không lặp lại longPlan!
+    expect(sentPrompts[1]).not.toContain("Các mẫu text lệnh mà script máy mình hiểu");
     expect(sentPrompts[1]).not.toContain("[MCP TOOL DELTA]");
     expect(sentPrompts[1]).not.toContain("/repo/demo");
     expect(sentPrompts[1]).not.toContain("XXXXXXXX");
@@ -388,5 +389,65 @@ describe("WebTurnEngine MCP Catalog, Internal Lookup & Session Delta", () => {
     expect(prompts[1]).toContain('"schema_fix"');
     expect(prompts[1]).toContain('"cmd"');
     expect(events.some(e => e.type === "tool_call_start" && e.name === "exec_command")).toBe(true);
+  });
+
+  test("tools.describe với {\"full\":1} trả toàn bộ full MCP schema đang khả dụng", async () => {
+    const capturedPrompts: string[] = [];
+    let callCount = 0;
+
+    const definition: WebProviderDefinition = {
+      id: "test-web",
+      assistantName: "Copilot",
+      logPrefix: "test-lookup-full",
+      policies: { manageLauncherLeaseInEngine: false, maxFormatRetries: 1 },
+      conversation: { resolveConversationKey: () => "conv_lookup_full" },
+      browser: {
+        launcherProviderId: "m365",
+        connectorIdentity: "test-web",
+        executeTurn: async ({ prompt }) => {
+          capturedPrompts.push(prompt);
+          callCount += 1;
+          if (callCount === 1) {
+            return {
+              rawResponse:
+                '````markdown\n<webResponse>\n<tool_call>\n{"name":"tools.describe","arguments":{"full":1}}\n</tool_call>\n</webResponse>\n````',
+            };
+          }
+          return {
+            rawResponse:
+              "````markdown\n<webResponse>\nĐã xem đầy đủ schema các lệnh.\n</webResponse>\n````",
+          };
+        },
+      },
+    };
+
+    const engine = new WebTurnEngine(
+      definition,
+      undefined,
+      undefined,
+      new TurnTraceRecorder({ enabled: false }),
+      new WebPromptSessionStore(),
+    );
+    const parsed = parseRequest(
+      baseWireRequest([
+        {
+          type: "message",
+          role: "user",
+          content: "Kiểm tra full schema",
+          internal_chat_message_metadata_passthrough: { content_item_kinds: ["user.text"] },
+        },
+      ]),
+    );
+
+    await engine.runTurn(
+      parsed,
+      { headers: new Headers(), abortSignal: new AbortController().signal },
+      () => {},
+    );
+
+    expect(capturedPrompts.length).toBe(2);
+    expect(capturedPrompts[1]).toContain('<tool_result name="tools.describe">');
+    expect(capturedPrompts[1]).toContain('"name":"exec_command"');
+    expect(capturedPrompts[1]).toContain('"name":"web.run"');
   });
 });

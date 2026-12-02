@@ -78,9 +78,9 @@ describe("Native Codex Skills Bridge", () => {
     ]);
 
     const section = builder.buildAvailableSkillsSection(filtered);
-    expect(section).toContain("[Danh sách Skills khả dụng]:");
-    expect(section).toContain("- e2e-codex-cli-test -> /repo/my-app/.agents/skills/e2e-codex-cli-test/SKILL.md");
-    expect(section).toContain("- my-global-skill -> /Users/dev/.agents/skills/my-global-skill/SKILL.md");
+    expect(section).toContain("Các hướng dẫn kỹ năng (skills) có sẵn trên máy mình");
+    expect(section).toContain("- /repo/my-app/.agents/skills: e2e-codex-cli-test");
+    expect(section).toContain("- /Users/dev/.agents/skills: my-global-skill");
     expect(section).not.toContain("Runbook E2E test bang Codex CLI");
     expect(section).not.toContain("imagegen");
 
@@ -280,7 +280,7 @@ describe("Native Codex Skills Bridge", () => {
       selectedSkillsText: builder.buildSelectedSkillsSection(normTurn2.selectedSkills, settings),
     });
     const idxSkill = compiledTurn2.finalPrompt.indexOf("[Skill được người dùng kích hoạt trực tiếp cho lượt này]:");
-    const idxUser = compiledTurn2.finalPrompt.indexOf("[Yêu cầu hiện tại của mình]:");
+    const idxUser = compiledTurn2.finalPrompt.indexOf("Turn 2 chay $e2e-codex-cli-test");
     expect(idxSkill).toBeGreaterThan(-1);
     expect(idxUser).toBeGreaterThan(idxSkill);
     expect(compiledTurn2.finalPrompt).toContain("CODEX_WEB_TURN_TRACE=1 npm run launcher:start");
@@ -416,11 +416,28 @@ describe("Native Codex Skills Bridge", () => {
       const e2eWinner = merged.find((s) => s.name === "e2e-codex-cli-test");
       expect(e2eWinner?.source).toBe("workspace");
 
-      // Index vẫn giữ định dạng siêu gọn name -> path, không nhét description
+      // Index vẫn giữ định dạng siêu gọn gom theo thư mục gốc, không nhét description
       const filtered = builder.filterHostSkills(merged, settings);
       const indexSection = builder.buildAvailableSkillsSection(filtered);
-      expect(indexSection).toContain(`- my-custom-skill -> ${customSkillFile}`);
+      expect(indexSection).toContain("my-custom-skill");
       expect(indexSection).not.toContain("Custom workflow");
+
+      // Khi kích hoạt skill rất dài với maxChars (vd trên Duck.ai 16K), buildSelectedSkillsSection rút gọn kèm mục lục
+      const longSection = builder.buildSelectedSkillsSection(
+        [
+          {
+            name: "long-skill",
+            path: "/tmp/long-skill/SKILL.md",
+            body: `# Title\n${"Intro ".repeat(400)}\n## Section A\n${"BodyA ".repeat(500)}\n## Section B\n${"BodyB ".repeat(500)}`,
+          },
+        ],
+        settings,
+        { maxChars: 2_500 },
+      );
+      expect(longSection.length).toBeLessThan(2_600);
+      expect(longSection).toContain("[Mục lục các phần còn lại của SKILL.md]:");
+      expect(longSection).toContain("## Section A");
+      expect(longSection).toContain("/tmp/long-skill/SKILL.md");
 
       // Khi user nhắc $my-custom-skill trong prompt, proxy tự đọc SKILL.md và tạo selectedSkill
       const resolvedSelected = builder.resolveExplicitSkillMentions(

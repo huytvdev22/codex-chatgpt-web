@@ -21,6 +21,9 @@ const {
   ChatGptBrowserProvider,
 } = require("./providers/chatgpt/chatgpt-browser-provider.cjs");
 const {
+  DuckAiBrowserProvider,
+} = require("./providers/duck-ai/duck-ai-browser-provider.cjs");
+const {
   BrowserTurnCancelledError,
   IDLE_BROWSER_URL,
   MAX_BROWSER_TABS,
@@ -96,6 +99,10 @@ function createDefaultProviderRegistry({ descriptorPath = null, profile = "produ
   registry.register(new ChatGptBrowserProvider({
     descriptorPath,
     partition: profile === "development" ? "persist:codex-web-gpt-dev-chatgpt" : undefined,
+  }));
+  registry.register(new DuckAiBrowserProvider({
+    descriptorPath,
+    partition: profile === "development" ? "persist:codex-web-gpt-dev-duck-ai" : undefined,
   }));
   return registry;
 }

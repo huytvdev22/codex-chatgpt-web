@@ -17,11 +17,17 @@ const OPTIONAL_OPEN_WRAPPERS = [
   "````markdown\n",
   "````md\n",
   "````xml\n",
+  "````text\n",
   "````\n",
+  "````<webresponse>\n",
+  "````<webresponse>",
   "```markdown\n",
   "```md\n",
   "```xml\n",
+  "```text\n",
   "```\n",
+  "```<webresponse>\n",
+  "```<webresponse>",
   "<webresponse>\n",
   "<webresponse>",
 ];
@@ -63,17 +69,17 @@ function stripOptionalOpeningWrappers(input: string): {
   while (cursor.length > 0) {
     const lower = cursor.toLowerCase();
 
-    const quadOpen = /^`{4}(?:markdown|md|xml)?[ \t]*\r?\n/.exec(cursor);
-    if (quadOpen) {
-      cursor = cursor.slice(quadOpen[0].length).trimStart();
+    const quadOpenWithNewline = /^`{4}(?:markdown|md|xml|text|txt)?[ \t]*\r?\n/i.exec(cursor);
+    if (quadOpenWithNewline) {
+      cursor = cursor.slice(quadOpenWithNewline[0].length).trimStart();
       continue;
     }
 
-    // Với khối 3-backtick ở đầu: chỉ bóc nếu phần nội dung là `<webResponse>` (hoặc tiền tố đang stream của nó),
-    // còn code block thường (ví dụ ```ts ... ```) phải giữ nguyên nguyên vẹn để hiển thị đúng.
-    const tripleOpen = /^`{3}(?:markdown|md|xml)?[ \t]*\r?\n/.exec(cursor);
-    if (tripleOpen) {
-      const afterOpen = cursor.slice(tripleOpen[0].length).trimStart();
+    // Hỗ trợ cả khối 3-backtick lẫn 4-backtick khi `<webResponse>` dính liền ngay sau backtick
+    // (ví dụ: ```<webResponse> hoặc ```<webResponse>\n<tool_call>...).
+    const fenceOpen = /^`{3,4}(?:markdown|md|xml|text|txt)?[ \t]*(?:\r?\n)?/i.exec(cursor);
+    if (fenceOpen) {
+      const afterOpen = cursor.slice(fenceOpen[0].length).trimStart();
       const afterLower = afterOpen.toLowerCase();
       if (!afterOpen || isPrefixOfAny(afterLower, ["<webresponse>\n", "<webresponse>"])) {
         return { stripped: cursor, stillAmbiguous: true };
@@ -116,8 +122,17 @@ function findExecutableToolMarkerIndex(text: string): number {
     const fenceMatch = /^[ \t]*(`{3,}|~{3,})(.*)$/.exec(line);
     if (!inFence) {
       if (fenceMatch) {
+        const inlineInfo = (fenceMatch[2] || "").trim();
+        const lowerInline = inlineInfo.toLowerCase();
         const nextBody = text.slice(nl === -1 ? text.length : nl + 1).trimStart();
         const lowerNext = nextBody.toLowerCase();
+        if (
+          fenceMatch[1][0] === "`" &&
+          fenceMatch[1].length >= 3 &&
+          (/^<webResponse\b/i.test(inlineInfo) || isPrefixOfAny(lowerInline, ["<webresponse>"]))
+        ) {
+          return lineStart;
+        }
         // Khối 4-backtick Action Turn hoặc khối 3-backtick bọc `<webResponse>`: cắt ngay tại dấu mở fence.
         if (fenceMatch[1].length >= 4 && fenceMatch[1][0] === "`") {
           if (

@@ -11,6 +11,8 @@ import {
   TOOL_REMINDER_PROMPT,
   PLAN_MODE_PROMPT,
   IMPLEMENT_PLAN_PROMPT,
+  SHORT_OUTPUT_FORMAT_ANCHOR,
+  PURE_CONVERSATION_ANCHOR,
 } from "../src/adapters/web/prompt/templates";
 import { WebToolBridge, normalizeRequestUserInputArgs } from "../src/adapters/web/tools/tool-bridge";
 
@@ -22,19 +24,25 @@ describe("M365 Prompt Simplification & Parallel Tool Calls Tests", () => {
 
     // Không khuyến khích <commentary> ở Action Turn; chỉ cho phép xuất báo cáo ở Final Answer
     expect(UNIFIED_TOOL_PROTOCOL).not.toContain("<commentary>");
-    expect(UNIFIED_TOOL_PROTOCOL).toContain("KHÔNG viết lời dẫn, báo cáo từng phần");
+    expect(UNIFIED_TOOL_PROTOCOL).toContain("Không viết lời dẫn, báo cáo từng phần");
 
     // Hỗ trợ gọi nhiều tool đồng thời
     expect(UNIFIED_TOOL_PROTOCOL).toContain("nhiều `<tool_call>` song song");
 
     // Bảo toàn các quy tắc cốt lõi đã kiểm chứng
     expect(UNIFIED_TOOL_PROTOCOL).toContain("apply_patch");
-    expect(UNIFIED_TOOL_PROTOCOL).toContain("write_file");
-    expect(UNIFIED_TOOL_PROTOCOL).toContain("cat/echo/heredoc");
+    expect(UNIFIED_TOOL_PROTOCOL).toContain("`cat`/`echo`/heredoc");
     expect(UNIFIED_TOOL_PROTOCOL).toContain("node_modules");
 
-    // Lời nhắc chống từ chối và xin mã nguồn thủ công một cách tự nhiên
-    expect(UNIFIED_TOOL_PROTOCOL).toContain("copy-paste thủ công");
+    // Giải thích rõ chatbot web chỉ trả lời văn bản, script trên máy tự parse & chạy hộ và không bảo user tự chạy tay
+    expect(UNIFIED_TOOL_PROTOCOL).toContain("không tự truy cập được máy mình");
+    expect(UNIFIED_TOOL_PROTOCOL).toContain("script cầu nối tự đọc (parse)");
+    expect(UNIFIED_TOOL_PROTOCOL).toContain("đừng bảo mình tự chạy lệnh hay copy-paste kết quả thủ công");
+    expect(SHORT_OUTPUT_FORMAT_ANCHOR).toContain("đừng bảo mình tự chạy lệnh");
+    expect(SHORT_OUTPUT_FORMAT_ANCHOR).toContain('<tool_call>{"name":"exec_command","arguments":{"cmd":"..."}}</tool_call>');
+    expect(PURE_CONVERSATION_ANCHOR).not.toBe(SHORT_OUTPUT_FORMAT_ANCHOR);
+    expect(PURE_CONVERSATION_ANCHOR).toContain("đừng báo là không truy cập được máy");
+    expect(PURE_CONVERSATION_ANCHOR).toContain('<tool_call>{"name":"exec_command","arguments":{"cmd":"..."}}</tool_call>');
   });
 
   test("2. Cảnh báo quét đệ quy node_modules hiện diện trong các mẫu templates", () => {
@@ -224,7 +232,7 @@ describe("M365 Prompt Simplification & Parallel Tool Calls Tests", () => {
     };
     const declared = renderDynamicToolDeclarations([mockTool]);
     expect(declared).toContain("request_user_input");
-    expect(declared).toContain("Mở hộp thoại wizard hỏi người dùng");
+    expect(declared).toContain("tools.describe");
   });
 
   test("11. renderCompactDynamicToolDeclarations định nghĩa tóm tắt súc tích theo chuẩn MCP", () => {
@@ -270,7 +278,7 @@ describe("M365 Prompt Simplification & Parallel Tool Calls Tests", () => {
       parsed: mockParsed,
       isNewConversation: true,
     });
-    expect(resTurn1.finalPrompt).toContain("[MCP TOOL CATALOG]");
+    expect(resTurn1.finalPrompt).toContain("Các mẫu text lệnh mà script máy mình hiểu");
     expect(resTurn1.finalPrompt).toContain("exec_command");
 
     // 2. Turn 2 (isNewConversation: false) -> Lean Prompt: không lặp lại danh sách tool & không chèn env dư thừa khi có tool_result
@@ -279,7 +287,7 @@ describe("M365 Prompt Simplification & Parallel Tool Calls Tests", () => {
       parsed: mockParsed,
       isNewConversation: false,
     });
-    expect(resTurn2.finalPrompt).not.toContain("[MCP TOOL CATALOG]");
+    expect(resTurn2.finalPrompt).not.toContain("Các mẫu text lệnh mà script máy mình hiểu");
     expect(resTurn2.finalPrompt).not.toContain("core_tools");
     expect(resTurn2.finalPrompt).not.toContain('{"name": "git_status"');
     expect(resTurn2.finalPrompt).not.toContain('{"name": "grep_code"');
@@ -289,7 +297,6 @@ describe("M365 Prompt Simplification & Parallel Tool Calls Tests", () => {
 
   test("13. Quy chuẩn tham chiếu file bằng Markdown link tương đối hiện diện đầy đủ trong các bộ prompt", () => {
     // 1. UNIFIED_TOOL_PROTOCOL
-    expect(UNIFIED_TOOL_PROTOCOL).toContain("[index.html](index.html)");
     expect(UNIFIED_TOOL_PROTOCOL).toContain("[app.ts — dòng 25](src/app.ts#L25)");
 
     // 2. PLAN_MODE_PROMPT

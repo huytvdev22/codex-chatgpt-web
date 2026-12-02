@@ -12,6 +12,7 @@ import type { McpToolDeltaOptions } from "../adapters/web/prompt/mcp-tool-catalo
 import { skillPromptBuilder } from "../skills/skill-prompt-builder";
 import type { HostSkillEntry, SelectedSkillEntry, SkillsSettings } from "../skills/types";
 import {
+  ASSISTANT_CONVERSATION_HINT,
   ASSISTANT_IMAGE_ATTACHMENT_HINT,
   ASSISTANT_TOOL_ERROR_HEADER,
   ASSISTANT_TOOL_RESULT_HEADER,
@@ -181,7 +182,7 @@ export class AssistantPromptCompiler {
     const environmentText =
       (input.includeEnvironment ?? (isNewConversation || !hasToolResults)) &&
       normalized.environmentContext
-        ? `[Môi trường]:\n${normalized.environmentContext}`
+        ? `Môi trường làm việc:\n${normalized.environmentContext}`
         : "";
 
     let developerRulesText = "";
@@ -190,23 +191,21 @@ export class AssistantPromptCompiler {
         .map((rule) => sanitizeCodexBoilerplate(rule))
         .filter((rule) => rule.length > 0);
       if (cleanedRules.length > 0) {
-        developerRulesText = `[Hướng dẫn & Bộ nhớ Trợ lý]:\n${cleanedRules.join("\n\n")}`;
+        developerRulesText = `Hướng dẫn & Ghi nhớ Trợ lý:\n${cleanedRules.join("\n\n")}`;
       }
     }
 
     const { filteredSkills, selectedSkills } = this.computeSkillsDigests(normalized);
     const availableSkillsText =
       (input.includeAvailableSkills ?? isNewConversation) && filteredSkills.length > 0
-        ? [
-            "[Skills khả dụng (đọc SKILL.md khi cần dùng hoặc khi có $tên-skill)]:",
-            ...filteredSkills.map((s) => `- ${s.name} -> ${s.absolutePath}`),
-          ].join("\n")
+        ? skillPromptBuilder.buildAvailableSkillsSection(filteredSkills)
         : "";
     const selectedSkillsText =
       (input.includeSelectedSkills ?? true) && selectedSkills.length > 0
         ? skillPromptBuilder.buildSelectedSkillsSection(
             selectedSkills,
             ASSISTANT_SKILLS_FILTER_SETTINGS,
+            { maxChars: Math.max(2_000, Math.floor(maxPromptChars * 0.35)) },
           )
         : "";
 
@@ -219,15 +218,18 @@ export class AssistantPromptCompiler {
         const h = normalized.priorHistory[i]!;
         let line = "";
         if (h.role === "user") {
-          line = `Người dùng: ${h.content}`;
+          line = `Mình: ${h.content}`;
         } else if (h.role === "assistant") {
-          line = `Trợ lý: ${h.content}`;
+          line = `Bạn: ${h.content}`;
         } else if (h.role === "tool") {
           const compactOutput =
             h.content.length > MAX_ASSISTANT_HISTORY_TOOL_OUTPUT_CHARS
               ? `${h.content.slice(0, MAX_ASSISTANT_HISTORY_TOOL_OUTPUT_CHARS)}…`
               : h.content;
-          line = `<tool_result id="${h.callId || ""}">\n${compactOutput}\n</tool_result>`;
+          line =
+            h.callId && h.callId.trim().length > 0
+              ? `<tool_result id="${h.callId}">\n${compactOutput}\n</tool_result>`
+              : `Ngữ cảnh hiện tại:\n${compactOutput}`;
         }
         if (!line) continue;
         if (
@@ -243,7 +245,7 @@ export class AssistantPromptCompiler {
       if (recentReversed.length > 0) {
         recentReversed.reverse();
         const prefix = truncatedOlder ? "... [Đã lược bớt lịch sử cũ hơn] ...\n\n" : "";
-        priorHistoryText = `[Lịch sử gần nhất]:\n${prefix}${recentReversed.join("\n\n")}`;
+        priorHistoryText = `Bối cảnh gần nhất:\n${prefix}${recentReversed.join("\n\n")}`;
       }
     }
 
@@ -260,7 +262,11 @@ export class AssistantPromptCompiler {
 
     const userInstructionText =
       (input.includeUserInstruction ?? true) && normalized.latestUserInstruction
-        ? `[Yêu cầu hiện tại]:\n${normalized.latestUserInstruction}`
+        ? scenario === "CONVERSATION"
+          ? normalized.latestUserInstruction
+          : scenario === "FIRST_HANDSHAKE"
+            ? `Mở đầu câu chuyện:\n${normalized.latestUserInstruction}`
+            : `Yêu cầu hiện tại:\n${normalized.latestUserInstruction}`
         : "";
 
     const buildBody = (historyOverride: string): string => {
@@ -275,6 +281,14 @@ export class AssistantPromptCompiler {
         if (toolResultsText) parts.push(toolResultsText);
         if (selectedSkillsText) parts.push(selectedSkillsText);
         if (userInstructionText) parts.push(userInstructionText);
+      } else if (scenario === "CONVERSATION") {
+        // Đặt tin nhắn thật của người dùng lên đầu tiên kèm 1 dòng nhắc mở ngoặc cực gọn.
+        if (selectedSkillsText) parts.push(selectedSkillsText);
+        if (userInstructionText) parts.push(userInstructionText);
+        parts.push(ASSISTANT_CONVERSATION_HINT);
+        if (availableSkillsText) parts.push(availableSkillsText);
+        if (toolCatalogText) parts.push(toolCatalogText);
+        if (environmentText) parts.push(environmentText);
       } else {
         if (scenario === "USER_INPUT_ANSWER" && userInputToolResult) {
           parts.push(

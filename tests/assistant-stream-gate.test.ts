@@ -219,4 +219,25 @@ describe("AssistantStreamGate", () => {
     expect(finalDeltas.join("")).toBe("Đã xử lý xong.");
     expect(finalDeltas.join("")).not.toContain("Grok");
   });
+
+  test("chặn tuyệt đối transport fence dính liền ```<webResponse> ở đầu và sau câu dẫn (rp_35bf8be2)", () => {
+    const startDeltas: string[] = [];
+    const startGate = new AssistantStreamGate((delta) => startDeltas.push(delta));
+    startGate.pushSnapshot("```");
+    expect(startGate.getState()).toBe("BUFFERING");
+    startGate.pushSnapshot("```<webRe");
+    expect(startGate.getState()).toBe("BUFFERING");
+    startGate.pushSnapshot('```<webResponse>\n<tool_call>{"name":"exec_command","arguments":{"cmd":"ls"}}</tool_call>\n</webResponse>```');
+    expect(startGate.getState()).toBe("BLOCKED_TOOL_CALL");
+    expect(startDeltas).toEqual([]);
+
+    const midDeltas: string[] = [];
+    const midGate = new AssistantStreamGate((delta) => midDeltas.push(delta));
+    midGate.pushSnapshot("Để mình xử lý ngay.\n");
+    midGate.pushSnapshot('Để mình xử lý ngay.\n```<webResponse>\n<tool_call>{"name":"exec_command","arguments":{"cmd":"ls"}}</tool_call>\n</webResponse>```');
+    expect(midGate.getState()).toBe("BLOCKED_TOOL_CALL");
+    expect(midDeltas.join("")).toBe("Để mình xử lý ngay.");
+    expect(midDeltas.join("")).not.toContain("webResponse");
+    expect(midDeltas.join("")).not.toContain("tool_call");
+  });
 });

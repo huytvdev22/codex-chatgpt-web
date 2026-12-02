@@ -21,6 +21,12 @@ const FRESH_TEXT_TARGETS = Object.freeze({
     composer: 'textarea[aria-label="Enter a prompt"]',
     occupied: '.chat-session-content ms-chat-turn, button[aria-label*="Stop" i]',
   },
+  "duck-ai": {
+    origin: "https://duck.ai",
+    path: "/",
+    composer: 'form textarea[aria-label="Ask anything privately"], form textarea',
+    occupied: 'button[aria-label="Copy to clipboard"], button[aria-label*="Stop" i]',
+  },
 });
 
 function resolveFreshTextTarget(providerId, rawUrl) {

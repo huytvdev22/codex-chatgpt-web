@@ -309,6 +309,17 @@ export class WebToolRegistry {
       const trimmed = String(rawName || "").trim();
       if (!trimmed) continue;
 
+      if (trimmed === "*" || trimmed.toLowerCase() === "all") {
+        for (const tool of activeTools) {
+          const key = tool.identity.qualifiedName;
+          if (!seen.has(key)) {
+            seen.add(key);
+            found.push(this.buildFullMcpToolDefinition(tool));
+          }
+        }
+        continue;
+      }
+
       const clean = trimmed.startsWith("functions.")
         ? trimmed.slice("functions.".length)
         : trimmed;

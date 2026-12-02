@@ -60,8 +60,7 @@ export function renderGlobalPersonalizationPreview(settings: PersonalizationSett
   if (lines.length === 0) return "";
 
   return [
-    "[Thông tin cá nhân hóa của người dùng (mặc định chung)]:",
-    "Lưu ý ưu tiên: Các quy tắc riêng của dự án hiện tại (như AGENTS.md hoặc developer instructions) luôn được ưu tiên cao hơn nếu có xung đột.",
+    "Đôi nét về mình (nếu dự án có quy ước riêng trong AGENTS.md thì cứ ưu tiên quy ước của dự án trước nhé):",
     ...lines,
   ].join("\n");
 }

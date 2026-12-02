@@ -1,0 +1,666 @@
+import type { Locator, Page } from "playwright-core";
+import type { ProviderReportedTokens } from "../../usage/types";
+import { PerformanceTurnContext } from "../web/execution/performance-turn-context";
+import {
+  BaseWebBrowserWorker,
+  BrowserHardTimeoutError,
+  BrowserIdleTimeoutError,
+  type BaseBrowserRunOptions,
+  type BaseBrowserTurnResult,
+  type BrowserCompletionContext,
+} from "../web/browser";
+import type { NormalizedImageAttachment } from "../web/normalization/canonical-types";
+import type { WebBrowserTurnMode } from "../web/definition";
+import { DuckAiAttachments } from "./attachments";
+import { DuckAiCapabilityPicker } from "./capability-picker";
+import { DuckAiCustomizeResponsesHelper } from "./customize-responses-helper";
+import {
+  buildDuckAiConversationUrl,
+  DUCK_AI_CONVERSATION_ID_WAIT_TIMEOUT_MS,
+  DUCK_AI_HOME_URL,
+  isDuckAiOriginUrl,
+  parseDuckAiConversationId,
+  waitForDuckAiConversationId,
+} from "./conversation-url";
+import {
+  DuckAiClipboardSalvage,
+  selectPreferredDuckAiResponse,
+} from "./duck-ai-clipboard-salvage";
+import {
+  DuckAiDomObserver,
+  parseDuckAiConversationLimitPercent,
+  type DuckAiObserverRuntimeState,
+  type DuckAiResponseBaseline,
+  type DuckAiResponseObservation,
+} from "./duck-ai-dom-observer";
+import {
+  DUCK_AI_DEFAULT_MODEL_SLUG,
+  DuckAiModelProvider,
+} from "./model-provider";
+import { DUCK_AI_SELECTORS } from "./selectors";
+
+export const DUCK_AI_COMPOSER_SAFE_MAX_CHARS = 15_800;
+
+/**
+ * Duck.ai giới hạn cứng 16.000 ký tự cho mỗi tin nhắn trong composer.
+ * Giữ lại 30% phần đầu và phần đuôi (chứa yêu cầu/tool_result và nhắc format) nếu prompt vượt ngưỡng.
+ */
+export function clampDuckAiPromptLength(
+  promptText: string,
+  maxChars = DUCK_AI_COMPOSER_SAFE_MAX_CHARS,
+): string {
+  if (promptText.length <= maxChars) return promptText;
+  const marker =
+    "\n\n... [Đã rút gọn phần giữa để đáp ứng giới hạn 16.000 ký tự/tin nhắn của Duck.ai] ...\n\n";
+  const budget = Math.max(0, maxChars - marker.length);
+  const headLimit = Math.floor(budget * 0.3);
+  const tailLimit = Math.max(0, budget - headLimit);
+  const head = promptText.slice(0, headLimit);
+  const tail = tailLimit > 0 ? promptText.slice(-tailLimit) : "";
+  return `${head}${marker}${tail}`;
+}
+
+export interface DuckAiBrowserRunOptions extends BaseBrowserRunOptions {
+  conversationKey?: string;
+  existingConversationId?: string;
+  launcherReused?: boolean;
+  modelSlug?: string;
+  reasoning?: string;
+  images?: NormalizedImageAttachment[];
+  turnMode?: WebBrowserTurnMode;
+}
+
+export interface DuckAiTurnResult extends BaseBrowserTurnResult {
+  rawResponse: string;
+  conversationId?: string;
+  providerReportedTokens?: ProviderReportedTokens;
+}
+
+/**
+ * Worker Playwright điều khiển giao diện Duck.ai (`https://duck.ai/`)
+ * kế thừa khung Template Method từ `BaseWebBrowserWorker`.
+ */
+export class DuckAiBrowserWorker extends BaseWebBrowserWorker<
+  DuckAiBrowserRunOptions,
+  DuckAiTurnResult,
+  DuckAiResponseBaseline,
+  DuckAiResponseObservation
+> {
+  protected readonly logPrefix = "duck-ai-worker";
+  protected readonly defaultHardTimeoutMs = 20 * 60_000;
+  protected readonly defaultIdleTimeoutMs = 180_000;
+  protected readonly defaultPollingIntervalMs = 250;
+  protected readonly defaultHeartbeatIntervalMs = 10_000;
+
+  private readonly domObserver = new DuckAiDomObserver();
+  private readonly clipboardSalvage = new DuckAiClipboardSalvage();
+  private readonly capabilityPicker = new DuckAiCapabilityPicker();
+  private readonly customizeResponses = new DuckAiCustomizeResponsesHelper();
+  private readonly attachments = new DuckAiAttachments();
+  private readonly runtimeStates = new WeakMap<
+    Page,
+    DuckAiObserverRuntimeState
+  >();
+  private readonly retainedConversationIds = new WeakMap<Page, string>();
+  private readonly conversationLimitPercents = new WeakMap<
+    DuckAiBrowserRunOptions,
+    number
+  >();
+
+  protected override async initializeTurnState(
+    page: Page,
+    options: DuckAiBrowserRunOptions,
+  ): Promise<void> {
+    this.runtimeStates.set(page, this.domObserver.createRuntimeState());
+    this.conversationLimitPercents.delete(options);
+  }
+
+  protected override async cleanupTurnState(
+    page: Page,
+    options: DuckAiBrowserRunOptions,
+  ): Promise<void> {
+    this.runtimeStates.delete(page);
+    this.conversationLimitPercents.delete(options);
+  }
+
+  private async findVisibleLocator(
+    page: Page,
+    selector: string,
+  ): Promise<Locator | undefined> {
+    const locators = page.locator(selector);
+    const count = await locators.count();
+    for (let index = 0; index < count; index += 1) {
+      const candidate = locators.nth(index);
+      if (await candidate.isVisible().catch(() => false)) {
+        return candidate;
+      }
+    }
+    return undefined;
+  }
+
+  protected override async navigate(
+    page: Page,
+    options: DuckAiBrowserRunOptions,
+  ): Promise<void> {
+    const initialUrl = page.url();
+    const currentConversationId = parseDuckAiConversationId(initialUrl);
+
+    if (options.existingConversationId) {
+      if (
+        currentConversationId &&
+        currentConversationId !== options.existingConversationId &&
+        options.launcherReused
+      ) {
+        throw new Error(
+          `Duck.ai retained conversation mismatch: expected ${options.existingConversationId}, current URL is ${initialUrl}`,
+        );
+      }
+
+      if (currentConversationId !== options.existingConversationId) {
+        await page.goto(
+          buildDuckAiConversationUrl(options.existingConversationId),
+          {
+            waitUntil: "domcontentloaded",
+            timeout: 30_000,
+          },
+        );
+      }
+      this.retainedConversationIds.set(page, options.existingConversationId);
+      return;
+    }
+
+    if (
+      options.launcherReused &&
+      (currentConversationId || options.isNewConversation === false)
+    ) {
+      if (currentConversationId) {
+        this.retainedConversationIds.set(page, currentConversationId);
+      }
+      if (isDuckAiOriginUrl(initialUrl)) {
+        return;
+      }
+    }
+
+    if (options.isNewConversation) {
+      if (!isDuckAiOriginUrl(initialUrl) || currentConversationId) {
+        await page.goto(DUCK_AI_HOME_URL, {
+          waitUntil: "domcontentloaded",
+          timeout: 30_000,
+        });
+      }
+      return;
+    }
+
+    if (!isDuckAiOriginUrl(initialUrl)) {
+      await page.goto(DUCK_AI_HOME_URL, {
+        waitUntil: "domcontentloaded",
+        timeout: 30_000,
+      });
+    }
+  }
+
+  protected override async prepareProvider(
+    page: Page,
+    options: DuckAiBrowserRunOptions,
+  ): Promise<void> {
+    const metrics = PerformanceTurnContext.get(page);
+    const measure = <T>(field: string, operation: () => Promise<T>): Promise<T> =>
+      metrics ? metrics.measure(field, operation) : operation();
+
+    await measure("composerReadyMs", () =>
+      this.waitForVisibleComposer(page, 20_000, options.signal),
+    );
+    try {
+      const syncResult = await this.customizeResponses.ensureForTurnMode(
+        page,
+        options.turnMode ?? "codex",
+      );
+      if (syncResult.reloaded) {
+        await this.waitForVisibleComposer(page, 20_000, options.signal);
+      }
+    } catch (error) {
+      console.warn(
+        `[duck-ai-worker] Không thể đồng bộ Customize Responses (giữ best-effort): ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+    }
+    await measure("clipboardSetupMs", () =>
+      this.clipboardSalvage.setupHook(page),
+    );
+    await measure("composerIdleMs", () => this.waitForComposerIdle(page));
+
+    const target = DuckAiModelProvider.getInstance().resolveCapabilityTarget(
+      options.modelSlug || DUCK_AI_DEFAULT_MODEL_SLUG,
+      options.reasoning,
+    );
+    const capabilityResult = await measure("modelSelectionMs", () =>
+      this.capabilityPicker.ensureCapability(page, target, options.signal),
+    );
+    if (!capabilityResult.modelSelected) {
+      throw new Error(
+        `[Duck.ai] Không thể chọn model '${target.modelLabel || target.modelSlug}': ${capabilityResult.reason || "không tìm thấy trong danh sách model."}`,
+      );
+    }
+    if (!capabilityResult.reasoningSelected) {
+      console.warn(
+        `[duck-ai-worker] Không thể đồng bộ Reasoning mode '${target.reasoningMode}' (giữ best-effort).`,
+      );
+    }
+  }
+
+  protected override async captureResponseBaseline(
+    page: Page,
+  ): Promise<DuckAiResponseBaseline> {
+    return await this.domObserver.captureBaseline(page);
+  }
+
+  protected override async insertPrompt(
+    page: Page,
+    promptText: string,
+    options: DuckAiBrowserRunOptions,
+  ): Promise<void> {
+    if (options.images && options.images.length > 0) {
+      await this.attachments.attachImages(
+        page,
+        options.images.slice(0, 3),
+        options.signal,
+      );
+    }
+
+    await this.waitForVisibleComposer(page, 15_000, options.signal);
+
+    const composerLocator = await this.findVisibleLocator(
+      page,
+      DUCK_AI_SELECTORS.composer,
+    );
+    if (!composerLocator) {
+      throw new Error(
+        "[duck-ai-worker] Không tìm thấy ô nhập liệu đang hiển thị để chèn prompt.",
+      );
+    }
+
+    const safePromptText = clampDuckAiPromptLength(promptText);
+
+    await composerLocator.focus({ timeout: 2_000 }).catch(() => {});
+    await composerLocator.fill(safePromptText, { timeout: 5_000 }).catch(() => {});
+
+    const currentVal = await composerLocator
+      .inputValue({ timeout: 2_000 })
+      .catch(() => "");
+    if (currentVal.trim().length < safePromptText.trim().length * 0.9) {
+      await page.evaluate(
+        ({ selector, text }) => {
+          const candidates = Array.from(
+            document.querySelectorAll<HTMLTextAreaElement>(selector),
+          );
+          const textarea =
+            candidates.find((el) => {
+              const rect = el.getBoundingClientRect();
+              return rect.width > 0 && rect.height > 0;
+            }) ?? candidates[0];
+          if (!textarea) return;
+          const nativeSetter = Object.getOwnPropertyDescriptor(
+            window.HTMLTextAreaElement.prototype,
+            "value",
+          )?.set;
+          if (nativeSetter) {
+            nativeSetter.call(textarea, text);
+          } else {
+            textarea.value = text;
+          }
+          textarea.dispatchEvent(new Event("input", { bubbles: true }));
+          textarea.dispatchEvent(new Event("change", { bubbles: true }));
+        },
+        { selector: DUCK_AI_SELECTORS.composer, text: safePromptText },
+      );
+      await page.waitForTimeout(150);
+    }
+  }
+
+  protected override async submitPrompt(
+    page: Page,
+    options: DuckAiBrowserRunOptions,
+  ): Promise<void> {
+    const composerLocator = await this.findVisibleLocator(
+      page,
+      DUCK_AI_SELECTORS.composer,
+    );
+    if (!composerLocator) {
+      throw new Error(
+        "[duck-ai-worker] Không tìm thấy composer đang hiển thị để gửi prompt.",
+      );
+    }
+
+    const submitDeadline = Date.now() + 15_000;
+    let clickAttempted = false;
+
+    while (Date.now() < submitDeadline) {
+      if (options.signal?.aborted) {
+        throw new DOMException(
+          "Duck.ai turn aborted during submit",
+          "AbortError",
+        );
+      }
+
+      const stopVisible = await this.findVisibleLocator(
+        page,
+        DUCK_AI_SELECTORS.stopButton,
+      );
+      const composerValue = (
+        (await composerLocator.inputValue({ timeout: 1_500 }).catch(() => "")) ??
+        ""
+      ).trim();
+
+      if (
+        Boolean(stopVisible) ||
+        (clickAttempted && composerValue.length === 0)
+      ) {
+        return;
+      }
+
+      if (!clickAttempted && composerValue.length === 0) {
+        throw new Error(
+          "[duck-ai-worker] Composer trống trước khi bấm nút Send.",
+        );
+      }
+
+      if (clickAttempted) {
+        await page.waitForTimeout(250);
+        continue;
+      }
+
+      const sendLocator = await this.findVisibleLocator(
+        page,
+        DUCK_AI_SELECTORS.sendButton,
+      );
+      const canClickSend = sendLocator
+        ? await sendLocator.isEnabled({ timeout: 300 }).catch(() => false)
+        : false;
+
+      if (sendLocator && canClickSend) {
+        clickAttempted = true;
+        await sendLocator
+          .click({
+            timeout: Math.max(1, Math.min(4_000, submitDeadline - Date.now())),
+          })
+          .catch(() => {});
+      } else {
+        const tooLongError = await page
+          .evaluate(() => {
+            const text = document.body?.innerText || "";
+            return /please try a shorter message/i.test(text);
+          })
+          .catch(() => false);
+        if (tooLongError) {
+          throw new Error(
+            "[Duck.ai] Tin nhắn vượt quá giới hạn 16.000 ký tự của Duck.ai (\"Please try a shorter message.\").",
+          );
+        }
+        clickAttempted = true;
+        await composerLocator.press("Enter").catch(() => {});
+      }
+
+      await page.waitForTimeout(250);
+    }
+
+    throw new Error(
+      "[duck-ai-worker] Không thể xác nhận prompt đã được gửi trong 15 giây.",
+    );
+  }
+
+  protected override shouldDelayFirstObservation(): boolean {
+    return true;
+  }
+
+  protected override shouldEmitObservationDelta(
+    _observation: DuckAiResponseObservation,
+    options: DuckAiBrowserRunOptions,
+  ): boolean {
+    return options.streamIncremental === true;
+  }
+
+  protected override resolveNextPollDelayMs(
+    observation: DuckAiResponseObservation,
+    defaultDelayMs: number,
+    options: DuckAiBrowserRunOptions,
+  ): number {
+    if (options.pollingIntervalMs === undefined && observation.isGenerating) {
+      return Math.max(defaultDelayMs, 450);
+    }
+    return defaultDelayMs;
+  }
+
+  protected override shouldEnforceIdleTimeout(
+    observation: DuckAiResponseObservation,
+  ): boolean {
+    return !observation.isGenerating;
+  }
+
+  protected override resolveGeneratingStallTimeoutMs(
+    observation: DuckAiResponseObservation,
+  ): number | undefined {
+    if (!observation.isGenerating) return undefined;
+    return observation.text.trim().length === 0 ? 60_000 : 120_000;
+  }
+
+  protected override onWaitTimeout(
+    _error: BrowserHardTimeoutError | BrowserIdleTimeoutError,
+    lastObservation: DuckAiResponseObservation | undefined,
+  ): DuckAiResponseObservation | undefined {
+    if (lastObservation?.text.trim()) {
+      return { ...lastObservation, timedOut: true };
+    }
+    return undefined;
+  }
+
+  protected override async beforeObserveResponse(
+    page: Page,
+    baseline: DuckAiResponseBaseline,
+    options: DuckAiBrowserRunOptions,
+  ): Promise<void> {
+    const state = this.getRuntimeState(page);
+    state.attempts += 1;
+    const now = Date.now();
+    const captureFullWhileGenerating =
+      options.streamIncremental === true &&
+      now - state.lastStreamSnapshotAt >= 650;
+    const status = await this.domObserver.captureStatus(page, baseline, {
+      captureFullWhileGenerating,
+    });
+    if (
+      captureFullWhileGenerating &&
+      status.isGenerating &&
+      status.hasNewResponse
+    ) {
+      state.lastStreamSnapshotAt = now;
+    }
+    state.pendingStatus = status;
+  }
+
+  protected override async observeResponse(
+    page: Page,
+    baseline: DuckAiResponseBaseline,
+  ): Promise<DuckAiResponseObservation> {
+    const state = this.getRuntimeState(page);
+    const pending = state.pendingStatus;
+    if (!pending) {
+      throw new Error("Duck.ai observeResponse missing captured status");
+    }
+    state.pendingStatus = null;
+    return this.domObserver.applyStatus(state, baseline, pending);
+  }
+
+  protected override async extractCompletedResponse(
+    page: Page,
+    context: BrowserCompletionContext<
+      DuckAiResponseBaseline,
+      DuckAiResponseObservation
+    >,
+    options: DuckAiBrowserRunOptions,
+  ): Promise<string> {
+    const copied = await this.clipboardSalvage
+      .extractCopiedResponse(page, context.baseline)
+      .catch(() => null);
+    const domMarkdown = context.observation.text.trim();
+    const { rawResponse, source } = selectPreferredDuckAiResponse(
+      copied,
+      domMarkdown,
+    );
+
+    const state = this.runtimeStates.get(page);
+    console.log(
+      `[duck-ai-worker] [extract] source=${source} len=${rawResponse.length} copiedLen=${copied?.length ?? 0} domLen=${domMarkdown.length} attempts=${state?.attempts ?? 0}`,
+    );
+
+    if (!rawResponse) {
+      throw new Error(
+        "[Duck.ai] Không nhận được nội dung phản hồi từ Duck.ai.",
+      );
+    }
+
+    if (options.signal?.aborted) {
+      throw new DOMException("Duck.ai turn aborted", "AbortError");
+    }
+
+    const limitPercent = await this.readConversationLimitPercent(page);
+    if (limitPercent !== undefined && limitPercent > 0) {
+      this.conversationLimitPercents.set(options, limitPercent);
+    }
+
+    return rawResponse;
+  }
+
+  protected override createResult(
+    result: BaseBrowserTurnResult,
+    options?: DuckAiBrowserRunOptions,
+  ): DuckAiTurnResult {
+    const percent = options ? this.conversationLimitPercents.get(options) : undefined;
+    if (percent !== undefined && percent > 0) {
+      const contextWindow = DuckAiModelProvider.getInstance().resolveContextWindow(
+        options?.modelSlug || DUCK_AI_DEFAULT_MODEL_SLUG,
+      );
+      const contextTokens = Math.round((percent / 100) * contextWindow);
+      return {
+        ...result,
+        providerReportedTokens: {
+          contextTokens,
+          source: "duck-ai-dom",
+        },
+      };
+    }
+    return result as DuckAiTurnResult;
+  }
+
+  private async readConversationLimitPercent(
+    page: Page,
+  ): Promise<number | undefined> {
+    try {
+      const actionsText = await page.evaluate((selector) => {
+        const nodes = Array.from(document.querySelectorAll<HTMLElement>(selector));
+        const last = nodes[nodes.length - 1];
+        return (last?.innerText || last?.textContent || "").trim();
+      }, DUCK_AI_SELECTORS.messageActions);
+      return actionsText
+        ? parseDuckAiConversationLimitPercent(actionsText)
+        : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  protected override async resolveConversationId(
+    page: Page,
+    options: DuckAiBrowserRunOptions,
+  ): Promise<string | undefined> {
+    const immediateId = parseDuckAiConversationId(page.url());
+    if (options.retain === false) {
+      return (
+        immediateId ||
+        this.retainedConversationIds.get(page) ||
+        options.existingConversationId
+      );
+    }
+
+    const knownId =
+      immediateId ||
+      this.retainedConversationIds.get(page) ||
+      options.existingConversationId;
+    const resolved =
+      knownId ||
+      (await waitForDuckAiConversationId(
+        page,
+        DUCK_AI_CONVERSATION_ID_WAIT_TIMEOUT_MS,
+        options.signal,
+      ));
+
+    if (resolved) {
+      this.retainedConversationIds.set(page, resolved);
+    } else {
+      console.warn(
+        "[duck-ai-worker] Duck.ai did not expose ?chatID={id} URL yet; keeping launcher tab retained in-session.",
+      );
+    }
+    return resolved;
+  }
+
+  protected override async stopGeneration(page: Page): Promise<boolean> {
+    const stopBtn = await this.findVisibleLocator(
+      page,
+      DUCK_AI_SELECTORS.stopButton,
+    );
+    if (!stopBtn) return false;
+    return await stopBtn
+      .click({ timeout: 1_500 })
+      .then(() => true)
+      .catch(async () => {
+        return await stopBtn
+          .click({ force: true, timeout: 1_000 })
+          .then(() => true)
+          .catch(() => false);
+      });
+  }
+
+  private getRuntimeState(page: Page): DuckAiObserverRuntimeState {
+    let state = this.runtimeStates.get(page);
+    if (!state) {
+      state = this.domObserver.createRuntimeState();
+      this.runtimeStates.set(page, state);
+    }
+    return state;
+  }
+
+  private async waitForVisibleComposer(
+    page: Page,
+    timeoutMs: number,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      if (signal?.aborted) {
+        throw new DOMException("Duck.ai turn aborted", "AbortError");
+      }
+      const visible = await this.findVisibleLocator(
+        page,
+        DUCK_AI_SELECTORS.composer,
+      );
+      if (visible) return;
+      await page.waitForTimeout(100);
+    }
+    throw new Error(
+      `[duck-ai-worker] Không tìm thấy ô nhập liệu Duck.ai hiển thị sau ${timeoutMs}ms.`,
+    );
+  }
+
+  private async waitForComposerIdle(page: Page): Promise<void> {
+    const deadline = Date.now() + 10_000;
+    while (Date.now() < deadline) {
+      const stopBtn = await this.findVisibleLocator(
+        page,
+        DUCK_AI_SELECTORS.stopButton,
+      );
+      if (!stopBtn) return;
+      await page.waitForTimeout(250);
+    }
+  }
+}

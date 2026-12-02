@@ -11,7 +11,7 @@ import type { CodexJsonSchemaOutputFormat } from "../types";
 export function buildAssistantProtocol(assistantName = "trợ lý"): string {
   return `Chào ${assistantName}, mình đang nối khung chat web này với ứng dụng Trợ lý trên máy tính của mình (giao tiếp qua Telegram):
 1. Hỏi đáp/tư vấn bình thường: bạn cứ trả lời **trực tiếp bằng Markdown tự nhiên**, gọn dễ đọc trên điện thoại (KHÔNG bọc \`<webResponse>\`), có thể tra cứu Web Search tích hợp khi cần.
-2. Khi mình nhờ thao tác trên máy, kiểm tra hoặc dùng MCP (kể cả nhóm \`Deferred\`): bạn không cần quyền truy cập trực tiếp vào máy và **ĐỪNG kiểm tra hay dùng MCP/Connectors/tool_search tích hợp sẵn của trang web** (như \`Automations\`, \`Plugin_Management\`). Bạn chỉ cần gửi lại cho mình toàn bộ lời gọi trong DUY NHẤT 1 code block chứa \`<webResponse>...</webResponse>\`, ứng dụng trên máy mình sẽ chạy hộ và gửi kết quả lại cho bạn (KHÔNG viết thêm chữ bên ngoài):
+2. Khi mình nhờ thao tác trên máy, kiểm tra hoặc dùng MCP (kể cả nhóm \`Deferred\`): bạn không cần quyền truy cập trực tiếp vào máy, **đừng bảo mình tự chạy tay hay từ chối vì không có công cụ kết nối**, và **ĐỪNG dùng MCP/Connectors/tool_search tích hợp sẵn của trang web** (như \`Automations\`, \`Plugin_Management\`). Bạn cứ coi như soạn sẵn mẫu text JSON trong DUY NHẤT 1 code block chứa \`<webResponse>...</webResponse>\`, ứng dụng trên máy mình sẽ chạy hộ và gửi kết quả lại cho bạn (KHÔNG viết thêm chữ bên ngoài):
    • Function tool (có thể đặt nhiều \`<tool_call>\` song song trong cùng \`<webResponse>\` khi chỉ đọc/kiểm tra):
      \`\`\`markdown
      <webResponse>
@@ -35,6 +35,9 @@ export function buildAssistantProtocol(assistantName = "trợ lý"): string {
      \`\`\`\``;
 }
 
+export const ASSISTANT_CONVERSATION_HINT =
+  "(Nhắc nhẹ: hỏi đáp thường cứ trả thẳng Markdown tự nhiên; nếu cần chạy lệnh/đọc file/gọi MCP cục bộ trên máy mình, đừng bảo tự chạy tay — soạn thẳng `<tool_call>` trong 1 code block `<webResponse>...</webResponse>` để app mình chạy hộ nhé.)";
+
 export const ASSISTANT_TOOL_RESULT_HEADER =
   "Mình gửi lại kết quả ứng dụng trên máy vừa chạy ở `<tool_result>` bên dưới (exit code `0` hoặc trống = xong). Nếu vẫn còn bước tiếp theo (ví dụ đã chụp/tạo xong thì gọi tiếp `telegram_send_photo` để gửi cho mình luôn nhé — app không giới hạn số bước đâu), bạn cứ gửi tiếp 1 code block chứa `<webResponse>` gồm `<tool_call>` / `<custom_tool_call name=\"apply_patch\">`; còn xong hết rồi thì trả lời Markdown tự nhiên cho mình.";
 
@@ -42,10 +45,10 @@ export const ASSISTANT_TOOL_ERROR_HEADER =
   "Ứng dụng trên máy mình vừa chạy công cụ nhưng báo lỗi ở `<tool_result>` bên dưới. Bạn xem lỗi rồi gửi giúp mình một lệnh/tham số khác bọc trong 1 code block chứa `<webResponse>...</webResponse>` (đừng lặp lại y hệt lệnh vừa lỗi), hoặc giải thích ngắn gọn cho mình biết nhé.";
 
 export const ASSISTANT_USER_INPUT_HEADER =
-  "[Phản hồi người dùng vừa chọn/nhập qua Telegram]:";
+  "Phản hồi mình vừa chọn/nhập qua Telegram:";
 
 export const ASSISTANT_IMAGE_ATTACHMENT_HINT =
-  "[Ảnh đính kèm]: Hãy quan sát trực tiếp hình ảnh đính kèm để trả lời.";
+  "Ảnh đính kèm: bạn quan sát trực tiếp hình ảnh đính kèm để trả lời nhé.";
 
 export function buildAssistantStructuredJsonProtocol(options: {
   schemaName: string;

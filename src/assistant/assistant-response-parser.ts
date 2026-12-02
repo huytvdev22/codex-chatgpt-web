@@ -18,12 +18,12 @@ const EXECUTABLE_ACTION_MARKER_REGEX =
 const TRAILING_CLOSE_NOISE_PATTERN = "(?:[ \\t]+[^\\r\\n`<>]{1,32})?[ \\t]*";
 
 const FULL_TRANSPORT_FENCE_REGEX = new RegExp(
-  `^(\`{3,4})(?:markdown|md|xml)?[ \\t]*\\r?\\n([\\s\\S]*)\\r?\\n\\1${TRAILING_CLOSE_NOISE_PATTERN}$`,
+  `^(\`{3,4})(?:(?:markdown|md|xml|text|txt)?[ \\t]*\\r?\\n|[ \\t]*(?=<webResponse\\b))([\\s\\S]*?)(?:\\r?\\n[ \\t]*|(?<=<\\/\\s*webResponse\\s*>[ \\t]*))\\1${TRAILING_CLOSE_NOISE_PATTERN}$`,
   "i",
 );
 
 const TRAILING_WEBRESPONSE_FENCE_REGEX = new RegExp(
-  `(?:^|\\n)((\`{3,4})(?:markdown|md|xml)?[ \\t]*\\r?\\n[ \\t]*<webResponse\\b[\\s\\S]*<\\/\\s*webResponse\\s*>[ \\t]*\\r?\\n\\2${TRAILING_CLOSE_NOISE_PATTERN})$`,
+  `(?:^|\\n)((\`{3,4})(?:(?:markdown|md|xml|text|txt)?[ \\t]*\\r?\\n|[ \\t]*)(?=[ \\t]*<webResponse\\b)[\\s\\S]*<\\/\\s*webResponse\\s*>[ \\t]*(?:\\r?\\n[ \\t]*)?\\2${TRAILING_CLOSE_NOISE_PATTERN})$`,
   "i",
 );
 
@@ -121,7 +121,7 @@ function isProtectedTransportCodeBlock(fenceChar: string, fenceLen: number, inne
 function stripNonTransportCodeBlocks(text: string): string {
   const lines = text.split(/\r?\n/);
   const keptLines: string[] = [];
-  let activeFence: { char: "`" | "~"; len: number; lines: string[] } | null = null;
+  let activeFence: { char: "`" | "~"; len: number; info: string; lines: string[] } | null = null;
 
   for (const line of lines) {
     if (!activeFence) {
@@ -129,8 +129,10 @@ function stripNonTransportCodeBlocks(text: string): string {
       if (openMatch) {
         const char = openMatch[1][0] as "`" | "~";
         const info = openMatch[2] || "";
-        if (char !== "`" || !info.includes("`")) {
-          activeFence = { char, len: openMatch[1].length, lines: [line] };
+        const infoTrimmed = info.trim();
+        // Nếu info-string dính `<webResponse...` cùng dòng với dấu mở backtick, vẫn coi là block transport để kiểm tra tiếp.
+        if (char !== "`" || !info.includes("`") || /^<webResponse\b/i.test(infoTrimmed)) {
+          activeFence = { char, len: openMatch[1].length, info: infoTrimmed, lines: [line] };
           continue;
         }
       }
@@ -139,14 +141,25 @@ function stripNonTransportCodeBlocks(text: string): string {
     }
 
     activeFence.lines.push(line);
-    const closeMatch = /^[ \t]*(`{3,}|~{3,})[ \t]*$/.exec(line);
+    const standardClose = /^[ \t]*(`{3,}|~{3,})[ \t]*$/.exec(line);
+    const gluedWebResponseClose =
+      activeFence.char === "`"
+        ? /<\/\s*webResponse\s*>[ \t]*(`{3,4})(?:[ \t]+[^\r\n`<>]{1,32})?[ \t]*$/i.exec(line)
+        : null;
+    const closeTicks = standardClose?.[1] ?? gluedWebResponseClose?.[1];
     if (
-      closeMatch &&
-      closeMatch[1][0] === activeFence.char &&
-      closeMatch[1].length >= activeFence.len
+      closeTicks &&
+      closeTicks[0] === activeFence.char &&
+      closeTicks.length >= activeFence.len
     ) {
-      const innerText = activeFence.lines.slice(1, -1).join("\n");
-      if (isProtectedTransportCodeBlock(activeFence.char, activeFence.len, innerText)) {
+      const bodyLines = activeFence.lines.slice(1, -1);
+      if (gluedWebResponseClose) {
+        bodyLines.push(line.slice(0, line.lastIndexOf(closeTicks)));
+      }
+      const prefixedBody = /^<webResponse\b/i.test(activeFence.info)
+        ? [activeFence.info, ...bodyLines].join("\n")
+        : bodyLines.join("\n");
+      if (isProtectedTransportCodeBlock(activeFence.char, activeFence.len, prefixedBody)) {
         keptLines.push(...activeFence.lines);
       }
       activeFence = null;
@@ -154,8 +167,11 @@ function stripNonTransportCodeBlocks(text: string): string {
   }
 
   if (activeFence) {
-    const innerText = activeFence.lines.slice(1).join("\n");
-    if (isProtectedTransportCodeBlock(activeFence.char, activeFence.len, innerText)) {
+    const bodyLines = activeFence.lines.slice(1);
+    const prefixedBody = /^<webResponse\b/i.test(activeFence.info)
+      ? [activeFence.info, ...bodyLines].join("\n")
+      : bodyLines.join("\n");
+    if (isProtectedTransportCodeBlock(activeFence.char, activeFence.len, prefixedBody)) {
       keptLines.push(...activeFence.lines);
     }
   }

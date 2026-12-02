@@ -42,7 +42,7 @@ describe("Shared Web Core (Phase 1)", () => {
       isNewConversation: true,
     });
     expect(fullResult.finalPrompt).toContain("Chào ChatGPT");
-    expect(fullResult.finalPrompt).toContain("nội bộ của ChatGPT");
+    expect(fullResult.finalPrompt).toContain("script cầu nối tự đọc (parse)");
     expect(fullResult.finalPrompt).not.toContain("M365 Copilot");
 
     const trimmedResult = compileWebPrompt(parsed, {

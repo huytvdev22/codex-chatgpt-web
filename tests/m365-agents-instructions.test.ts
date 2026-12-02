@@ -76,10 +76,10 @@ describe("M365 & ChatGPT Web AGENTS.md Instructions Extraction Tests", () => {
       assistantName: "ChatGPT",
     });
 
-    expect(compileResult.finalPrompt).toContain("[Một số quy ước làm việc trong dự án của mình]");
+    expect(compileResult.finalPrompt).toContain("Một số quy ước làm việc trong dự án của mình:");
     expect(compileResult.finalPrompt).toContain("TodoDay is a simple todo web app");
     expect(compileResult.finalPrompt).toContain("Luôn kiểm tra file trước khi sửa");
-    expect(compileResult.finalPrompt).toContain("[Thư mục làm việc trên máy mình]");
+    expect(compileResult.finalPrompt).toContain("Môi trường làm việc hiện tại trên máy mình:");
     expect(compileResult.finalPrompt).toContain("[Yêu cầu cụ thể của mình]:\nxin chào");
   });
 
@@ -114,7 +114,7 @@ describe("M365 & ChatGPT Web AGENTS.md Instructions Extraction Tests", () => {
       assistantName: "Copilot",
     });
 
-    expect(compileResult.finalPrompt).toContain("[Một số quy ước làm việc trong dự án của mình]");
+    expect(compileResult.finalPrompt).toContain("Một số quy ước làm việc trong dự án của mình:");
     expect(compileResult.finalPrompt).toContain("Luôn phản hồi bằng tiếng Việt");
   });
 });

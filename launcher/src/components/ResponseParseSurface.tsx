@@ -18,7 +18,7 @@ const DETAIL_TABS: { id: DetailTab; label: string }[] = [
   { id: "parse_result", label: "Parse Result" },
 ];
 
-const KNOWN_PROVIDERS = ["chatgpt", "gemini", "ai-studio", "m365"];
+const KNOWN_PROVIDERS = ["chatgpt", "gemini", "ai-studio", "m365", "duck-ai"];
 const KNOWN_CATEGORIES = ["parse", "browser", "quota", "loop_guard", "bridge"];
 const DEFAULT_STORAGE_SETTINGS: DiagnosticsLogSettings = {
   version: 1,

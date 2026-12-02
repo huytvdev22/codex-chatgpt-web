@@ -276,7 +276,7 @@ test("AiStudioBrowserProvider & createDefaultProviderRegistry support multi-prov
   const { createDefaultProviderRegistry } = require("../electron/browser/browser-host.cjs");
 
   const registry = createDefaultProviderRegistry();
-  assert.deepEqual(registry.listIds(), ["m365", "ai-studio", "gemini", "chatgpt"]);
+  assert.deepEqual(registry.listIds(), ["m365", "ai-studio", "gemini", "chatgpt", "duck-ai"]);
 
   const provider = new AiStudioBrowserProvider();
   const sampleId = "1f4VKkbKG5PxctRMKVZN4bR3TRBcc1ROb";
@@ -326,6 +326,7 @@ test("AiStudioBrowserProvider & createDefaultProviderRegistry support multi-prov
   assert.equal(devRegistry.get("ai-studio").partition, "persist:codex-web-gpt-dev-ai-studio");
   assert.equal(devRegistry.get("gemini").partition, "persist:codex-web-gpt-dev-gemini");
   assert.equal(devRegistry.get("chatgpt").partition, "persist:codex-web-gpt-dev-chatgpt");
+  assert.equal(devRegistry.get("duck-ai").partition, "persist:codex-web-gpt-dev-duck-ai");
   assert.equal(provider.maxSurfaces, 8);
   assert.equal(provider.supportsExternalChromeLogin(), true);
 });
@@ -592,6 +593,97 @@ test("ChatGptBrowserProvider supports external Chrome login, multi-profile parti
     bindChatGptTurnContents(host, tab);
 
     currentUrl = `https://chatgpt.com/c/${sampleId}`;
+    listeners.get("did-navigate-in-page")({}, currentUrl, true);
+
+    assert.equal(tab.conversationId, sampleId);
+    assert.equal(tab.connectorBound, true);
+    assert.equal(storeProvider.conversationId(conversationKey, "default"), sampleId);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("DuckAiBrowserProvider hỗ trợ ?chatID={uuid}, allowed navigation và bind conversationId", async () => {
+  const {
+    DUCK_AI_CHAT_URL,
+    DUCK_AI_ORIGIN,
+    DUCK_AI_PARTITION,
+    DuckAiBrowserProvider,
+  } = require("../electron/browser/providers/duck-ai/duck-ai-browser-provider.cjs");
+  const {
+    bindDuckAiTurnContents,
+  } = require("../electron/browser/providers/duck-ai/duck-ai-turn-surface.cjs");
+
+  const provider = new DuckAiBrowserProvider();
+  const sampleId = "b8a9eafb-a89c-4ad2-b617-2637dfbb244c";
+
+  assert.equal(provider.id, "duck-ai");
+  assert.equal(provider.homeUrl, DUCK_AI_CHAT_URL);
+  assert.equal(provider.origin, DUCK_AI_ORIGIN);
+  assert.equal(provider.partition, DUCK_AI_PARTITION);
+  assert.equal(provider.normalizeConversationId(sampleId), sampleId);
+  assert.equal(provider.normalizeConversationId("short"), null);
+  assert.equal(provider.parseConversationId(`https://duck.ai/?chatID=${sampleId}`), sampleId);
+  assert.equal(provider.parseConversationId(`https://www.duck.ai/?chatID=${sampleId}`), sampleId);
+  assert.equal(provider.parseConversationId(`https://evil.example.com/?chatID=${sampleId}`), null);
+  assert.equal(provider.conversationUrl(sampleId), `https://duck.ai/?chatID=${sampleId}`);
+  assert.equal(provider.isAllowedNavigation(`https://duck.ai/?chatID=${sampleId}`), true);
+  assert.equal(provider.isAllowedNavigation("https://evil.example.com"), false);
+  assert.equal(provider.supportsExternalChromeLogin(), false);
+
+  const authed = await provider.probeAuthentication({
+    executeJavaScript: async () => ({
+      url: DUCK_AI_CHAT_URL,
+      composer: true,
+      signInButton: false,
+      authenticated: true,
+      readyState: "complete",
+    }),
+    getURL: () => DUCK_AI_CHAT_URL,
+  });
+  assert.equal(authed.authenticated, true);
+
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "duck-ai-bind-"));
+  try {
+    const storeProvider = new DuckAiBrowserProvider({
+      descriptorPath: path.join(root, "launcher-browser.json"),
+    });
+    const listeners = new Map();
+    let currentUrl = DUCK_AI_CHAT_URL;
+    const fakeContents = {
+      setWindowOpenHandler() {},
+      on(event, handler) {
+        listeners.set(event, handler);
+      },
+      getURL: () => currentUrl,
+      isDestroyed: () => false,
+    };
+    const conversationKey = "d".repeat(64);
+    const tab = {
+      id: "tab-duck-ai-1",
+      traceId: "trace-duck-ai-1",
+      provider: "duck-ai",
+      profileId: "default",
+      conversationKey,
+      conversationId: null,
+      connectorBound: false,
+      url: currentUrl,
+      view: { webContents: fakeContents },
+    };
+    const host = {
+      providerRegistry: new Map([["duck-ai", storeProvider]]),
+      window: { isVisible: () => false },
+      snapshot: () => ({}),
+      publishState() {},
+      syncViewVisibility() {},
+      syncPowerSaveBlocker() {},
+      removeTurnTab() {},
+      logger: { info() {}, warn() {}, error() {} },
+    };
+
+    bindDuckAiTurnContents(host, tab);
+
+    currentUrl = `https://duck.ai/?chatID=${sampleId}`;
     listeners.get("did-navigate-in-page")({}, currentUrl, true);
 
     assert.equal(tab.conversationId, sampleId);
