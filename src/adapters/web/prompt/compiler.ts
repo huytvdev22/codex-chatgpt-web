@@ -358,7 +358,7 @@ export class WebPromptCompiler {
 
     let environmentText = "";
     if (normalized.environmentContext) {
-      environmentText = `[Thư mục làm việc trên máy mình]:\n${normalized.environmentContext}`;
+      environmentText = `Môi trường làm việc hiện tại trên máy mình:\n${normalized.environmentContext}`;
     }
 
     let systemInstructionsContent = "";
@@ -374,7 +374,7 @@ export class WebPromptCompiler {
         .filter(sp => sp.length > 0)
         .join("\n\n");
       if (filteredSystem) {
-        systemInstructionsContent = `[Chỉ dẫn từ hệ thống]:\n${filteredSystem}`;
+        systemInstructionsContent = `Chỉ dẫn bổ sung:\n${filteredSystem}`;
       }
     }
 
@@ -387,7 +387,7 @@ export class WebPromptCompiler {
         const devRules = cleanedRules
           .map(r => (r.startsWith("-") || r.startsWith("*") || r.startsWith("#") || r.includes("\n")) ? r : `- ${r}`)
           .join("\n\n");
-        developerRulesText = `[Một số quy ước làm việc trong dự án của mình]:\n${devRules}`;
+        developerRulesText = `Một số quy ước làm việc trong dự án của mình:\n${devRules}`;
       }
     }
 
@@ -400,15 +400,21 @@ export class WebPromptCompiler {
       const historyLines: string[] = [];
       for (const h of normalized.priorHistory) {
         if (h.role === "user") {
-          historyLines.push(`Người dùng: ${h.content}`);
+          historyLines.push(`Mình: ${h.content}`);
         } else if (h.role === "assistant") {
-          historyLines.push(`Trợ lý: ${h.content}`);
+          historyLines.push(`Bạn: ${h.content}`);
         } else if (h.role === "tool") {
-          historyLines.push(`<tool_result id="${h.callId || ""}">\n${h.content}\n</tool_result>`);
+          // Chỉ bọc <tool_result> khi thực sự có callId; ngữ cảnh IDE mồ côi (callId rỗng)
+          // đưa dạng văn bản thường để tránh model nghi ngờ fake tool injection ngay Turn 1.
+          if (h.callId && h.callId.trim().length > 0) {
+            historyLines.push(`<tool_result id="${h.callId}">\n${h.content}\n</tool_result>`);
+          } else {
+            historyLines.push(`Ngữ cảnh hiện tại từ IDE của mình:\n${h.content}`);
+          }
         }
       }
       if (historyLines.length > 0) {
-        priorHistoryText = `[Lịch sử trao đổi trước đó]:\n${historyLines.join("\n\n")}`;
+        priorHistoryText = `Bối cảnh trước đó:\n${historyLines.join("\n\n")}`;
       }
     }
 
@@ -420,12 +426,18 @@ export class WebPromptCompiler {
         const safeBody = isFenced ? content : `\`\`\`\n${content}\n\`\`\``;
         return `<tool_result id="${res.callId}">\n${safeBody}\n</tool_result>`;
       });
-      toolResultsText = `[Kết quả các lệnh vừa chạy xong]:\n${resultBlocks.join("\n\n")}`;
+      toolResultsText = `Kết quả các lệnh vừa chạy xong:\n${resultBlocks.join("\n\n")}`;
     }
 
     let userInstructionText = "";
     if (normalized.latestUserInstruction) {
-      userInstructionText = `[Yêu cầu hiện tại của mình]:\n${normalized.latestUserInstruction}`;
+      if (!structuredOutputFormat && !isNewConversation && !hasToolResults && !isPlanMode && !isImplementingPlan) {
+        userInstructionText = normalized.latestUserInstruction;
+      } else if (!structuredOutputFormat && isNewConversation) {
+        userInstructionText = `Mở đầu câu chuyện, yêu cầu của mình là:\n${normalized.latestUserInstruction}`;
+      } else {
+        userInstructionText = `Yêu cầu hiện tại của mình:\n${normalized.latestUserInstruction}`;
+      }
     }
 
     const hasApplyPatchError = normalized.trailingToolResults.some(

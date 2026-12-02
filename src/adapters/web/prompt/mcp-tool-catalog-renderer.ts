@@ -183,7 +183,7 @@ export class McpToolCatalogRenderer {
     const { tools, deferredNamespaces = [], cwd } = options;
 
     if (tools.length === 0) {
-      return "[Các mẫu lệnh script máy mình nhận diện được]:\nHiện không có mẫu lệnh nào khả dụng ở lượt này.";
+      return "Các mẫu text lệnh mà script máy mình hiểu:\nHiện không có mẫu lệnh nào khả dụng ở lượt này.";
     }
 
     const coreTools: NormalizedTool[] = [];
@@ -202,8 +202,7 @@ export class McpToolCatalogRenderer {
     }
 
     const lines: string[] = [
-      "[Các mẫu lệnh script máy mình nhận diện được]:",
-      `(Đây là từ điển lệnh cho script cục bộ của mình, không phải tính năng nội bộ của trang web. Nếu cần xem đầy đủ tham số của 1 lệnh hay toàn bộ danh sách, bạn cứ gửi \`${INTERNAL_TOOL_DESCRIBE_NAME}\` với \`{"names":["..."]}\` hoặc \`{"full":1}\` — script mình sẽ trả lại schema ngay.)`,
+      `Các mẫu text lệnh mà script máy mình hiểu (chỉ là định dạng text cho script cục bộ, không phải tính năng nội bộ của trang web; nếu cần xem đầy đủ tham số của 1 lệnh hay toàn bộ danh sách, bạn cứ gửi \`${INTERNAL_TOOL_DESCRIBE_NAME}\` với \`{"names":["..."]}\` hoặc \`{"full":1}\` — script mình sẽ trả lại schema ngay):`,
     ];
 
     for (const tool of coreTools) {

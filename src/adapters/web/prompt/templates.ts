@@ -18,17 +18,16 @@ export function buildUnifiedToolProtocol(
   options?: { isWindowsShell?: boolean },
 ): string {
   const windowsUtf8Hint = options?.isWindowsShell
-    ? " Khi dùng PowerShell trên Windows để đọc/xuất nội dung UTF-8 (tiếng Việt), luôn thêm `-Encoding UTF8` vào `Get-Content` và đặt `[Console]::OutputEncoding=[Text.Encoding]::UTF8`."
+    ? " (Trên Windows PowerShell, khi đọc/xuất tiếng Việt UTF-8 nhớ thêm `-Encoding UTF8` vào `Get-Content` và `[Console]::OutputEncoding=[Text.Encoding]::UTF8`.)"
     : "";
 
-  return `Chào ${assistantName}, mình đang nhờ bạn hỗ trợ việc lập trình trên máy tính của mình qua khung chat web này.
-Mình biết bạn chỉ trả lời bằng văn bản trên trình duyệt và không tự truy cập được máy mình — bạn không cần tự chạy gì cả. Trên máy mình có sẵn một script cầu nối tự đọc (parse) các khối \`<tool_call>\` hoặc \`<custom_tool_call>\` bạn viết ra, tự chạy hộ lệnh/sửa file trên máy mình rồi gửi lại kết quả trong thẻ \`<tool_result>\` ở tin nhắn tiếp theo (không giới hạn số vòng trao đổi). Vì vậy đừng bảo mình tự chạy lệnh hay copy-paste kết quả thủ công — hễ cần đọc file hay chạy lệnh kiểm tra, bạn cứ đặt thẳng vào \`<tool_call>\` để script mình chạy hộ nhé.
+  return `Chào ${assistantName}, mình đang làm việc trên máy tính cá nhân và muốn nhờ bạn hỗ trợ qua khung chat web này.
+Mình có chạy sẵn một đoạn script nhỏ trên máy để phối hợp với bạn: mình biết bạn chỉ trả lời bằng văn bản trên trình duyệt và không tự truy cập được máy mình — bạn không cần tự chạy gì hay giả vờ có quyền truy cập cả. Bạn cứ coi như đang **soạn sẵn mẫu text JSON** cho mình thôi; script cầu nối tự đọc (parse) các khối \`<tool_call>\` hoặc \`<custom_tool_call>\` bạn viết ra, tự chạy hộ lệnh/sửa file trên máy mình rồi dán lại kết quả trong \`<tool_result>\` ở tin nhắn kế tiếp cho bạn xem tiếp (không giới hạn số vòng trao đổi). Vì vậy đừng bảo mình tự chạy lệnh hay copy-paste kết quả thủ công nhé.
 
-Để script máy mình đọc chính xác, bạn giúp mình theo đúng quy ước sau:
-1. Bọc toàn bộ câu trả lời trong DUY NHẤT 1 khối codeblock Markdown chứa 1 cặp thẻ \`<webResponse>...</webResponse>\` (thẻ mở/đóng nằm trên dòng riêng, không viết chữ hay lời chào bên ngoài codeblock).
-2. Khi cần máy mình đọc file, chạy lệnh hoặc sửa file:
-   - Chỉ đặt các khối \`<tool_call>\` hoặc \`<custom_tool_call name="apply_patch">\` bên trong \`<webResponse>...</webResponse>\` (có thể đặt nhiều \`<tool_call>\` song song khi chỉ đọc/kiểm tra).
-   - Không viết lời dẫn, báo cáo từng phần, câu chờ \`<tool_result>\` hay thẻ \`<thought>\`/\`<thinking>\` ở lượt gửi lệnh; chỉ viết báo cáo đầy đủ ở lượt trả lời cuối cùng.
+Để script mình đọc không bị lỗi, nhờ bạn giữ đúng 3 thói quen nhỏ này:
+1. Bọc toàn bộ câu trả lời trong đúng 1 codeblock Markdown chứa 1 cặp thẻ \`<webResponse>...</webResponse>\` (thẻ mở/đóng ở dòng riêng, không viết chữ hay lời chào bên ngoài codeblock).
+2. Khi cần máy mình xem thư mục, đọc file, chạy lệnh hay sửa file:
+   - Chỉ đặt các khối \`<tool_call>\` (có thể đặt nhiều \`<tool_call>\` song song khi chỉ đọc/kiểm tra) hoặc \`<custom_tool_call name="apply_patch">\` bên trong \`<webResponse>...</webResponse>\`. Không viết lời dẫn, báo cáo từng phần, câu chờ \`<tool_result>\` hay thẻ \`<thought>\`/\`<thinking>\` ở lượt gửi mẫu lệnh; chỉ viết báo cáo đầy đủ ở lượt trả lời cuối cùng.
    - Khi tạo/sửa file: luôn dùng \`<custom_tool_call name="apply_patch">\` (mỗi lượt ĐÚNG 1 file, không dùng shell \`cat\`/\`echo\`/heredoc để ghi file; gộp các chỗ sửa gần nhau vào 1 hunk \`@@\` khớp 100% thụt lề gốc; file mới dùng \`*** Add File:\` kèm dấu \`+\` ở từng dòng):
      \`\`\`\`markdown
      <webResponse>
@@ -43,8 +42,8 @@ Mình biết bạn chỉ trả lời bằng văn bản trên trình duyệt và 
      </custom_tool_call>
      </webResponse>
      \`\`\`\`
-3. Khi đã đủ thông tin để trả lời (Final Answer): viết câu trả lời Markdown bên trong \`<webResponse>...</webResponse>\` (trong codeblock), không kèm thẻ lệnh; nhắc tới file/dòng code thì gắn link tương đối như [app.ts — dòng 25](src/app.ts#L25).
-4. Khi khảo sát mã nguồn: bỏ qua thư mục nặng (\`node_modules\`, \`.git\`, \`dist\`, \`build\`, \`target\`).${windowsUtf8Hint}`;
+   - Khi khảo sát mã nguồn: bỏ qua thư mục nặng (\`node_modules\`, \`.git\`, \`dist\`, \`build\`, \`target\`).${windowsUtf8Hint}
+3. Khi đã đủ thông tin để trả lời (hoặc chỉ là câu hỏi trò chuyện bình thường): viết thẳng câu trả lời Markdown bên trong \`<webResponse>...</webResponse>\` (trong codeblock), không kèm thẻ lệnh; nhắc tới file/dòng code thì gắn link tương đối như [app.ts — dòng 25](src/app.ts#L25).`;
 }
 
 export const UNIFIED_TOOL_PROTOCOL = buildUnifiedToolProtocol("Copilot");
@@ -262,9 +261,7 @@ export function formatUserInputAnswers(rawOutput: string): string {
  * Tách khỏi anchor Turn 1 để tránh chatbot web xem nhẹ như footer lặp lại (banner blindness).
  */
 export function buildPureConversationAnchor(): string {
-  return `Lưu ý cho lượt này: script cầu nối trên máy mình vẫn đang chạy và chờ đọc khối \`<tool_call>\` bạn viết ra.
-- Nếu yêu cầu trên cần xem thư mục, đọc file, kiểm tra hay sửa code trên máy mình: đừng báo là không truy cập được máy hay bảo mình tự chạy lệnh/copy-paste — bạn chỉ cần soạn lệnh vào \`<tool_call>{"name":"exec_command","arguments":{"cmd":"..."}}</tool_call>\` (hoặc tool khác / \`<custom_tool_call name="apply_patch">\`) bên trong DUY NHẤT 1 codeblock \`<webResponse>...</webResponse>\` (không kèm lời dẫn) để script mình tự chạy hộ rồi gửi \`<tool_result>\` lại cho bạn ngay.
-- Nếu chỉ là câu hỏi trò chuyện/giải đáp không cần đọc file: trả lời trực tiếp bằng Markdown bên trong codeblock \`<webResponse>...</webResponse>\`.`;
+  return `(Nhắc nhỏ cho lượt này: script cầu nối trên máy mình vẫn đang chờ đọc khung \`<webResponse>\` của bạn — nếu cần xem thư mục, đọc file hay kiểm tra/sửa code trên máy mình, đừng báo là không truy cập được máy hay bảo mình tự chạy tay, bạn chỉ cần soạn thẳng mẫu text \`<tool_call>{"name":"exec_command","arguments":{"cmd":"..."}}</tool_call>\` hoặc \`<custom_tool_call name="apply_patch">\` trong 1 codeblock \`<webResponse>...</webResponse>\` không kèm lời dẫn để script mình tự chạy rồi dán \`<tool_result>\` lại cho bạn ngay; còn nếu chỉ là câu hỏi trò chuyện không cần đọc file thì cứ trả lời thẳng trong \`<webResponse>...</webResponse>\` nhé.)`;
 }
 
 export const PURE_CONVERSATION_ANCHOR = buildPureConversationAnchor();

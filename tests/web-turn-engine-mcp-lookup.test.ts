@@ -135,7 +135,7 @@ describe("WebTurnEngine MCP Catalog, Internal Lookup & Session Delta", () => {
     );
 
     expect(capturedPrompts.length).toBe(2);
-    expect(capturedPrompts[0]).toContain("[Các mẫu lệnh script máy mình nhận diện được]:");
+    expect(capturedPrompts[0]).toContain("Các mẫu text lệnh mà script máy mình hiểu");
     expect(capturedPrompts[0]).toContain('{"full":1}');
     expect(capturedPrompts[1]).toContain('<tool_result name="tools.describe">');
     expect(capturedPrompts[1]).toContain('"search_query"');
@@ -324,11 +324,11 @@ describe("WebTurnEngine MCP Catalog, Internal Lookup & Session Delta", () => {
       () => {},
     );
 
-    expect(sentPrompts[0]).toContain("[Các mẫu lệnh script máy mình nhận diện được]:");
+    expect(sentPrompts[0]).toContain("Các mẫu text lệnh mà script máy mình hiểu");
     expect(sentPrompts[0]).toContain("/repo/demo");
 
     // Turn 2 phải siêu gọn: không có catalog Turn 1, không lặp lại cwd, không lặp lại longPlan!
-    expect(sentPrompts[1]).not.toContain("[Các mẫu lệnh script máy mình nhận diện được]:");
+    expect(sentPrompts[1]).not.toContain("Các mẫu text lệnh mà script máy mình hiểu");
     expect(sentPrompts[1]).not.toContain("[MCP TOOL DELTA]");
     expect(sentPrompts[1]).not.toContain("/repo/demo");
     expect(sentPrompts[1]).not.toContain("XXXXXXXX");

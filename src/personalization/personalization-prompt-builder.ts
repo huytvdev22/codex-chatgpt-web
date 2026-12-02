@@ -52,8 +52,7 @@ export class PersonalizationPromptBuilder {
     if (lines.length === 0) return "";
 
     return [
-      "[Thông tin cá nhân hóa của người dùng (mặc định chung)]:",
-      "Lưu ý ưu tiên: Các quy tắc riêng của dự án hiện tại (như AGENTS.md hoặc developer instructions) luôn được ưu tiên cao hơn nếu có xung đột.",
+      "Đôi nét về mình (nếu dự án có quy ước riêng trong AGENTS.md thì cứ ưu tiên quy ước của dự án trước nhé):",
       ...lines,
     ].join("\n");
   }
@@ -82,16 +81,16 @@ export class PersonalizationPromptBuilder {
           : visibleFiles.join(", ");
 
       return [
-        `[Bộ nhớ Workspace (${memoryDirDisplay})]:`,
-        `- Workspace hiện có sẵn các file ghi nhớ: ${fileList} (trong \`${memoryDirDisplay}\`, file chính là \`MEMORY.md\`). Hãy chủ động đọc các file liên quan bằng công cụ khi cần ngữ cảnh dự án.`,
-        `- Sau khi hoàn thành một task lớn có bài học hoặc quyết định dài hạn đáng lưu lại cho workspace này, hãy chủ động đề xuất đúc rút/cập nhật vào \`${memoryDirDisplay}MEMORY.md\` (và hỏi kiểm tra \`.gitignore\` nếu đang ở trong repo Git).`,
+        `Ghi nhớ riêng của thư mục dự án (${memoryDirDisplay}):`,
+        `- Thư mục này hiện có sẵn các file ghi nhớ: ${fileList} (trong \`${memoryDirDisplay}\`, file chính là \`MEMORY.md\`); bạn cứ đọc khi cần ngữ cảnh dự án.`,
+        `- Sau khi làm xong một task lớn có bài học hoặc quyết định dài hạn đáng lưu lại, bạn gợi ý mình cập nhật vào \`${memoryDirDisplay}MEMORY.md\` (và nhắc kiểm tra \`.gitignore\` nếu là repo Git) nhé.`,
       ].join("\n");
     }
 
     return [
-      `[Bộ nhớ Workspace (${memoryDirDisplay})]:`,
-      `- Workspace này hiện chưa có thư mục \`${memoryDirDisplay}\` (không cần chạy lệnh kiểm tra ở đầu phiên).`,
-      `- Sau khi hoàn thành một task lớn có kinh nghiệm, quyết định kiến trúc hoặc ngữ cảnh dài hạn đáng lưu riêng cho thư mục này, hãy chủ động đề xuất tạo \`${memoryDirDisplay}MEMORY.md\` (gộp gọn theo chủ đề, không tạo trùng lặp; nếu là repo Git thì nhắc kiểm tra \`.gitignore\`).`,
+      `Ghi nhớ riêng của thư mục dự án (${memoryDirDisplay}):`,
+      `- Thư mục này hiện chưa có \`${memoryDirDisplay}\` (không cần chạy lệnh kiểm tra ở đầu phiên).`,
+      `- Sau khi làm xong một task lớn có kinh nghiệm, quyết định kiến trúc hoặc ngữ cảnh dài hạn đáng lưu riêng cho thư mục này, bạn gợi ý mình tạo \`${memoryDirDisplay}MEMORY.md\` (gộp gọn theo chủ đề, không tạo trùng lặp; nếu là repo Git thì nhắc kiểm tra \`.gitignore\`) nhé.`,
     ].join("\n");
   }
 

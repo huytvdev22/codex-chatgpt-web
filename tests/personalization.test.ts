@@ -145,7 +145,7 @@ describe("Personalization & Workspace Memory 2 tầng", () => {
       };
 
       const globalText = builder.buildGlobalSection(settings);
-      expect(globalText).toContain("AGENTS.md hoặc developer instructions) luôn được ưu tiên cao hơn");
+      expect(globalText).toContain("quy ước riêng trong AGENTS.md thì cứ ưu tiên quy ước của dự án trước nhé");
       expect(globalText).toContain("Không tự ý git push");
       expect(globalText).not.toContain("Memory đang tắt");
 
@@ -154,7 +154,7 @@ describe("Personalization & Workspace Memory 2 tầng", () => {
 
       // Trường hợp 1: chưa có .codex-copilot/
       const missingHint = builder.buildWorkspaceMemoryHint(dir, true);
-      expect(missingHint).toContain("chưa có thư mục `.codex-copilot/`");
+      expect(missingHint).toContain("chưa có `.codex-copilot/`");
       expect(missingHint).toContain("không cần chạy lệnh kiểm tra ở đầu phiên");
 
       // Trường hợp 2: đã có .codex-copilot/ với MEMORY.md + các file .md khác
@@ -234,7 +234,7 @@ describe("Personalization & Workspace Memory 2 tầng", () => {
       });
       expect(compiled1.scenario).toBe("FIRST_HANDSHAKE");
       expect(compiled1.finalPrompt).toContain("Luôn trả lời bằng Tiếng Việt");
-      expect(compiled1.finalPrompt).toContain("[Bộ nhớ Workspace (.codex-copilot/)]");
+      expect(compiled1.finalPrompt).toContain("Ghi nhớ riêng của thư mục dự án (.codex-copilot/):");
       store.commitTurnPrompt("sess-1", norm1, [], digest1);
 
       // Turn 2: TOOL_RESULT_CONTINUATION với digest không đổi -> không chèn lại Global & không chèn Workspace hint
@@ -266,7 +266,7 @@ describe("Personalization & Workspace Memory 2 tầng", () => {
       });
       expect(compiled2.scenario).toBe("TOOL_RESULT_CONTINUATION");
       expect(compiled2.finalPrompt).not.toContain("Luôn trả lời bằng Tiếng Việt");
-      expect(compiled2.finalPrompt).not.toContain("[Bộ nhớ Workspace (.codex-copilot/)]");
+      expect(compiled2.finalPrompt).not.toContain("Ghi nhớ riêng của thư mục dự án (.codex-copilot/):");
 
       // Turn 3: PURE_CONVERSATION nhưng user vừa sửa Personalization -> chèn lại Global đúng 1 lần + giữ Workspace hint
       const updatedSettings: PersonalizationSettings = {
@@ -308,7 +308,7 @@ describe("Personalization & Workspace Memory 2 tầng", () => {
       });
       expect(compiled3.scenario).toBe("PURE_CONVERSATION");
       expect(compiled3.finalPrompt).toContain("Viết câu trả lời cực ngắn gọn");
-      expect(compiled3.finalPrompt).toContain("[Bộ nhớ Workspace (.codex-copilot/)]");
+      expect(compiled3.finalPrompt).toContain("Ghi nhớ riêng của thư mục dự án (.codex-copilot/):");
       store.commitTurnPrompt("sess-1", norm3, [], digest2);
 
       // Turn 4: STRUCTURED_JSON_OUTPUT -> bỏ qua hoàn toàn cả Global và Workspace hint
@@ -340,7 +340,7 @@ describe("Personalization & Workspace Memory 2 tầng", () => {
       });
       expect(compiled4.scenario).toBe("STRUCTURED_JSON_OUTPUT");
       expect(compiled4.finalPrompt).not.toContain("Viết câu trả lời cực ngắn gọn");
-      expect(compiled4.finalPrompt).not.toContain("[Bộ nhớ Workspace (.codex-copilot/)]");
+      expect(compiled4.finalPrompt).not.toContain("Ghi nhớ riêng của thư mục dự án (.codex-copilot/):");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

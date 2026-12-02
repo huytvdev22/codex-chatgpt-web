@@ -278,7 +278,7 @@ describe("M365 Prompt Simplification & Parallel Tool Calls Tests", () => {
       parsed: mockParsed,
       isNewConversation: true,
     });
-    expect(resTurn1.finalPrompt).toContain("[Các mẫu lệnh script máy mình nhận diện được]:");
+    expect(resTurn1.finalPrompt).toContain("Các mẫu text lệnh mà script máy mình hiểu");
     expect(resTurn1.finalPrompt).toContain("exec_command");
 
     // 2. Turn 2 (isNewConversation: false) -> Lean Prompt: không lặp lại danh sách tool & không chèn env dư thừa khi có tool_result
@@ -287,7 +287,7 @@ describe("M365 Prompt Simplification & Parallel Tool Calls Tests", () => {
       parsed: mockParsed,
       isNewConversation: false,
     });
-    expect(resTurn2.finalPrompt).not.toContain("[Các mẫu lệnh script máy mình nhận diện được]:");
+    expect(resTurn2.finalPrompt).not.toContain("Các mẫu text lệnh mà script máy mình hiểu");
     expect(resTurn2.finalPrompt).not.toContain("core_tools");
     expect(resTurn2.finalPrompt).not.toContain('{"name": "git_status"');
     expect(resTurn2.finalPrompt).not.toContain('{"name": "grep_code"');

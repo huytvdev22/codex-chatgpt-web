@@ -247,7 +247,7 @@ export class SkillPromptBuilder {
     lines.push(...standalone);
 
     return [
-      "[Skills khả dụng] (khi mình nhắc `$tên-skill` hoặc yêu cầu dùng skill, đọc file `<thư_mục>/<tên>/SKILL.md` qua lệnh đọc file):",
+      "Các hướng dẫn kỹ năng (skills) có sẵn trên máy mình (chỉ cần đọc file `<thư_mục>/<tên>/SKILL.md` khi mình nhắc `$tên-skill` hoặc yêu cầu dùng skill):",
       ...lines,
     ].join("\n");
   }

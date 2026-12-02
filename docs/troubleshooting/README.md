@@ -5,6 +5,7 @@
 
 | ID | Vấn đề / Lỗi | Providers | Trạng thái | File chi tiết |
 | :--- | :--- | :--- | :--- | :--- |
+| **152** | Chuyển Web Prompt sang giọng mở lời tự nhiên, bỏ wrapper `[...]`, bỏ lặp anchor Turn 1 và gỡ `<tool_result id="">` mồ côi | `web`, `prompt`, `personalization`, `skills`, `all-providers` | ⏳ Chờ User Test & Confirm | [152-conversational-opening-prompt-and-remove-bracket-wrappers.md](./152-conversational-opening-prompt-and-remove-bracket-wrappers.md) |
 | **151** | Xử lý cục bộ request `thread_title` (tránh `RATE_LIMIT` 2 tab song song) và tách riêng `PURE_CONVERSATION_ANCHOR` cho Turn 2+ | `all-providers`, `duck-ai`, `web`, `prompt` | ⏳ Chờ User Test & Confirm | [151-local-codex-thread-title-synthesis-and-pure-conversation-anchor.md](./151-local-codex-thread-title-synthesis-and-pure-conversation-anchor.md) |
 | **150** | Chặn chatbot web bảo user tự chạy lệnh thủ công ở Turn 2+ sau lượt chào hỏi | `web`, `prompt`, `duck-ai`, `all-providers` | ⏳ Chờ User Test & Confirm | [150-prevent-manual-shell-instructions-in-web-turn-2.md](./150-prevent-manual-shell-instructions-in-web-turn-2.md) |
 | **149** | Đổi giọng văn Web Prompt tự nhiên, rút gọn Tool Catalog dạng note + `tools.describe(full:1)` và nén Skills Turn 1 | `web`, `prompt`, `skills`, `all-providers` | ⏳ Chờ User Test & Confirm | [149-natural-web-prompt-compact-tool-catalog-and-skills.md](./149-natural-web-prompt-compact-tool-catalog-and-skills.md) |

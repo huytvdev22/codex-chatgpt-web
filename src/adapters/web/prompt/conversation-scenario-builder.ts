@@ -177,10 +177,11 @@ export class ConversationScenarioBuilder {
         if (input.userInstructionText) taskBlocks.push(input.userInstructionText);
         if (input.hasImages) taskBlocks.push(WEB_IMAGE_ATTACHMENT_HINT);
 
-        const anchor = input.isPlanMode
-          ? SHORT_OUTPUT_FORMAT_PLAN_ANCHOR
-          : SHORT_OUTPUT_FORMAT_ANCHOR;
-        taskBlocks.push(anchor);
+        // Không lặp lại SHORT_OUTPUT_FORMAT_ANCHOR ở Turn 1 thường vì fullToolProtocol vừa giải thích quy ước xong;
+        // chỉ giữ anchor ngắn gọn khi đang ở Plan Mode để chốt thẻ <proposed_plan>.
+        if (input.isPlanMode) {
+          taskBlocks.push(SHORT_OUTPUT_FORMAT_PLAN_ANCHOR);
+        }
         sections.push(taskBlocks.join("\n\n"));
         break;
       }
@@ -276,11 +277,34 @@ export class ConversationScenarioBuilder {
       case "PURE_CONVERSATION":
       default: {
         openingSection = "";
-        this.appendContinuationSections(sections, input, {
-          includeToolResults: false,
-          includeWorkspaceMemoryHint: true,
-          anchor: PURE_CONVERSATION_ANCHOR,
-        });
+        // Đặt lời nhắn thật của người dùng lên đầu tiên (ngay sau selectedSkills nếu có)
+        // để cuộc trò chuyện tự nhiên, không bị chôn dưới metadata hệ thống.
+        if (input.selectedSkillsText) {
+          sections.push(input.selectedSkillsText);
+        }
+        if (input.includeUserInstruction !== false && input.userInstructionText) {
+          sections.push(input.userInstructionText);
+        }
+        if (input.hasImages) {
+          sections.push(WEB_IMAGE_ATTACHMENT_HINT);
+        }
+        sections.push(PURE_CONVERSATION_ANCHOR);
+
+        if (input.personalizationText) {
+          sections.push(input.personalizationText);
+        }
+        if (input.availableSkillsText) {
+          sections.push(input.availableSkillsText);
+        }
+        if (input.actionContractText) {
+          sections.push(input.actionContractText);
+        }
+        if (input.includeEnvironment !== false && input.environmentText) {
+          sections.push(input.environmentText);
+        }
+        if (input.workspaceMemoryHintText) {
+          sections.push(input.workspaceMemoryHintText);
+        }
         break;
       }
     }

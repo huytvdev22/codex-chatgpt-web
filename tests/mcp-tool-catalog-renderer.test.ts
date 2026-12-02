@@ -89,7 +89,7 @@ describe("McpToolCatalogRenderer & Lean Turn 2+ Tests", () => {
       cwd: "/repo/demo",
     });
 
-    expect(catalog).toContain("[Các mẫu lệnh script máy mình nhận diện được]:");
+    expect(catalog).toContain("Các mẫu text lệnh mà script máy mình hiểu");
     expect(catalog).toContain('{"full":1}');
     expect(catalog).toContain("- `exec_command` (`cmd*`):");
     expect(catalog).toContain("- `apply_patch` (`<custom_tool_call name=\"apply_patch\">`");
