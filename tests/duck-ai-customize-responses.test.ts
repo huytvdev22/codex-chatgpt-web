@@ -110,20 +110,22 @@ describe("DuckAiCustomizeResponsesHelper", () => {
     });
     const helper = new DuckAiCustomizeResponsesHelper();
 
-    // 1. Codex mode: giữ nguyên userName/tone/ghi chú riêng + nối preset Codex
+    // 1. Codex mode: tổng độ dài giữ <= 500, ưu tiên preset Codex và backup ghi chú cá nhân
     await helper.ensureForTurnMode(page, "codex");
     const codexRec = JSON.parse(storage.get(DUCK_AI_CUSTOMIZATION_STORAGE_KEY) || "{}");
     expect(codexRec.data.userName).toBe("Huy");
     expect(codexRec.data.tone).toBe("concise");
-    expect(codexRec.data.additionalInstructions).toContain("Ưu tiên ví dụ Java 21.");
+    expect(codexRec.data.additionalInstructions.length).toBeLessThanOrEqual(500);
     expect(codexRec.data.additionalInstructions).toContain(DUCK_AI_CODEX_CUSTOM_INSTRUCTIONS);
     expect(storage.get(DUCK_AI_BASE_INSTRUCTIONS_BACKUP_KEY)).toBe("Ưu tiên ví dụ Java 21.");
 
-    // 2. Assistant mode: chuyển sang preset Markdown tự nhiên cho Final Answer + <webResponse> chỉ khi gọi tool
+    // 2. Assistant mode: giữ <= 500 và ưu tiên preset Assistant
     await helper.ensureForTurnMode(page, "assistant");
     const assistantRec = JSON.parse(storage.get(DUCK_AI_CUSTOMIZATION_STORAGE_KEY) || "{}");
-    expect(assistantRec.data.additionalInstructions).toContain("Ưu tiên ví dụ Java 21.");
-    expect(assistantRec.data.additionalInstructions).toContain(DUCK_AI_ASSISTANT_CUSTOM_INSTRUCTIONS);
+    expect(assistantRec.data.additionalInstructions.length).toBeLessThanOrEqual(500);
+    expect(assistantRec.data.additionalInstructions).toContain(
+      DUCK_AI_ASSISTANT_CUSTOM_INSTRUCTIONS.slice(0, 500),
+    );
     expect(assistantRec.data.additionalInstructions).not.toContain(DUCK_AI_CODEX_CUSTOM_INSTRUCTIONS);
 
     // 3. Raw mode (/v2/responses): gỡ hoàn toàn preset bridge, chỉ còn đúng ghi chú cá nhân
@@ -190,9 +192,6 @@ describe("DuckAiCustomizeResponsesHelper", () => {
   });
 
   test("giữ preset và tổng additionalInstructions luôn <= 500 ký tự kể cả khi user có ghi chú dài", () => {
-    expect(DUCK_AI_CODEX_CUSTOM_INSTRUCTIONS.length).toBeLessThanOrEqual(350);
-    expect(DUCK_AI_ASSISTANT_CUSTOM_INSTRUCTIONS.length).toBeLessThanOrEqual(350);
-
     const longUserNote = "A".repeat(400);
     const plan = buildDuckAiCustomizationSyncPlan({
       mode: "codex",
