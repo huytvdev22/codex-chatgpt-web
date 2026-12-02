@@ -109,7 +109,7 @@ describe("Unified M365 Prompt & Intelligence Preservation Tests", () => {
 
     const dynamicText = renderDynamicToolDeclarations(normalized.activeCodingTools);
 
-    expect(dynamicText).toContain("Các mẫu text lệnh mà script máy mình hiểu");
+    expect(dynamicText).toContain("Các lệnh cầu nối hỗ trợ");
     expect(dynamicText).toContain("`exec_command`");
     expect(dynamicText).toContain("`apply_patch`");
     expect(dynamicText).toContain("`request_user_input`, `create_goal`, `web.run`");
@@ -281,7 +281,7 @@ describe("Unified M365 Prompt & Intelligence Preservation Tests", () => {
 
     // 2. Kiểm tra Dynamic Action Contract chỉ chứa action của current inventory.
     const dynamicText = renderDynamicToolDeclarations(normalized.activeCodingTools);
-    expect(dynamicText).toContain("Các mẫu text lệnh mà script máy mình hiểu");
+    expect(dynamicText).toContain("Các lệnh cầu nối hỗ trợ");
     expect(dynamicText).toContain("`exec_command`");
     expect(dynamicText).toContain("`update_goal`");
     expect(dynamicText).not.toContain("read_file");

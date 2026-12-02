@@ -41,8 +41,8 @@ describe("Shared Web Core (Phase 1)", () => {
       assistantName: "ChatGPT",
       isNewConversation: true,
     });
-    expect(fullResult.finalPrompt).toContain("Chào ChatGPT");
-    expect(fullResult.finalPrompt).toContain("script cầu nối tự đọc (parse)");
+    expect(fullResult.finalPrompt.startsWith("A".repeat(100))).toBe(true);
+    expect(fullResult.finalPrompt).toContain("script cầu nối cục bộ");
     expect(fullResult.finalPrompt).not.toContain("M365 Copilot");
 
     const trimmedResult = compileWebPrompt(parsed, {
@@ -50,7 +50,6 @@ describe("Shared Web Core (Phase 1)", () => {
       isNewConversation: true,
       maxPromptChars: 1_500,
     });
-    expect(trimmedResult.finalPrompt).toContain("Chào ChatGPT");
     expect(trimmedResult.finalPrompt).toContain("tối ưu độ dài cho ChatGPT");
     expect(trimmedResult.finalPrompt.length).toBeLessThanOrEqual(1_500);
     expect(trimmedResult.finalPrompt).not.toContain("M365 Copilot");
@@ -124,8 +123,8 @@ describe("Shared Web Core (Phase 1)", () => {
       isNewConversation: true,
     });
 
-    expect(compiled.finalPrompt).toContain("Chào ChatGPT");
-    expect(compiled.finalPrompt).toContain("Kiểm tra compiler");
+    expect(compiled.finalPrompt.startsWith("Kiểm tra compiler")).toBe(true);
+    expect(compiled.finalPrompt).toContain("Lưu ý:");
   });
 
   test("htmlToMarkdown giữ bảng GFM 1 dòng mỗi hàng ngay cả khi ô chứa <p> và inline code đường dẫn", () => {

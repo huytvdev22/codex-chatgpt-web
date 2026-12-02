@@ -146,31 +146,13 @@ function buildExampleSnippet(tools: NormalizedTool[], cwd?: string): string {
       cmd: "git status --short",
       ...(cwd ? { workdir: cwd } : {}),
     };
-    return [
-      "Ví dụ đầy đủ 1 lượt gửi lệnh `exec_command`:",
-      "````markdown",
-      "<webResponse>",
-      "<tool_call>",
-      JSON.stringify({ name: "exec_command", arguments: args }),
-      "</tool_call>",
-      "</webResponse>",
-      "````",
-    ].join("\n");
+    return `Mẫu gọi lệnh:\n<tool_call>${JSON.stringify({ name: "exec_command", arguments: args })}</tool_call>`;
   }
 
   const firstFunc = tools.find((t) => t.kind === "function");
   if (!firstFunc) return "";
   const wireName = firstFunc.identity.qualifiedName || firstFunc.identity.name;
-  return [
-    `Ví dụ đầy đủ 1 lượt gửi lệnh \`${wireName}\`:`,
-    "````markdown",
-    "<webResponse>",
-    "<tool_call>",
-    JSON.stringify({ name: wireName, arguments: {} }),
-    "</tool_call>",
-    "</webResponse>",
-    "````",
-  ].join("\n");
+  return `Mẫu gọi lệnh:\n<tool_call>${JSON.stringify({ name: wireName, arguments: {} })}</tool_call>`;
 }
 
 /**
@@ -183,7 +165,7 @@ export class McpToolCatalogRenderer {
     const { tools, deferredNamespaces = [], cwd } = options;
 
     if (tools.length === 0) {
-      return "Các mẫu text lệnh mà script máy mình hiểu:\nHiện không có mẫu lệnh nào khả dụng ở lượt này.";
+      return "Các lệnh cầu nối hỗ trợ:\nHiện không có lệnh nào khả dụng ở lượt này.";
     }
 
     const coreTools: NormalizedTool[] = [];
@@ -202,7 +184,7 @@ export class McpToolCatalogRenderer {
     }
 
     const lines: string[] = [
-      `Các mẫu text lệnh mà script máy mình hiểu (chỉ là định dạng text cho script cục bộ, không phải tính năng nội bộ của trang web; nếu cần xem đầy đủ tham số của 1 lệnh hay toàn bộ danh sách, bạn cứ gửi \`${INTERNAL_TOOL_DESCRIBE_NAME}\` với \`{"names":["..."]}\` hoặc \`{"full":1}\` — script mình sẽ trả lại schema ngay):`,
+      `Các lệnh cầu nối hỗ trợ (cần xem đầy đủ tham số thì gọi \`${INTERNAL_TOOL_DESCRIBE_NAME}\` với \`{"names":["..."]}\` hoặc \`{"full":1}\`):`,
     ];
 
     for (const tool of coreTools) {

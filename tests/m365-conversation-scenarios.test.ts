@@ -40,7 +40,7 @@ describe("M365 Conversation Scenario Builder & Human-Companion Tone Tests", () =
     context: { messages: [] },
   };
 
-  test("1. Kịch bản FIRST_HANDSHAKE: Lượt mở đầu chào hỏi & thỏa thuận quy ước ban đầu", () => {
+  test("1. Kịch bản FIRST_HANDSHAKE: Lượt mở đầu User-first đặt yêu cầu lên đầu rồi mới đến giao thức cầu nối", () => {
     const scenario = detectConversationScenario({
       isNewConversation: true,
       isPlanMode: false,
@@ -54,9 +54,10 @@ describe("M365 Conversation Scenario Builder & Human-Companion Tone Tests", () =
       parsed: { ...baseParsed },
       isNewConversation: true,
     });
-    expect(res.finalPrompt).toContain("Chào Copilot");
+    expect(res.finalPrompt.startsWith("Hello Copilot")).toBe(true);
+    expect(res.finalPrompt).toContain("Lưu ý:");
     expect(res.finalPrompt).toContain("<webResponse>");
-    expect(res.finalPrompt).toContain(FIRST_HANDSHAKE_ACTION_ANCHOR);
+    expect(res.finalPrompt).not.toContain(FIRST_HANDSHAKE_ACTION_ANCHOR);
   });
 
   test("2. Kịch bản PLAN_INITIATION: Khởi tạo Plan Mode không bị chèn câu tool result vô lý", () => {

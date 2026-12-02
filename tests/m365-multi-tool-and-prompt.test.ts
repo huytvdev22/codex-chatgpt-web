@@ -34,10 +34,10 @@ describe("M365 Prompt Simplification & Parallel Tool Calls Tests", () => {
     expect(UNIFIED_TOOL_PROTOCOL).toContain("`cat`/`echo`/heredoc");
     expect(UNIFIED_TOOL_PROTOCOL).toContain("node_modules");
 
-    // Giải thích rõ chatbot web chỉ trả lời văn bản, script trên máy tự parse & chạy hộ và không bảo user tự chạy tay
-    expect(UNIFIED_TOOL_PROTOCOL).toContain("không tự truy cập được máy mình");
-    expect(UNIFIED_TOOL_PROTOCOL).toContain("script cầu nối tự đọc (parse)");
-    expect(UNIFIED_TOOL_PROTOCOL).toContain("đừng bảo mình tự chạy lệnh hay copy-paste kết quả thủ công");
+    // Giải thích trực diện cơ chế script cầu nối cục bộ, không kích hoạt negative priming
+    expect(UNIFIED_TOOL_PROTOCOL).toContain("script cầu nối cục bộ");
+    expect(UNIFIED_TOOL_PROTOCOL).toContain("Đừng yêu cầu mình tải file lên hoặc tự chạy lệnh");
+    expect(UNIFIED_TOOL_PROTOCOL).not.toContain("không tự truy cập được máy mình");
     expect(SHORT_OUTPUT_FORMAT_ANCHOR).toContain("đừng bảo mình tự chạy lệnh");
     expect(SHORT_OUTPUT_FORMAT_ANCHOR).toContain('<tool_call>{"name":"exec_command","arguments":{"cmd":"..."}}</tool_call>');
     expect(PURE_CONVERSATION_ANCHOR).not.toBe(SHORT_OUTPUT_FORMAT_ANCHOR);
@@ -278,7 +278,7 @@ describe("M365 Prompt Simplification & Parallel Tool Calls Tests", () => {
       parsed: mockParsed,
       isNewConversation: true,
     });
-    expect(resTurn1.finalPrompt).toContain("Các mẫu text lệnh mà script máy mình hiểu");
+    expect(resTurn1.finalPrompt).toContain("Các lệnh cầu nối hỗ trợ");
     expect(resTurn1.finalPrompt).toContain("exec_command");
 
     // 2. Turn 2 (isNewConversation: false) -> Lean Prompt: không lặp lại danh sách tool & không chèn env dư thừa khi có tool_result
@@ -287,7 +287,7 @@ describe("M365 Prompt Simplification & Parallel Tool Calls Tests", () => {
       parsed: mockParsed,
       isNewConversation: false,
     });
-    expect(resTurn2.finalPrompt).not.toContain("Các mẫu text lệnh mà script máy mình hiểu");
+    expect(resTurn2.finalPrompt).not.toContain("Các lệnh cầu nối hỗ trợ");
     expect(resTurn2.finalPrompt).not.toContain("core_tools");
     expect(resTurn2.finalPrompt).not.toContain('{"name": "git_status"');
     expect(resTurn2.finalPrompt).not.toContain('{"name": "grep_code"');
