@@ -73,6 +73,26 @@ function unescapeTurndownInsideToolTags(text: string): string {
  *   và không bị đóng sớm trước dòng cuối cùng (tránh khớp gộp nhiều code block rời nhau).
  */
 function extractOuterTransportFence(text: string): { fenceLen: 3 | 4; inner: string } | null {
+  const webResponseLangMatch = /^(`{3,4})webResponse[ \t]*\r?\n([\s\S]*?)(?:\r?\n[ \t]*)\1[ \t]*$/i.exec(
+    text,
+  );
+  if (webResponseLangMatch) {
+    const fenceLen = webResponseLangMatch[1].length as 3 | 4;
+    const rawInner = webResponseLangMatch[2];
+    const innerTrimmed = rawInner.trim();
+    if (fenceLen === 4 || !hasUnbalancedClosingTripleFenceOutsidePatch(rawInner)) {
+      if (/^<webResponse\b[^>]*>[\s\S]*<\/\s*webResponse\s*>$/i.test(innerTrimmed)) {
+        return { fenceLen, inner: innerTrimmed };
+      }
+      if (!/<\/?\s*webResponse\b/i.test(innerTrimmed) && EXECUTABLE_ACTION_MARKER_REGEX.test(innerTrimmed)) {
+        return {
+          fenceLen,
+          inner: `<webResponse>\n${innerTrimmed}\n</webResponse>`,
+        };
+      }
+    }
+  }
+
   const match = FULL_TRANSPORT_FENCE_REGEX.exec(text);
   if (!match) return null;
 

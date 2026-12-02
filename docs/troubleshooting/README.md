@@ -5,6 +5,7 @@
 
 | ID | Vấn đề / Lỗi | Providers | Trạng thái | File chi tiết |
 | :--- | :--- | :--- | :--- | :--- |
+| **167** | Báo `MISSING_RESPONSE_ENVELOPE` khi Gemini Web dùng `webResponse` làm nhãn ngôn ngữ codeblock (```` ```webResponse ````, `rp_31774117`) | `gemini`, `web`, `assistant`, `protocol` | ⏳ Chờ User Test & Confirm | [167-unwrap-webresponse-language-tag-code-fence.md](./167-unwrap-webresponse-language-tag-code-fence.md) |
 | **166** | `TurnTabManager` đóng nhầm tab `:assistant` khi AI Studio Turn 1 chưa kịp có `/prompts/{id}` làm Turn 2 mở chat mới (`rp_505e611b`) | `assistant`, `ai-studio`, `launcher`, `electron` | ⏳ Chờ User Test & Confirm | [166-assistant-ai-studio-tab-destroyed-when-turn1-missing-conversation-id.md](./166-assistant-ai-studio-tab-destroyed-when-turn1-missing-conversation-id.md) |
 | **165** | Nhận diện `Daily limit reached` / `Daily usage limit reached` trên Duck.ai, chặn sớm khi composer disable và dừng retry (`429 insufficient_quota`) | `duck-ai`, `web`, `server`, `diagnostics` | ⏳ Chờ User Test & Confirm | [165-duck-ai-daily-usage-limit-stop-retry.md](./165-duck-ai-daily-usage-limit-stop-retry.md) |
 | **164** | Tự động bấm `Don't Use` khi Duck.ai hiển thị thẻ hỏi vị trí, siết guard `navigate` cho phiên mới và nhắc `duy nhất 1 cặp <webResponse>` | `duck-ai`, `assistant`, `web` | ⏳ Chờ User Test & Confirm | [164-duck-ai-auto-dismiss-location-prompt.md](./164-duck-ai-auto-dismiss-location-prompt.md) |

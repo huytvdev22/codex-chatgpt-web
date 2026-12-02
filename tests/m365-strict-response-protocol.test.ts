@@ -1051,4 +1051,65 @@ describe("real-world commentary and split-envelope cases", () => {
       expect(rejected.code).toBe("MISSING_RESPONSE_ENVELOPE");
     }
   });
+
+  test("chấp nhận khối ```webResponse làm nhãn ngôn ngữ (rp_31774117) nhưng không nuốt gộp 2 khối rời", () => {
+    const geminiTool = [
+      "```webResponse",
+      '<tool_call>{"name":"exec_command","arguments":{"cmd":"find . -maxdepth 3","workdir":"/Users/huytv/CodexAssistant/todo-web"}}</tool_call>',
+      "",
+      "```",
+    ].join("\n");
+    const toolRes = parseStrictWebResponse(geminiTool);
+    expect(toolRes.kind).toBe("tool_calls");
+    if (toolRes.kind === "tool_calls") {
+      expect(toolRes.calls).toHaveLength(1);
+      expect(toolRes.calls[0]?.name).toBe("exec_command");
+      expect(toolRes.calls[0]?.arguments).toEqual({
+        cmd: "find . -maxdepth 3",
+        workdir: "/Users/huytv/CodexAssistant/todo-web",
+      });
+    }
+
+    const geminiPatch = [
+      "```webResponse",
+      '<custom_tool_call name="apply_patch">',
+      "*** Begin Patch",
+      "*** Add File: demo.md",
+      "+```ts",
+      "+const a = 1;",
+      "+```",
+      "*** End Patch",
+      "</custom_tool_call>",
+      "```",
+    ].join("\n");
+    const patchRes = parseStrictWebResponse(geminiPatch);
+    expect(patchRes.kind).toBe("tool_calls");
+    if (patchRes.kind === "tool_calls") {
+      expect(patchRes.calls[0]?.name).toBe("apply_patch");
+    }
+
+    const geminiAnswer = [
+      "```webResponse",
+      "OK, đã hoàn tất kiểm tra.",
+      "```",
+    ].join("\n");
+    const ansRes = parseStrictWebResponse(geminiAnswer);
+    expect(ansRes.kind).toBe("final_answer");
+    if (ansRes.kind === "final_answer") {
+      expect(ansRes.content).toBe("OK, đã hoàn tất kiểm tra.");
+    }
+
+    // Không nuốt gộp 2 khối ```webResponse tách rời nhau
+    const splitBlocks = [
+      "```webResponse",
+      '<tool_call>{"name":"exec_command","arguments":{"cmd":"pwd"}}</tool_call>',
+      "```",
+      "",
+      "```webResponse",
+      '<tool_call>{"name":"exec_command","arguments":{"cmd":"ls"}}</tool_call>',
+      "```",
+    ].join("\n");
+    const splitRes = parseStrictWebResponse(splitBlocks);
+    expect(splitRes.kind).toBe("protocol_error");
+  });
 });

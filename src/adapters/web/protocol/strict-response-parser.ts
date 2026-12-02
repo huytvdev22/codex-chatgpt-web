@@ -149,6 +149,30 @@ function unwrapTransportFence(rawResponse: string): string {
     return match[1].trim();
   }
 
+  // 1b. Trường hợp Gemini Web / web model dùng `webResponse` làm nhãn ngôn ngữ codeblock (```webResponse hoặc ````webResponse)
+  const webResponseLangMatch = trimmed.match(
+    /^(`{3,4})webResponse[ \t]*\r?\n([\s\S]*?)\r?\n[ \t]*\1$/i,
+  );
+  if (webResponseLangMatch) {
+    const fence = webResponseLangMatch[1];
+    const rawInner = webResponseLangMatch[2];
+    const inner = rawInner.trim();
+    const innerWithoutPatch = rawInner.replace(
+      /<custom_tool_call\s+name="apply_patch">[\s\S]*?<\/custom_tool_call>/gi,
+      "",
+    );
+    const hasInternalFenceClose =
+      fence.length === 3 && /^[ \t]*`{3}[ \t]*$/m.test(innerWithoutPatch);
+    if (!hasInternalFenceClose) {
+      if (/^<webResponse\b/i.test(inner) && /<\/webResponse>$/i.test(inner)) {
+        return inner;
+      }
+      if (!/<\/?webResponse\b/i.test(inner)) {
+        return `${ROOT_OPEN}\n${inner}\n${ROOT_CLOSE}`;
+      }
+    }
+  }
+
   // 2. Tự động làm sạch trailing backticks còn sót lại ở cuối sau </webResponse>
   // Thường xảy ra khi copy từ giao diện web / code block bị dính các dấu backtick đóng (ví dụ: </webResponse>```)
   const trailingFenceMatch = trimmed.match(/^([\s\S]*<\/webResponse>)[ \t\r\n]*`{1,4}[ \t\r\n]*$/);
