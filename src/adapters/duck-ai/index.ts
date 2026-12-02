@@ -14,6 +14,14 @@ import {
   DuckAiCapabilityPicker,
   type DuckAiCapabilityResult,
 } from "./capability-picker";
+import {
+  buildDuckAiCustomizationSyncPlan,
+  DUCK_AI_ASSISTANT_CUSTOM_INSTRUCTIONS,
+  DUCK_AI_CODEX_CUSTOM_INSTRUCTIONS,
+  DUCK_AI_CUSTOMIZATION_ACTIVE_KEY,
+  DUCK_AI_CUSTOMIZATION_STORAGE_KEY,
+  DuckAiCustomizeResponsesHelper,
+} from "./customize-responses-helper";
 import { duckAiConversationKey } from "./conversation-key";
 import {
   buildDuckAiConversationUrl,
@@ -83,6 +91,14 @@ export {
   type DuckAiResponseObservation,
 };
 export { DuckAiCapabilityPicker, type DuckAiCapabilityResult };
+export {
+  buildDuckAiCustomizationSyncPlan,
+  DUCK_AI_ASSISTANT_CUSTOM_INSTRUCTIONS,
+  DUCK_AI_CODEX_CUSTOM_INSTRUCTIONS,
+  DUCK_AI_CUSTOMIZATION_ACTIVE_KEY,
+  DUCK_AI_CUSTOMIZATION_STORAGE_KEY,
+  DuckAiCustomizeResponsesHelper,
+};
 export {
   DuckAiAttachments,
   duckAiImageFilePayloads,
@@ -241,6 +257,7 @@ export class DuckAiAdapter extends WebProviderAdapter {
           attempt,
           parsed,
           incoming,
+          turnMode,
           conversationKey,
           existingConversationId,
           launcherReused,
@@ -272,6 +289,7 @@ export class DuckAiAdapter extends WebProviderAdapter {
             modelSlug: parsed.modelId,
             reasoning: parsed.options.reasoning,
             images: attachments,
+            turnMode,
           });
         },
         discoverModels: async ({ page }) => await modelDiscovery.discoverModels(page),

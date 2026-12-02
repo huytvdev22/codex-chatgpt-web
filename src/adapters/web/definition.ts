@@ -98,12 +98,16 @@ export interface WebAttachmentDriver {
   ): NormalizedImageAttachment[];
 }
 
+export type WebBrowserTurnMode = "codex" | "assistant" | "raw" | "structured_json";
+
 export interface WebBrowserTurnExecutionInput {
   page: Page;
   prompt: string;
   attempt: number;
   parsed: CodexParsedRequest;
   incoming: IncomingMeta;
+  /** Chế độ luồng gọi lượt browser để provider đồng bộ cài đặt hệ thống (vd Customize Responses của Duck.ai). */
+  turnMode?: WebBrowserTurnMode;
   reasoningEffort?: string;
   conversationKey?: string;
   existingConversationId?: string;

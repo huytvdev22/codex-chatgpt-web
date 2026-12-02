@@ -10,8 +10,10 @@ import {
   type BrowserCompletionContext,
 } from "../web/browser";
 import type { NormalizedImageAttachment } from "../web/normalization/canonical-types";
+import type { WebBrowserTurnMode } from "../web/definition";
 import { DuckAiAttachments } from "./attachments";
 import { DuckAiCapabilityPicker } from "./capability-picker";
+import { DuckAiCustomizeResponsesHelper } from "./customize-responses-helper";
 import {
   buildDuckAiConversationUrl,
   DUCK_AI_CONVERSATION_ID_WAIT_TIMEOUT_MS,
@@ -65,6 +67,7 @@ export interface DuckAiBrowserRunOptions extends BaseBrowserRunOptions {
   modelSlug?: string;
   reasoning?: string;
   images?: NormalizedImageAttachment[];
+  turnMode?: WebBrowserTurnMode;
 }
 
 export interface DuckAiTurnResult extends BaseBrowserTurnResult {
@@ -92,6 +95,7 @@ export class DuckAiBrowserWorker extends BaseWebBrowserWorker<
   private readonly domObserver = new DuckAiDomObserver();
   private readonly clipboardSalvage = new DuckAiClipboardSalvage();
   private readonly capabilityPicker = new DuckAiCapabilityPicker();
+  private readonly customizeResponses = new DuckAiCustomizeResponsesHelper();
   private readonly attachments = new DuckAiAttachments();
   private readonly runtimeStates = new WeakMap<
     Page,
@@ -206,6 +210,21 @@ export class DuckAiBrowserWorker extends BaseWebBrowserWorker<
     await measure("composerReadyMs", () =>
       this.waitForVisibleComposer(page, 20_000, options.signal),
     );
+    try {
+      const syncResult = await this.customizeResponses.ensureForTurnMode(
+        page,
+        options.turnMode ?? "codex",
+      );
+      if (syncResult.reloaded) {
+        await this.waitForVisibleComposer(page, 20_000, options.signal);
+      }
+    } catch (error) {
+      console.warn(
+        `[duck-ai-worker] Không thể đồng bộ Customize Responses (giữ best-effort): ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+    }
     await measure("clipboardSetupMs", () =>
       this.clipboardSalvage.setupHook(page),
     );
