@@ -1233,4 +1233,82 @@ describe("DuckAiBrowserWorker & DuckAiDomObserver", () => {
       source: "duck-ai-dom",
     });
   });
+
+  test("dismissLocationPromptIfVisible tự động bấm Don't Use khi thẻ vị trí hiển thị và trả false khi không có", async () => {
+    const worker = new DuckAiBrowserWorker();
+    let visible = false;
+    let clicked = false;
+
+    const fakePage = {
+      async evaluate<T, A>(fn: (arg: A) => T, arg: A): Promise<T> {
+        const prevDocument = (globalThis as Record<string, unknown>).document;
+        const useBtn = { label: "Use Location" };
+        const declineBtn = {
+          disabled: false,
+          getBoundingClientRect: () => ({ width: visible ? 88 : 0, height: visible ? 32 : 0 }),
+          parentElement: {
+            querySelector: (sel: string) =>
+              sel === DUCK_AI_SELECTORS.locationUseButton && visible ? useBtn : null,
+          },
+          click: () => {
+            clicked = true;
+            visible = false;
+          },
+        };
+        (globalThis as Record<string, unknown>).document = {
+          querySelectorAll: (sel: string) =>
+            sel === DUCK_AI_SELECTORS.locationDeclineButton && visible ? [declineBtn] : [],
+        };
+        try {
+          return fn(arg);
+        } finally {
+          (globalThis as Record<string, unknown>).document = prevDocument;
+        }
+      },
+      locator: (sel: string) => ({
+        count: async () =>
+          sel === DUCK_AI_SELECTORS.locationDeclineButton && visible ? 1 : 0,
+        nth: () => ({
+          isVisible: async () => visible,
+          click: async () => {
+            clicked = true;
+            visible = false;
+          },
+          boundingBox: async () => (visible ? { x: 10, y: 10, width: 88, height: 32 } : null),
+        }),
+      }),
+    } as unknown as Page;
+
+    // 1. Không hiển thị thẻ hỏi vị trí -> trả false
+    expect(await worker.dismissLocationPromptIfVisible(fakePage)).toBe(false);
+    expect(clicked).toBe(false);
+
+    // 2. Có thẻ hỏi vị trí -> tự động bấm Don't Use và trả true
+    visible = true;
+    expect(await worker.dismissLocationPromptIfVisible(fakePage)).toBe(true);
+    expect(clicked).toBe(true);
+    expect(visible).toBe(false);
+  });
+
+  test("navigate vẫn về trang chủ Duck.ai khi isNewConversation=true dù launcherReused=true và đang ở ?chatID= cũ", async () => {
+    const worker = new TestableDuckAiWorker();
+    const gotoCalls: string[] = [];
+    let currentUrl = "https://duck.ai/?chatID=old-chat-12345678";
+
+    const fakePage = {
+      url: () => currentUrl,
+      goto: async (url: string) => {
+        gotoCalls.push(url);
+        currentUrl = url;
+      },
+    } as unknown as Page;
+
+    await worker.callNavigate(fakePage, {
+      prompt: "hi",
+      launcherReused: true,
+      isNewConversation: true,
+    });
+    expect(gotoCalls).toEqual(["https://duck.ai/"]);
+    expect(currentUrl).toBe("https://duck.ai/");
+  });
 });

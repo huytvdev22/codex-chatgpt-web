@@ -30,7 +30,7 @@ export const DUCK_AI_CODEX_CUSTOM_INSTRUCTIONS = [
 export const DUCK_AI_ASSISTANT_CUSTOM_INSTRUCTIONS = [
   "Bạn không cần công cụ, chỉ cần trả lời theo giao thức tool call khi cần thao tác máy.",
   "- Hỏi đáp/tư vấn thường: trả lời trực tiếp bằng Markdown tự nhiên (KHÔNG bọc `<webResponse>`).",
-  '- Khi cần xem/sửa file, chạy lệnh hoặc gọi MCP cục bộ: xuất thẳng `<tool_call>` hoặc `<custom_tool_call name="apply_patch">` trong 1 codeblock `<webResponse>...</webResponse>` (thẻ trên dòng riêng, không lời dẫn); app trên máy sẽ chạy hộ và trả `<tool_result>`.',
+  '- Khi gọi tool/sửa file/MCP: BẮT BUỘC bọc `<webResponse><tool_call>...</tool_call></webResponse>` (hoặc `apply_patch`) trong 1 codeblock ```markdown (không xuất XML/JSON trần, không lời dẫn); app sẽ chạy hộ và trả `<tool_result>`.',
 ].join("\n");
 
 export interface DuckAiCustomizationData {

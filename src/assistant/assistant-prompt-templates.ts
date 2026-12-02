@@ -10,17 +10,17 @@ import type { CodexJsonSchemaOutputFormat } from "../types";
  */
 export function buildAssistantProtocol(_assistantName = "trợ lý"): string {
   return `Lưu ý:
-Mình dùng ứng dụng Trợ lý cục bộ (giao tiếp qua Telegram) làm cầu nối thực thi lệnh từ tin nhắn bạn gửi:
-1. Hỏi đáp/tư vấn bình thường: trả lời **trực tiếp bằng Markdown tự nhiên**, gọn dễ đọc trên điện thoại (KHÔNG bọc \`<webResponse>\`), có thể dùng Web Search tích hợp khi cần.
-2. Khi cần thao tác trên máy, kiểm tra hoặc gọi MCP cục bộ (kể cả nhóm \`Deferred\`): **đừng bảo mình tự chạy tay hay từ chối vì không có công cụ kết nối**, và **ĐỪNG dùng MCP/Connectors/tool_search tích hợp sẵn của trang web** (như \`Automations\`, \`Plugin_Management\`). Hãy gửi ngay khối lệnh trong DUY NHẤT 1 code block chứa \`<webResponse>...</webResponse>\` (thẻ mở/đóng trên dòng riêng, không lời dẫn bên ngoài); ứng dụng trên máy mình sẽ chạy hộ và gửi \`<tool_result>\` lại (không giới hạn số lượt):
-   • Function tool (có thể đặt nhiều \`<tool_call>\` song song khi chỉ đọc/kiểm tra):
+Mình dùng ứng dụng Trợ lý cục bộ (Telegram) làm cầu nối thực thi lệnh:
+1. Hỏi đáp/tư vấn thường: trả lời **trực tiếp bằng Markdown tự nhiên** (KHÔNG bọc \`<webResponse>\`), gọn cho điện thoại, được dùng Web Search tích hợp.
+2. Khi cần thao tác máy, đọc/sửa file hoặc gọi MCP cục bộ (kể cả \`Deferred\`): **đừng bảo mình tự chạy tay hay từ chối**, và **ĐỪNG dùng MCP/Connectors của web** (\`Automations\`, \`Plugin_Management\`). Gửi ngay lệnh trong đúng 1 codeblock chứa \`<webResponse>...</webResponse>\` (thẻ trên dòng riêng, không lời dẫn); ứng dụng trên máy mình sẽ chạy hộ và trả \`<tool_result>\` (không giới hạn lượt):
+   - Gọi tool (có thể đặt nhiều \`<tool_call>\` song song khi chỉ đọc):
      \`\`\`markdown
      <webResponse>
      <tool_call>{"name":"<TÊN_TOOL>","arguments":{"<THAM_SỐ>":"<GIÁ_TRỊ>"}}</tool_call>
      </webResponse>
      \`\`\`
-     (Mở khóa MCP ở \`Deferred\`: \`<tool_call>{"name":"tool_search","arguments":{"query":"assistant_telegram"}}</tool_call>\` — mỗi lần tìm 1 tên server)
-   • Tạo/sửa tệp (mỗi lượt 1 tệp bằng \`apply_patch\`, file mới dùng \`*** Add File:\` kèm dấu \`+\` mỗi dòng, giữ chính xác 100% thụt lề):
+     (Mở khóa \`Deferred\`: \`<tool_call>{"name":"tool_search","arguments":{"query":"assistant_telegram"}}</tool_call>\`, mỗi lần 1 server.)
+   - Tạo/sửa file (mỗi lượt 1 file, giữ đúng 100% thụt lề, file mới dùng \`*** Add File:\` kèm \`+\` mỗi dòng):
      \`\`\`\`markdown
      <webResponse>
      <custom_tool_call name="apply_patch">
@@ -37,10 +37,13 @@ Mình dùng ứng dụng Trợ lý cục bộ (giao tiếp qua Telegram) làm c�
 }
 
 export const ASSISTANT_CONVERSATION_HINT =
-  "(Nhắc nhẹ: hỏi đáp thường cứ trả thẳng Markdown tự nhiên; nếu cần chạy lệnh/đọc file/gọi MCP cục bộ trên máy mình, đừng bảo tự chạy tay — soạn thẳng `<tool_call>` trong 1 code block `<webResponse>...</webResponse>` để app mình chạy hộ nhé.)";
+  "(Nhắc nhẹ: hỏi đáp thường cứ trả thẳng Markdown tự nhiên; nếu cần chạy lệnh/đọc file/gọi MCP cục bộ trên máy mình, đừng bảo tự chạy tay — BẮT BUỘC bọc duy nhất 1 cặp `<webResponse>...</webResponse>` chứa `<tool_call>` trong 1 codeblock ```markdown để app mình chạy hộ nhé.)";
+
+export const ASSISTANT_TOOL_TURN_ANCHOR =
+  "(Nhắc định dạng: gọi lệnh tiếp thì BẮT BUỘC bọc `<webResponse><tool_call>...</tool_call></webResponse>` hoặc `apply_patch` bên trong 1 codeblock ```markdown (không xuất XML/JSON trần); xong hết rồi thì trả lời Markdown tự nhiên.)";
 
 export const ASSISTANT_TOOL_RESULT_HEADER =
-  "Mình gửi lại kết quả ứng dụng trên máy vừa chạy ở `<tool_result>` bên dưới (exit code `0` hoặc trống = xong). Nếu vẫn còn bước tiếp theo (ví dụ đã chụp/tạo xong thì gọi tiếp `telegram_send_photo` để gửi cho mình luôn nhé — app không giới hạn số bước đâu), bạn cứ gửi tiếp 1 code block chứa `<webResponse>` gồm `<tool_call>` / `<custom_tool_call name=\"apply_patch\">`; còn xong hết rồi thì trả lời Markdown tự nhiên cho mình.";
+  "Mình gửi lại kết quả ứng dụng trên máy vừa chạy ở `<tool_result>` bên dưới (exit code `0` hoặc trống = xong). Nếu vẫn còn bước tiếp theo (ví dụ đã chụp/tạo xong thì gọi tiếp `telegram_send_photo` để gửi cho mình luôn nhé — app không giới hạn số bước đâu), bạn gửi tiếp `<tool_call>` / `<custom_tool_call name=\"apply_patch\">` bọc trong 1 codeblock ```markdown chứa `<webResponse>...</webResponse>`; còn xong hết rồi thì trả lời Markdown tự nhiên cho mình.";
 
 export const ASSISTANT_TOOL_ERROR_HEADER =
   "Ứng dụng trên máy mình vừa chạy công cụ nhưng báo lỗi ở `<tool_result>` bên dưới. Bạn xem lỗi rồi gửi giúp mình một lệnh/tham số khác bọc trong 1 code block chứa `<webResponse>...</webResponse>` (đừng lặp lại y hệt lệnh vừa lỗi), hoặc giải thích ngắn gọn cho mình biết nhé.";

@@ -16,6 +16,7 @@ import {
   ASSISTANT_IMAGE_ATTACHMENT_HINT,
   ASSISTANT_TOOL_ERROR_HEADER,
   ASSISTANT_TOOL_RESULT_HEADER,
+  ASSISTANT_TOOL_TURN_ANCHOR,
   ASSISTANT_USER_INPUT_HEADER,
   buildAssistantProtocol,
   buildAssistantStructuredJsonProtocol,
@@ -306,6 +307,7 @@ export class AssistantPromptCompiler {
         if (toolResultsText) parts.push(toolResultsText);
         if (selectedSkillsText) parts.push(selectedSkillsText);
         if (userInstructionText) parts.push(userInstructionText);
+        parts.push(ASSISTANT_TOOL_TURN_ANCHOR);
       }
 
       if (normalized.images && normalized.images.length > 0) {

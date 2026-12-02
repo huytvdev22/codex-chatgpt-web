@@ -207,6 +207,96 @@ export class DuckAiBrowserWorker extends BaseWebBrowserWorker<
     );
   }
 
+  /**
+   * Khi Duck.ai hiển thị thẻ hỏi vị trí ("Use your approximate location for more accurate results?")
+   * và tạm dừng chờ người dùng chọn, tự động bấm "Don't Use" để cuộc hội thoại chạy tiếp.
+   */
+  public async dismissLocationPromptIfVisible(
+    page: Page,
+    signal?: AbortSignal,
+  ): Promise<boolean> {
+    if (signal?.aborted) return false;
+
+    const hasLocationPrompt = await page
+      .evaluate(
+        ({ useSel, declineSel }) => {
+          const declineButtons = Array.from(
+            document.querySelectorAll<HTMLButtonElement>(declineSel),
+          );
+          for (const btn of declineButtons) {
+            if (btn.disabled) continue;
+            const rect = btn.getBoundingClientRect();
+            if (rect.width <= 0 || rect.height <= 0) continue;
+            const parent = btn.parentElement;
+            if (parent && parent.querySelector(useSel)) {
+              return true;
+            }
+          }
+          return false;
+        },
+        {
+          useSel: DUCK_AI_SELECTORS.locationUseButton,
+          declineSel: DUCK_AI_SELECTORS.locationDeclineButton,
+        },
+      )
+      .catch(() => false);
+
+    if (!hasLocationPrompt) {
+      return false;
+    }
+
+    const declineBtn = await this.findVisibleLocator(
+      page,
+      DUCK_AI_SELECTORS.locationDeclineButton,
+    );
+    if (!declineBtn) {
+      return false;
+    }
+
+    console.log(
+      `[${this.logPrefix}] Phát hiện thẻ hỏi vị trí trên Duck.ai — tự động bấm "Don't Use".`,
+    );
+
+    const readDismissedState = async (): Promise<VerifiedClickState> => {
+      const stillVisible = await declineBtn.isVisible().catch(() => false);
+      return stillVisible ? "ready" : "satisfied";
+    };
+
+    try {
+      await clickWithVerifiedCdpFallback(page, declineBtn, {
+        timeoutMs: 1_500,
+        fallbackTimeoutMs: 1_500,
+        signal,
+        readState: readDismissedState,
+      });
+    } catch {
+      await page
+        .evaluate(
+          ({ useSel, declineSel }) => {
+            const declineButtons = Array.from(
+              document.querySelectorAll<HTMLButtonElement>(declineSel),
+            );
+            for (const btn of declineButtons) {
+              if (btn.disabled) continue;
+              const rect = btn.getBoundingClientRect();
+              if (rect.width <= 0 || rect.height <= 0) continue;
+              if (btn.parentElement?.querySelector(useSel)) {
+                btn.click();
+                return;
+              }
+            }
+          },
+          {
+            useSel: DUCK_AI_SELECTORS.locationUseButton,
+            declineSel: DUCK_AI_SELECTORS.locationDeclineButton,
+          },
+        )
+        .catch(() => {});
+    }
+
+    return true;
+  }
+
   protected override async navigate(
     page: Page,
     options: DuckAiBrowserRunOptions,
@@ -239,6 +329,7 @@ export class DuckAiBrowserWorker extends BaseWebBrowserWorker<
     }
 
     if (
+      options.isNewConversation !== true &&
       options.launcherReused &&
       (currentConversationId || options.isNewConversation === false)
     ) {
@@ -279,6 +370,7 @@ export class DuckAiBrowserWorker extends BaseWebBrowserWorker<
     await measure("composerReadyMs", () =>
       this.waitForVisibleComposer(page, 20_000, options.signal),
     );
+    await this.dismissLocationPromptIfVisible(page, options.signal);
     await this.ensureChatNotAtMaxLength(page, options.signal);
     const beforePercent = await this.readConversationLimitPercent(page);
     if (beforePercent !== undefined && beforePercent > 0) {
@@ -588,6 +680,7 @@ export class DuckAiBrowserWorker extends BaseWebBrowserWorker<
     baseline: DuckAiResponseBaseline,
     options: DuckAiBrowserRunOptions,
   ): Promise<void> {
+    await this.dismissLocationPromptIfVisible(page, options.signal);
     const state = this.getRuntimeState(page);
     state.attempts += 1;
     const now = Date.now();

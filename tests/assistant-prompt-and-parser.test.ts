@@ -97,7 +97,11 @@ function createSampleNormalizedRequest(): NormalizedCodexRequest {
     trailingToolResults: [],
     tools,
     activeCodingTools: tools,
-    deferredNamespaces: ["mcp__assistant_telegram", "multi_agent_v1"],
+    deferredNamespaces: [
+      "mcp__assistant_telegram",
+      "mcp__agent_desktop: agent-desktop reads native accessibility trees and operates desktop apps with long english boilerplate",
+      "multi_agent_v1",
+    ],
     executionPolicy: {
       parallelToolCalls: true,
     },
@@ -160,6 +164,8 @@ describe("AssistantPromptCompiler & AssistantToolCatalogRenderer", () => {
     expect(prompt).toContain("write_stdin");
     expect(prompt).toContain("mcp__assistant_telegram");
     expect(prompt).toContain("telegram_send_photo");
+    expect(prompt).toContain("mcp__agent_desktop (chụp màn hình & điều khiển app desktop)");
+    expect(prompt).not.toContain("native accessibility trees");
     expect(prompt).toContain("Automations");
     expect(prompt).toContain("Plugin_Management");
     expect(prompt).toContain('"query":"assistant_telegram"');
@@ -203,7 +209,7 @@ describe("AssistantPromptCompiler & AssistantToolCatalogRenderer", () => {
     });
     expect(turn2.scenario).toBe("CONVERSATION");
     expect(turn2.finalPrompt.startsWith("Chụp màn hình gửi mình xem")).toBe(true);
-    expect(turn2.finalPrompt).toContain("soạn thẳng `<tool_call>`");
+    expect(turn2.finalPrompt).toContain("codeblock ```markdown");
     expect(turn2.finalPrompt.length).toBeLessThan(500);
   });
 
