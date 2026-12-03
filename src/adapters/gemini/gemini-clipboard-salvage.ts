@@ -1,5 +1,6 @@
 import type { Page } from "playwright-core";
 import { installInPageClipboardHook } from "../web/browser/in-page-clipboard-hook";
+import { geminiHumanDriver } from "./composer-input";
 import {
   normalizeCopiedGeminiSnippet,
   type GeminiResponseBaseline,
@@ -135,11 +136,14 @@ export class GeminiClipboardSalvage {
 
       if (!copyButton) return null;
 
-      const clicked = await (async () => {
-        await copyButton.scrollIntoViewIfNeeded({ timeout: 2_000 });
-        await copyButton.click({ timeout: 2_000 });
-        return true;
-      })().catch(() => false);
+      const clicked = await geminiHumanDriver
+        .click(page, copyButton, {
+          timeoutMs: 2_000,
+          allowForceFallback: false,
+          allowDomClickFallback: false,
+        })
+        .then(() => true)
+        .catch(() => false);
       if (!clicked) return null;
 
       // Chỉ đọc từ in-page clipboard hook của chính tab này; không fallback `navigator.clipboard.readText()`.

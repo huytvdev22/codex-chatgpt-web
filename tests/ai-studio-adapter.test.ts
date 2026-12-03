@@ -18,6 +18,7 @@ import {
   isAiStudioGenerationRequest,
   normalizeAiStudioConversationId,
   parseAiStudioConversationId,
+  resolveAiStudioSubmitShortcut,
   selectPreferredAiStudioResponse,
   waitForAiStudioConversationId,
 } from "../src/adapters/ai-studio";
@@ -1871,5 +1872,117 @@ describe("Google AI Studio Web Adapter (Playwright CDP)", () => {
       codexPrepareSpy.mockRestore();
     }
     void assistantWorker;
+  });
+
+  test("resolveAiStudioSubmitShortcut chọn đúng Meta+Enter trên macOS và Control+Enter trên Windows/Linux", () => {
+    expect(resolveAiStudioSubmitShortcut("darwin")).toBe("Meta+Enter");
+    expect(resolveAiStudioSubmitShortcut("win32")).toBe("Control+Enter");
+    expect(resolveAiStudioSubmitShortcut("linux")).toBe("Control+Enter");
+  });
+
+  test("AiStudioCapabilityPicker dùng clickResilient (hover + click) khi chọn model và Thinking Level", async () => {
+    const picker = new AiStudioCapabilityPicker();
+    const events: string[] = [];
+    let currentModel = "gemini-2.5-flash";
+    let currentThinking = "Low";
+    let modelMenuOpen = false;
+    let thinkingMenuOpen = false;
+
+    const fakePage = {
+      url: () => `https://aistudio.google.com/prompts/new_chat?model=${currentModel}`,
+      waitForTimeout: async () => {},
+      mouse: {
+        move: async () => {
+          events.push("mouse:move");
+        },
+      },
+      keyboard: { press: async () => {} },
+      evaluate: async (_fn: unknown, arg?: { targetId?: string }) =>
+        arg?.targetId === currentModel,
+      locator: (selector: string) => {
+        const makeLoc = (name: string, opts?: {
+          visible?: () => boolean;
+          text?: () => string;
+          attr?: (k: string) => string | null;
+          onClick?: () => void;
+        }) => {
+          const loc: Record<string, unknown> = {
+            page: () => fakePage,
+            first: () => loc,
+            nth: () => loc,
+            filter: () => loc,
+            waitFor: async () => {},
+            count: async () => 1,
+            isVisible: async () => opts?.visible?.() ?? false,
+            isDisabled: async () => false,
+            getAttribute: async (k: string) => opts?.attr?.(k) ?? null,
+            innerText: async () => opts?.text?.() ?? "",
+            boundingBox: async () => ({ x: 20, y: 30, width: 120, height: 32 }),
+            scrollIntoViewIfNeeded: async () => {},
+            hover: async () => {
+              events.push(`hover:${name}`);
+            },
+            click: async () => {
+              events.push(`click:${name}`);
+              opts?.onClick?.();
+            },
+          };
+          return loc;
+        };
+
+        if (selector.includes("model-selector-card")) {
+          return makeLoc("modelTrigger", {
+            visible: () => true,
+            onClick: () => {
+              modelMenuOpen = true;
+            },
+          });
+        }
+        if (selector.includes("model-categories-container")) {
+          return makeLoc("filterChip", { visible: () => false });
+        }
+        if (selector.includes("model-options-container") || selector.includes("ms-model-carousel")) {
+          return makeLoc("modelOption", {
+            visible: () => modelMenuOpen,
+            attr: (k) => (k === "data-model-id" ? "gemini-4-hydrogen" : null),
+            text: () => "Gemini 4 Hydrogen",
+            onClick: () => {
+              currentModel = "gemini-4-hydrogen";
+              modelMenuOpen = false;
+            },
+          });
+        }
+        if (selector.includes("Thinking Level")) {
+          return makeLoc("thinkingSelect", {
+            visible: () => true,
+            text: () => currentThinking,
+            onClick: () => {
+              thinkingMenuOpen = true;
+            },
+          });
+        }
+        if (selector.includes("mat-mdc-select-panel")) {
+          return makeLoc("thinkingOption", {
+            visible: () => thinkingMenuOpen,
+            text: () => "High",
+            onClick: () => {
+              currentThinking = "High";
+              thinkingMenuOpen = false;
+            },
+          });
+        }
+        return makeLoc("other", { visible: () => false });
+      },
+    } as never;
+
+    const target = picker.resolveTarget("ai-studio/gemini-4-hydrogen", "high");
+    const result = await picker.ensureCapabilityDetailed(fakePage, target);
+    expect(result.modelSelected).toBe(true);
+    expect(result.thinkingSelected).toBe(true);
+    expect(events).toContain("hover:modelTrigger");
+    expect(events).toContain("click:modelTrigger");
+    expect(events).toContain("hover:modelOption");
+    expect(events).toContain("hover:thinkingSelect");
+    expect(events).toContain("hover:thinkingOption");
   });
 });

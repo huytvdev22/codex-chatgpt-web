@@ -29,6 +29,7 @@ import {
 export {
   AiStudioBrowserWorker,
   isAiStudioGenerationRequest,
+  resolveAiStudioSubmitShortcut,
   selectPreferredAiStudioResponse,
   type AiStudioBrowserRunOptions,
   type AiStudioTurnResult,
@@ -37,6 +38,7 @@ export {
   AiStudioSpeechWorker,
   AI_STUDIO_DEFAULT_TTS_MODEL,
   buildAiStudioSpeechUrl,
+  isTransientAiStudioSpeechError,
   orderSpeakersByTranscript,
   parseGeminiSpeechScript,
   type AiStudioSpeechResult,

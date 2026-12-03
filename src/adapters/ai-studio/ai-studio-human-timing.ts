@@ -1,89 +1,76 @@
 import type { Locator, Page } from "playwright-core";
+import { HumanInteractionDriver } from "../web/browser/human-interaction-driver";
 
 /**
- * Nghỉ ngẫu nhiên trong khoảng `[minMs, maxMs]` để mô phỏng nhịp thao tác tự nhiên,
- * tránh chuỗi hành động đều tăm tắp dễ bị BotGuard gắn cờ.
+ * Driver tương tác người dùng chế độ chặt (`strict`) dùng riêng cho Google AI Studio
+ * để vượt qua BotGuard/WAA với quỹ đạo chuột cong, nhịp gõ có jitter và độ trễ tam giác.
+ */
+export const aiStudioHumanDriver = new HumanInteractionDriver("strict");
+
+/**
+ * Nghỉ ngẫu nhiên theo phân phối tam giác trong khoảng `[minMs, maxMs]`, hỗ trợ hủy tức thì qua `AbortSignal`.
  */
 export async function humanPause(
   page: Page,
   minMs: number,
   maxMs: number,
+  signal?: AbortSignal,
 ): Promise<void> {
-  const low = Math.max(0, Math.round(minMs));
-  const high = Math.max(low, Math.round(maxMs));
-  const duration =
-    low === high ? low : low + Math.floor(Math.random() * (high - low + 1));
-  await page.waitForTimeout(duration);
+  await aiStudioHumanDriver.pause(page, minMs, maxMs, signal);
 }
 
 /**
- * Di chuyển chuột mượt theo nhiều bước về tâm phần tử mục tiêu để tạo quỹ đạo pointer tự nhiên cho BotGuard.
+ * Di chuyển chuột theo đường cong Bézier về điểm có jitter trong phần tử và trả lại `position` tương đối.
+ */
+export async function moveMouseToLocatorWithPosition(
+  page: Page,
+  locator: Locator,
+  signal?: AbortSignal,
+): Promise<{ position?: { x: number; y: number } }> {
+  return await aiStudioHumanDriver.moveMouseToLocator(page, locator, { signal });
+}
+
+/**
+ * Di chuyển chuột mượt theo nhiều bước về phần tử mục tiêu để tạo quỹ đạo pointer tự nhiên cho BotGuard.
  */
 export async function moveMouseToLocator(
   page: Page,
   locator: Locator,
+  signal?: AbortSignal,
 ): Promise<void> {
-  if (
-    typeof page.mouse?.move !== "function" ||
-    typeof locator.boundingBox !== "function"
-  ) {
-    return;
-  }
-  try {
-    const box = await locator.boundingBox({ timeout: 1_000 });
-    if (!box || box.width <= 0 || box.height <= 0) return;
-    const jitterX = (Math.random() - 0.5) * Math.min(12, box.width * 0.25);
-    const jitterY = (Math.random() - 0.5) * Math.min(8, box.height * 0.25);
-    await page.mouse.move(
-      box.x + box.width / 2 + jitterX,
-      box.y + box.height / 2 + jitterY,
-      { steps: 5 },
-    );
-  } catch {
-    // Non-fatal: locator có thể vừa di chuyển hoặc mock không có boundingBox
-  }
+  await aiStudioHumanDriver.moveMouseToLocator(page, locator, { signal });
 }
 
 /**
- * Rê chuột tự nhiên (`scrollIntoViewIfNeeded` -> `mouse.move` -> `hover` -> nghỉ ngắn) rồi mới click,
- * kèm fallback click `force` hoặc DOM click khi overlay Angular che khuất.
+ * Rê chuột tự nhiên (`scrollIntoViewIfNeeded` -> đường chuột Bézier -> `hover` tại cùng tọa độ -> nghỉ ngắn)
+ * rồi mới click, kèm fallback `force` hoặc DOM click khi overlay Angular che khuất.
  */
 export async function clickResilient(
   locator: Locator,
   timeoutMs = 3_000,
+  options?: {
+    readonly signal?: AbortSignal;
+    readonly allowDomClickFallback?: boolean;
+  },
 ): Promise<void> {
   const page = locator.page();
-  await locator.scrollIntoViewIfNeeded({ timeout: 1_500 }).catch(() => {});
-  await moveMouseToLocator(page, locator);
-  await locator.hover({ timeout: 1_000 }).catch(() => {});
-  await humanPause(page, 140, 280);
-  try {
-    await locator.click({ timeout: timeoutMs });
-  } catch (firstError) {
-    try {
-      await locator.click({ force: true, timeout: Math.min(timeoutMs, 1_500) });
-    } catch {
-      const clicked = await locator
-        .evaluate((el) => {
-          const node = el as HTMLElement;
-          node.scrollIntoView?.({ block: "center", inline: "center" });
-          node.click();
-          return true;
-        })
-        .catch(() => false);
-      if (!clicked) throw firstError;
-    }
-  }
+  await aiStudioHumanDriver.click(page, locator, {
+    timeoutMs,
+    signal: options?.signal,
+    allowForceFallback: true,
+    allowDomClickFallback: options?.allowDomClickFallback ?? true,
+  });
 }
 
 /**
- * Điền nội dung vào input/textarea theo nhịp tự nhiên: cuộn -> hover -> click focus -> điền -> nghỉ.
+ * Điền nội dung vào input/textarea theo nhịp tự nhiên: cuộn -> chuột Bézier -> hover -> click focus -> điền `.fill()` nguyên tử -> nghỉ.
  */
 export async function fillFieldNatural(
   page: Page,
   selector: string,
   value: string,
   optional = false,
+  signal?: AbortSignal,
 ): Promise<boolean> {
   const loc = page.locator(selector).first();
   const visible = await loc.isVisible().catch(() => false);
@@ -91,18 +78,22 @@ export async function fillFieldNatural(
     if (optional) return false;
     throw new Error(`Input not found: ${selector}`);
   }
-  await loc.scrollIntoViewIfNeeded({ timeout: 1_500 }).catch(() => {});
-  await loc.hover({ timeout: 1_000 }).catch(() => {});
-  await humanPause(page, 160, 300);
-  await loc.click({ timeout: 2_000 }).catch(() => {});
-  await humanPause(page, 260, 460);
+  await aiStudioHumanDriver
+    .click(page, loc, {
+      timeoutMs: 2_000,
+      signal,
+      allowForceFallback: true,
+      allowDomClickFallback: false,
+    })
+    .catch(() => {});
+  await humanPause(page, 200, 380, signal);
   await loc.fill(value);
-  await humanPause(page, 380, 650);
+  await humanPause(page, 320, 560, signal);
   return true;
 }
 
 /**
- * Nhập văn bản tự nhiên qua sự kiện bàn phím thật (`keyboard.type` / `keyboard.insertText`)
+ * Nhập văn bản tự nhiên qua sự kiện bàn phím thật (`keyboard.type` có jitter / `keyboard.insertText`)
  * để kích hoạt đầy đủ chuỗi `keydown`/`keyup`/`input` thay vì `locator.fill()` tức thì `0ms`.
  * Trả về `false` nếu `Page` mock không hỗ trợ `keyboard` để caller rơi về `fill()` an toàn.
  */
@@ -110,40 +101,12 @@ export async function typeHumanPrompt(
   page: Page,
   locator: Locator,
   promptText: string,
+  signal?: AbortSignal,
 ): Promise<boolean> {
-  if (
-    typeof page.keyboard?.type !== "function" ||
-    typeof page.keyboard?.insertText !== "function"
-  ) {
-    return false;
-  }
-
-  const existingValue = await locator.inputValue().catch(() => "");
-  if (existingValue.length > 0 && typeof page.keyboard.press === "function") {
-    const selectAllShortcut = process.platform === "darwin" ? "Meta+a" : "Control+a";
-    await page.keyboard.press(selectAllShortcut).catch(() => {});
-    await page.keyboard.press("Backspace").catch(() => {});
-    await humanPause(page, 80, 150);
-  }
-
-  if (promptText.length === 0) {
-    return true;
-  }
-
-  if (promptText.length <= 180) {
-    await page.keyboard.type(promptText, { delay: 14 });
-    return true;
-  }
-
-  const head = promptText.slice(0, 18);
-  const middle = promptText.slice(18, -10);
-  const tail = promptText.slice(-10);
-  await page.keyboard.type(head, { delay: 15 });
-  if (middle.length > 0) {
-    await page.keyboard.insertText(middle);
-  }
-  await page.keyboard.type(tail, { delay: 15 });
-  return true;
+  return await aiStudioHumanDriver.inputText(page, locator, promptText, {
+    signal,
+    clearStrategy: "shortcut",
+  });
 }
 
 export const AI_STUDIO_WELCOME_DIALOG_SELECTOR =
