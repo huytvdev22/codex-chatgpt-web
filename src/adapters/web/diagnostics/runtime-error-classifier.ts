@@ -102,6 +102,21 @@ export function classifyRuntimeDiagnosticError(
   }
 
   if (
+    lower.includes("model isn't available right now") ||
+    lower.includes("service is unavailable") ||
+    lower.includes("model is currently unavailable") ||
+    lower.includes("temporarily unavailable") ||
+    lower.includes("model overloaded")
+  ) {
+    return {
+      category: "bridge",
+      errorCode: "MODEL_UNAVAILABLE",
+      errorMessage,
+      stack,
+    };
+  }
+
+  if (
     lower.includes("cdp") ||
     lower.includes("playwright") ||
     lower.includes("target closed") ||

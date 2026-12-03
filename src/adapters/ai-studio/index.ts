@@ -267,6 +267,9 @@ export class AiStudioAdapter extends WebProviderAdapter {
     const profileId =
       request.profileId?.trim().toLowerCase() ||
       resolveRequestedProfileId(incoming.headers);
+    const speechThreadKey = profileId
+      ? `speech:${profileId}:${cleanModel}`
+      : `speech:${cleanModel}`;
     return await this.engine.runEphemeralSurfaceTask(
       incoming,
       async ({ page, launcherReused, signal, heartbeat }) => {
@@ -287,12 +290,36 @@ export class AiStudioAdapter extends WebProviderAdapter {
       },
       {
         initialUrl: buildAiStudioSpeechUrl(cleanModel),
-        conversationKeySource: profileId
-          ? `speech:${profileId}:${cleanModel}`
-          : `speech:${cleanModel}`,
+        conversationKeySource: speechThreadKey,
         ...(profileId ? { profileId } : {}),
         retainOnCompleted: true,
         omitConnectorIdentity: true,
+        trace: {
+          endpoint: "/v1beta/models/:model:generateContent",
+          operation: "SPEECH_TTS",
+          modelId: cleanModel,
+          threadId: speechThreadKey,
+          promptText: request.text,
+          rawRequest: {
+            endpoint: "/v1beta/models/:model:generateContent",
+            operation: "SPEECH_TTS",
+            modelId: cleanModel,
+            temperature: request.temperature,
+            speakers: request.speakers,
+            textLength: request.text.length,
+            text: request.text,
+          },
+          summarizeResult: (res) => {
+            const audioBytes = Buffer.byteLength(res.audioBase64 || "", "base64");
+            return {
+              preview: `[SPEECH_TTS] model=${cleanModel} mime=${res.mimeType} bytes=${audioBytes} | text: ${request.text.slice(0, 200)}`,
+              outcomeMeta: {
+                mimeType: res.mimeType,
+                audioBytes,
+              },
+            };
+          },
+        },
       },
     );
   }

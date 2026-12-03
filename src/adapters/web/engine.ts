@@ -55,7 +55,10 @@ import {
   type StrictWebResponseResult,
   type StrictWebToolCall,
 } from "./protocol/strict-response-parser";
-import { responseParseDiagnostics } from "./diagnostics";
+import {
+  ResponseParseDiagnostics,
+  responseParseDiagnostics,
+} from "./diagnostics";
 import { validateWebProtocolResponse } from "./protocol/validate-response";
 import { runWebProtocolRetry } from "./protocol/retry-response";
 import { emitWebProtocolResponse } from "./protocol/emit-response";
@@ -155,6 +158,21 @@ function extractRequestedToolNames(calls: StrictWebToolCall[]): string[] {
   return names;
 }
 
+export interface EphemeralTaskTraceOptions<T = unknown> {
+  endpoint: string;
+  operation: string;
+  modelId: string;
+  threadId?: string;
+  conversationId?: string;
+  promptText: string;
+  rawRequest?: unknown;
+  summarizeResult?: (result: T) => {
+    preview: string;
+    conversationId?: string;
+    outcomeMeta?: Record<string, unknown>;
+  };
+}
+
 /**
  * WebTurnEngine: Orchestrator duy nhất điều phối toàn bộ vòng đời một lượt tương tác (turn)
  * cho tất cả các Web Provider theo cấu hình WebProviderDefinition.
@@ -164,6 +182,7 @@ export class WebTurnEngine {
   private readonly traceRecorder: TurnTraceRecorder;
   private readonly sessionStore: WebPromptSessionStore;
   private readonly failoverCoordinator: ProfileFailoverCoordinator;
+  private readonly diagnostics: ResponseParseDiagnostics;
 
   constructor(
     private readonly definition: WebProviderDefinition,
@@ -172,11 +191,13 @@ export class WebTurnEngine {
     traceRecorder?: TurnTraceRecorder,
     sessionStore?: WebPromptSessionStore,
     failoverCoordinator?: ProfileFailoverCoordinator,
+    diagnostics?: ResponseParseDiagnostics,
   ) {
     this.traceRecorder = traceRecorder ?? new TurnTraceRecorder();
     this.sessionStore = sessionStore ?? webPromptSessionStore;
     this.failoverCoordinator =
       failoverCoordinator ?? ProfileFailoverCoordinator.getInstance();
+    this.diagnostics = diagnostics ?? responseParseDiagnostics;
   }
 
   async runTurn(
@@ -652,7 +673,7 @@ export class WebTurnEngine {
                 };
 
                 if (structuredOutputFormat) {
-                  const jsonResult = responseParseDiagnostics.parseJsonSchema(
+                  const jsonResult = this.diagnostics.parseJsonSchema(
                     lastRaw,
                     structuredOutputFormat,
                     parseDiagContext,
@@ -710,7 +731,7 @@ export class WebTurnEngine {
                           "Đã đạt giới hạn số lần gọi tools.describe trong lượt này. Hãy gọi trực tiếp tool thực thi hoặc xuất câu trả lời cuối cùng.",
                         rawResponse: lastRaw,
                       };
-                      responseParseDiagnostics.record(
+                      this.diagnostics.record(
                         { ...parseDiagContext, parserDurationMs },
                         limitError,
                       );
@@ -724,7 +745,7 @@ export class WebTurnEngine {
 
                     pendingDescribeCalls = describeCalls;
                     pendingExternalCallsCount = parsedProtocol.calls.length - describeCalls.length;
-                    responseParseDiagnostics.record(
+                    this.diagnostics.record(
                       { ...parseDiagContext, parserDurationMs },
                       parsedProtocol,
                     );
@@ -782,7 +803,7 @@ export class WebTurnEngine {
                   lastFailedToolName = undefined;
                   lastProtocolError = undefined;
                 }
-                responseParseDiagnostics.record(
+                this.diagnostics.record(
                   { ...parseDiagContext, parserDurationMs },
                   validatedResult,
                 );
@@ -794,7 +815,7 @@ export class WebTurnEngine {
                 return validatedResult;
               } catch (attemptError) {
                 if (!turnRegistration.signal.aborted) {
-                  const recorded = responseParseDiagnostics.recordRuntimeError(
+                  const recorded = this.diagnostics.recordRuntimeError(
                     attemptError,
                     {
                       providerId: this.definition.id,
@@ -872,7 +893,7 @@ export class WebTurnEngine {
               console.warn(
                 `[${this.definition.logPrefix}] Phát hiện model lặp lại công cụ vừa lỗi (${repeatedToolName}); gửi nhắc sửa hướng nội bộ trước khi forward.`,
               );
-              responseParseDiagnostics.recordRuntimeEvent({
+              this.diagnostics.recordRuntimeEvent({
                 providerId: this.definition.id,
                 category: "loop_guard",
                 severity: "warn",
@@ -1041,7 +1062,7 @@ export class WebTurnEngine {
             nudgedRepeatedFailure: didRepeatedFailedToolNudge,
           })
         ) {
-          responseParseDiagnostics.recordRuntimeEvent({
+          this.diagnostics.recordRuntimeEvent({
             providerId: this.definition.id,
             category: "loop_guard",
             severity: "error",
@@ -1188,7 +1209,7 @@ export class WebTurnEngine {
           });
           if (failover.shouldFailover && failover.nextProfileId) {
             retryNextProfileId = failover.nextProfileId;
-            responseParseDiagnostics.recordRuntimeEvent({
+            this.diagnostics.recordRuntimeEvent({
               providerId: this.definition.id,
               category: "quota",
               severity: "warn",
@@ -1203,7 +1224,7 @@ export class WebTurnEngine {
         }
 
         if (!turnRegistration.signal.aborted && !recordedAttemptRuntimeError) {
-          responseParseDiagnostics.recordRuntimeError(error, {
+          this.diagnostics.recordRuntimeError(error, {
             providerId: this.definition.id,
             traceId: turnTraceId,
             traceFilePath: traceSession?.getFilePath(),
@@ -1323,6 +1344,16 @@ export class WebTurnEngine {
         attemptedProfileIds.add(currentProfileId);
       }
 
+      const rawRequestSummary = {
+        endpoint: "/v2/responses",
+        modelId: request.modelId,
+        prompt: request.prompt,
+        reasoning: request.reasoning,
+        conversationKey: request.conversationKey,
+        existingConversationId: request.existingConversationId,
+        imagesCount: request.images?.length ?? 0,
+      };
+
       for (let failoverAttempt = 0; ; failoverAttempt += 1) {
         const effectiveExistingId = forceNewConversation
           ? undefined
@@ -1331,16 +1362,50 @@ export class WebTurnEngine {
           modelId: request.modelId,
           existingConversationId: effectiveExistingId,
         });
-        const acquired = await acquireWebTurnSurface({
-          definition: this.definition,
-          localBrowser: this.localBrowser,
-          turnTraceId,
-          conversationKey,
-          ...(initialUrl ? { initialUrl } : {}),
-          ...(currentProfileId ? { profileId: currentProfileId } : {}),
-          abortSignal: turnRegistration.signal,
-          ops: this.lifecycleOps,
-        });
+        const acquireStartedAt = new Date();
+        let acquired: Awaited<ReturnType<typeof acquireWebTurnSurface>>;
+        try {
+          acquired = await acquireWebTurnSurface({
+            definition: this.definition,
+            localBrowser: this.localBrowser,
+            turnTraceId,
+            conversationKey,
+            ...(initialUrl ? { initialUrl } : {}),
+            ...(currentProfileId ? { profileId: currentProfileId } : {}),
+            abortSignal: turnRegistration.signal,
+            ops: this.lifecycleOps,
+          });
+        } catch (acquireErr) {
+          if (this.traceRecorder.isEnabled()) {
+            this.traceRecorder.recordEarlyTermination({
+              providerId: this.definition.id,
+              assistantName: this.definition.assistantName,
+              modelId: request.modelId,
+              threadId: request.conversationKey,
+              turnTraceId,
+              conversationKey,
+              isNewConversation:
+                forceNewConversation || !effectiveExistingId,
+              usedCustomCompilePrompt: false,
+              endpoint: "/v2/responses",
+              operation: "RAW_V2",
+              rawRequest: rawRequestSummary,
+              status: turnRegistration.signal.aborted ? "aborted" : "failed",
+              capturedAt: acquireStartedAt,
+              error: acquireErr,
+            });
+          }
+          if (!turnRegistration.signal.aborted) {
+            this.diagnostics.recordRuntimeError(acquireErr, {
+              providerId: this.definition.id,
+              traceId: turnTraceId,
+              conversationId: effectiveExistingId,
+              attempt: failoverAttempt + 1,
+              source: "web",
+            });
+          }
+          throw acquireErr;
+        }
 
         let activeConversationId = forceNewConversation
           ? undefined
@@ -1367,9 +1432,31 @@ export class WebTurnEngine {
             buffer: image.buffer,
           }));
 
+        const traceSession = this.traceRecorder.beginApiTurn({
+          providerId: this.definition.id,
+          assistantName: this.definition.assistantName,
+          modelId: request.modelId,
+          endpoint: "/v2/responses",
+          operation: "RAW_V2",
+          threadId: request.conversationKey,
+          turnTraceId,
+          conversationKey,
+          existingConversationId: activeConversationId,
+          launcherReused: forceNewConversation ? false : acquired.launcherReused,
+          acquisitionKind: acquired.acquisitionKind,
+          isNewConversation,
+          rawRequest: rawRequestSummary,
+        });
+
         let finalStatus: WebTurnFinalStatus = "failed";
         let retryNextProfileId: string | undefined;
+        let traceError: unknown;
         try {
+          traceSession?.recordAttemptPrompt({
+            attempt: failoverAttempt + 1,
+            isRetry: failoverAttempt > 0,
+            prompt: request.prompt,
+          });
           const result = await this.definition.browser.executeTurn({
             page: acquired.page!,
             prompt: request.prompt,
@@ -1418,13 +1505,36 @@ export class WebTurnEngine {
               rawTurnUsage.totalTokens ??
               rawTurnUsage.inputTokens + rawTurnUsage.outputTokens,
           });
+          traceSession?.recordAttemptOutcome({
+            rawWebResponse: result.rawResponse,
+            sanitizedWebResponse: outputText,
+          });
+          this.diagnostics.record(
+            {
+              providerId: this.definition.id,
+              category: "bridge",
+              severity: "info",
+              traceId: turnTraceId,
+              traceFilePath: traceSession?.getFilePath(),
+              conversationId: activeConversationId,
+              attempt: failoverAttempt + 1,
+              source: "web",
+            },
+            {
+              kind: "final_answer",
+              content: outputText,
+              rawResponse: outputText,
+            },
+          );
           finalStatus = "completed";
           return {
             outputText,
             ...(activeConversationId ? { conversationId: activeConversationId } : {}),
           };
         } catch (error) {
+          traceError = error;
           finalStatus = turnRegistration.signal.aborted ? "aborted" : "failed";
+          traceSession?.recordAttemptOutcome({ error });
           const rawMsg = error instanceof Error ? error.message : String(error);
           const classified = adapterFailureFromMessage(rawMsg);
           if (
@@ -1446,12 +1556,35 @@ export class WebTurnEngine {
             });
             if (failover.shouldFailover && failover.nextProfileId) {
               retryNextProfileId = failover.nextProfileId;
+              this.diagnostics.recordRuntimeEvent({
+                providerId: this.definition.id,
+                category: "quota",
+                severity: "warn",
+                errorCode: "QUOTA_FAILOVER",
+                errorMessage: rawMsg,
+                traceId: turnTraceId,
+                traceFilePath: traceSession?.getFilePath(),
+                conversationId: activeConversationId,
+                attempt: failoverAttempt + 1,
+                source: "web",
+              });
             }
           }
           if (!retryNextProfileId) {
+            if (!turnRegistration.signal.aborted) {
+              this.diagnostics.recordRuntimeError(error, {
+                providerId: this.definition.id,
+                traceId: turnTraceId,
+                traceFilePath: traceSession?.getFilePath(),
+                conversationId: activeConversationId,
+                attempt: failoverAttempt + 1,
+                source: "web",
+              });
+            }
             throw error;
           }
         } finally {
+          traceSession?.finalize(finalStatus, activeConversationId, traceError);
           await releaseWebTurnSurface({
             definition: this.definition,
             acquired,
@@ -1740,6 +1873,7 @@ export class WebTurnEngine {
       conversationKeySource?: string;
       retainOnCompleted?: boolean;
       omitConnectorIdentity?: boolean;
+      trace?: EphemeralTaskTraceOptions<T>;
     },
   ): Promise<T> {
     if (incoming.abortSignal?.aborted) {
@@ -1766,28 +1900,109 @@ export class WebTurnEngine {
       this.definition.id,
     );
     const turnSignal = turnRegistration.signal;
+    const traceSpec = options?.trace;
 
     try {
-      const acquired = await acquireWebTurnSurface({
-        definition: this.definition,
-        localBrowser: this.localBrowser,
-        turnTraceId,
-        conversationKey,
-        omitConnectorIdentity: options?.omitConnectorIdentity,
-        initialUrl: options?.initialUrl,
-        profileId: options?.profileId,
-        abortSignal: turnSignal,
-        ops: this.lifecycleOps,
-      });
-
-      if (!acquired.page) {
-        throw new Error(
-          `[${this.definition.logPrefix}] Không có trình duyệt khả dụng để thực thi tác vụ.`,
-        );
+      const acquireStartedAt = new Date();
+      let acquired: Awaited<ReturnType<typeof acquireWebTurnSurface>>;
+      try {
+        acquired = await acquireWebTurnSurface({
+          definition: this.definition,
+          localBrowser: this.localBrowser,
+          turnTraceId,
+          conversationKey,
+          omitConnectorIdentity: options?.omitConnectorIdentity,
+          initialUrl: options?.initialUrl,
+          profileId: options?.profileId,
+          abortSignal: turnSignal,
+          ops: this.lifecycleOps,
+        });
+      } catch (acquireErr) {
+        if (traceSpec) {
+          if (this.traceRecorder.isEnabled()) {
+            this.traceRecorder.recordEarlyTermination({
+              providerId: this.definition.id,
+              assistantName: this.definition.assistantName,
+              modelId: traceSpec.modelId,
+              threadId: traceSpec.threadId,
+              turnTraceId,
+              conversationKey,
+              isNewConversation: true,
+              usedCustomCompilePrompt: false,
+              endpoint: traceSpec.endpoint,
+              operation: traceSpec.operation,
+              rawRequest: traceSpec.rawRequest ?? {
+                endpoint: traceSpec.endpoint,
+                operation: traceSpec.operation,
+                modelId: traceSpec.modelId,
+                prompt: traceSpec.promptText,
+              },
+              status: turnSignal.aborted ? "aborted" : "failed",
+              capturedAt: acquireStartedAt,
+              error: acquireErr,
+            });
+          }
+          if (!turnSignal.aborted) {
+            this.diagnostics.recordRuntimeError(acquireErr, {
+              providerId: this.definition.id,
+              traceId: turnTraceId,
+              conversationId: traceSpec.conversationId,
+              attempt: 1,
+              source: "web",
+            });
+          }
+        }
+        throw acquireErr;
       }
 
+      if (!acquired.page) {
+        const noPageErr = new Error(
+          `[${this.definition.logPrefix}] Không có trình duyệt khả dụng để thực thi tác vụ.`,
+        );
+        if (traceSpec && !turnSignal.aborted) {
+          this.diagnostics.recordRuntimeError(noPageErr, {
+            providerId: this.definition.id,
+            traceId: turnTraceId,
+            conversationId: traceSpec.conversationId,
+            attempt: 1,
+            source: "web",
+          });
+        }
+        throw noPageErr;
+      }
+
+      const traceSession = traceSpec
+        ? this.traceRecorder.beginApiTurn({
+            providerId: this.definition.id,
+            assistantName: this.definition.assistantName,
+            modelId: traceSpec.modelId,
+            endpoint: traceSpec.endpoint,
+            operation: traceSpec.operation,
+            threadId: traceSpec.threadId,
+            turnTraceId,
+            conversationKey,
+            existingConversationId: traceSpec.conversationId,
+            launcherReused: acquired.launcherReused,
+            acquisitionKind: acquired.acquisitionKind,
+            isNewConversation: !traceSpec.conversationId && !acquired.launcherReused,
+            rawRequest: traceSpec.rawRequest ?? {
+              endpoint: traceSpec.endpoint,
+              operation: traceSpec.operation,
+              modelId: traceSpec.modelId,
+              prompt: traceSpec.promptText,
+            },
+          })
+        : null;
+
       let finalStatus: WebTurnFinalStatus = "failed";
+      let resolvedConvId = traceSpec?.conversationId;
+      let traceError: unknown;
       try {
+        traceSession?.recordAttemptPrompt({
+          attempt: 1,
+          isRetry: false,
+          prompt: traceSpec?.promptText ?? "",
+        });
         const result = await task({
           page: acquired.page,
           launcherReused: acquired.launcherReused,
@@ -1795,11 +2010,53 @@ export class WebTurnEngine {
           heartbeat: acquired.heartbeat,
         });
         finalStatus = "completed";
+        if (traceSpec) {
+          const summary = traceSpec.summarizeResult?.(result);
+          const previewText =
+            summary?.preview || `[${traceSpec.operation}] completed`;
+          resolvedConvId = summary?.conversationId ?? resolvedConvId;
+          traceSession?.recordAttemptOutcome({
+            sanitizedWebResponse: previewText,
+            ...(summary?.outcomeMeta !== undefined
+              ? { parsedProtocolResult: summary.outcomeMeta }
+              : {}),
+          });
+          this.diagnostics.record(
+            {
+              providerId: this.definition.id,
+              category: "bridge",
+              severity: "info",
+              traceId: turnTraceId,
+              traceFilePath: traceSession?.getFilePath(),
+              conversationId: resolvedConvId,
+              attempt: 1,
+              source: "web",
+            },
+            {
+              kind: "final_answer",
+              content: previewText,
+              rawResponse: previewText,
+            },
+          );
+        }
         return result;
       } catch (error) {
+        traceError = error;
         finalStatus = turnSignal.aborted ? "aborted" : "failed";
+        traceSession?.recordAttemptOutcome({ error });
+        if (traceSpec && !turnSignal.aborted) {
+          this.diagnostics.recordRuntimeError(error, {
+            providerId: this.definition.id,
+            traceId: turnTraceId,
+            traceFilePath: traceSession?.getFilePath(),
+            conversationId: resolvedConvId,
+            attempt: 1,
+            source: "web",
+          });
+        }
         throw error;
       } finally {
+        traceSession?.finalize(finalStatus, resolvedConvId, traceError);
         await releaseWebTurnSurface({
           definition: this.definition,
           acquired,

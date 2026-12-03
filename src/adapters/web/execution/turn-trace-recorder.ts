@@ -38,6 +38,8 @@ export interface TurnTraceRecord {
     acquisitionKind?: "cold" | "fresh_pool" | "retained";
     isNewConversation: boolean;
     usedCustomCompilePrompt: boolean;
+    endpoint?: string;
+    operation?: string;
     finalStatus: string;
     durationMs: number;
     error?: string;
@@ -97,6 +99,22 @@ export interface BeginTurnTraceInput {
   compileResult?: PromptCompileResult;
 }
 
+export interface BeginApiTurnTraceInput {
+  providerId: string;
+  assistantName: string;
+  modelId: string;
+  endpoint: string;
+  operation: string;
+  threadId?: string;
+  turnTraceId: string;
+  conversationKey?: string;
+  existingConversationId?: string;
+  launcherReused: boolean;
+  acquisitionKind?: "cold" | "fresh_pool" | "retained";
+  isNewConversation: boolean;
+  rawRequest: unknown;
+}
+
 export interface EarlyTurnTraceInput {
   providerId: string;
   assistantName: string;
@@ -106,13 +124,24 @@ export interface EarlyTurnTraceInput {
   conversationKey?: string;
   isNewConversation: boolean;
   usedCustomCompilePrompt: boolean;
-  parsed: CodexParsedRequest;
+  endpoint?: string;
+  operation?: string;
+  parsed?: CodexParsedRequest;
+  rawRequest?: unknown;
   status: "aborted" | "failed";
   capturedAt?: Date;
   error?: unknown;
 }
 
 const DEFAULT_BASE64_OMIT_THRESHOLD = 512;
+const REDACTED_LARGE_STRING_KEYS = new Set([
+  "file_data",
+  "dataUrl",
+  "audioBase64",
+  "b64_json",
+  "imageBase64",
+  "dataBase64",
+]);
 
 function sanitizePathSegment(value: string, fallback: string): string {
   const cleaned = value
@@ -136,8 +165,12 @@ export function redactLargeTracePayloads(
 ): unknown {
   if (value === null || value === undefined) return value;
 
+  if (Buffer.isBuffer(value) || value instanceof Uint8Array) {
+    return `[Binary omitted (${value.byteLength} bytes)]`;
+  }
+
   if (typeof value === "string") {
-    if (value.startsWith("data:image/") && value.includes(";base64,") && value.length > DEFAULT_BASE64_OMIT_THRESHOLD) {
+    if (value.startsWith("data:") && value.includes(";base64,") && value.length > DEFAULT_BASE64_OMIT_THRESHOLD) {
       const header = value.slice(0, value.indexOf(";base64,") + ";base64,".length);
       return `[${header}<omitted ${value.length} chars>]`;
     }
@@ -154,12 +187,12 @@ export function redactLargeTracePayloads(
 
   const out: Record<string, unknown> = {};
   for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
-    if (key === "file_data" && typeof entry === "string" && entry.length > DEFAULT_BASE64_OMIT_THRESHOLD) {
-      out[key] = `[file_data omitted (${entry.length} chars)]`;
-      continue;
-    }
-    if (key === "dataUrl" && typeof entry === "string" && entry.length > DEFAULT_BASE64_OMIT_THRESHOLD) {
-      out[key] = `[dataUrl omitted (${entry.length} chars)]`;
+    if (
+      REDACTED_LARGE_STRING_KEYS.has(key) &&
+      typeof entry === "string" &&
+      entry.length > DEFAULT_BASE64_OMIT_THRESHOLD
+    ) {
+      out[key] = `[${key} omitted (${entry.length} chars)]`;
       continue;
     }
     out[key] = redactLargeTracePayloads(entry, seen);
@@ -363,6 +396,82 @@ export class TurnTraceRecorder {
   }
 
   /**
+   * Khởi tạo phiên Turn Trace cho các endpoint chuyên biệt ngoài `/v1/responses`
+   * (như `/v2/responses`, `/v1/images/*`, và `/v1beta/models/...` Speech/TTS).
+   */
+  beginApiTurn(input: BeginApiTurnTraceInput): TurnTraceSession | null {
+    if (!this.isEnabled()) return null;
+
+    const rootDir = this.resolveOutputDir();
+    const sessionKey = input.threadId || input.conversationKey || "no-thread";
+    const sessionFolder = sanitizePathSegment(sessionKey, "no-thread");
+    const sessionDir = join(rootDir, sessionFolder);
+
+    try {
+      mkdirSync(sessionDir, { recursive: true });
+      const seq = this.nextSequence(sessionDir);
+      const paddedSeq = String(seq).padStart(3, "0");
+      const now = new Date();
+      const scenarioSlug = sanitizePathSegment(input.operation, "API_TURN");
+      const turnSlug = sanitizePathSegment(input.turnTraceId.slice(0, 12), "trace");
+      const fileName = `turn-${paddedSeq}_${formatFileTimestamp(now)}_${scenarioSlug}_${turnSlug}.json`;
+      const filePath = join(sessionDir, fileName);
+
+      const record: TurnTraceRecord = {
+        meta: {
+          sequence: seq,
+          capturedAt: now.toISOString(),
+          providerId: input.providerId,
+          assistantName: input.assistantName,
+          modelId: input.modelId,
+          ...(input.threadId ? { threadId: input.threadId } : {}),
+          turnTraceId: input.turnTraceId,
+          ...(input.conversationKey ? { conversationKey: input.conversationKey } : {}),
+          ...(input.existingConversationId
+            ? { existingConversationId: input.existingConversationId }
+            : {}),
+          launcherReused: input.launcherReused,
+          ...(input.acquisitionKind ? { acquisitionKind: input.acquisitionKind } : {}),
+          isNewConversation: input.isNewConversation,
+          usedCustomCompilePrompt: false,
+          endpoint: input.endpoint,
+          operation: input.operation,
+          finalStatus: "started",
+          durationMs: 0,
+        },
+        normalizedSummary: {
+          collaborationMode: "default",
+          scenario: input.operation,
+          toolsCount: 0,
+          activeCodingTools: [],
+          priorHistoryCount: 0,
+          trailingToolResultsCount: 0,
+          trailingToolResults: [],
+          developerInstructionsCount: 0,
+          hasEnvironmentContext: false,
+          imagesCount: 0,
+        },
+        rawCodexRequest: redactLargeTracePayloads(input.rawRequest ?? {}),
+        cookedPromptsByAttempt: [],
+      };
+
+      if (!this.announcedRootDir) {
+        this.announcedRootDir = true;
+        console.log(`[turn-trace] Capturing turns into: ${rootDir}`);
+      }
+      console.log(`[turn-trace] Turn #${paddedSeq} (${scenarioSlug}) -> ${filePath}`);
+
+      this.writeTraceFile(filePath, record);
+      return new TurnTraceSession(this, filePath, record);
+    } catch (error) {
+      console.warn(
+        `[turn-trace] Failed to initialize API turn trace: ${error instanceof Error ? error.message : String(error)}`,
+      );
+      return null;
+    }
+  }
+
+  /**
    * Ghi Turn Trace tối giản khi turn bị hủy hoặc lỗi ngay trong pha acquire surface,
    * giúp benchmark/diagnostics luôn đối chiếu được threadId với turnTraceId.
    */
@@ -379,12 +488,19 @@ export class TurnTraceRecorder {
       const seq = this.nextSequence(sessionDir);
       const paddedSeq = String(seq).padStart(3, "0");
       const capturedAt = input.capturedAt ?? new Date();
-      const scenarioSlug = input.status === "aborted" ? "ACQUIRE_ABORTED" : "ACQUIRE_FAILED";
+      const baseSlug = input.status === "aborted" ? "ACQUIRE_ABORTED" : "ACQUIRE_FAILED";
+      const opPrefix = input.operation ? `${sanitizePathSegment(input.operation, "API")}_` : "";
+      const scenarioSlug = `${opPrefix}${baseSlug}`;
       const turnSlug = sanitizePathSegment(input.turnTraceId.slice(0, 12), "trace");
       const fileName = `turn-${paddedSeq}_${formatFileTimestamp(capturedAt)}_${scenarioSlug}_${turnSlug}.json`;
       const filePath = join(sessionDir, fileName);
 
-      const rawSource = input.parsed._rawBody !== undefined ? input.parsed._rawBody : input.parsed;
+      const rawSource =
+        input.rawRequest !== undefined
+          ? input.rawRequest
+          : input.parsed?._rawBody !== undefined
+            ? input.parsed._rawBody
+            : input.parsed ?? {};
       const record: TurnTraceRecord = {
         meta: {
           sequence: seq,
@@ -398,6 +514,8 @@ export class TurnTraceRecorder {
           launcherReused: false,
           isNewConversation: input.isNewConversation,
           usedCustomCompilePrompt: input.usedCustomCompilePrompt,
+          ...(input.endpoint ? { endpoint: input.endpoint } : {}),
+          ...(input.operation ? { operation: input.operation } : {}),
           finalStatus: input.status,
           durationMs: Math.max(0, Date.now() - capturedAt.getTime()),
           ...(input.error !== undefined
