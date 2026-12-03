@@ -16,6 +16,7 @@ import {
   threadProviderBindingStore,
 } from "./thread-provider-binding-store";
 import { generateLocalCodexThreadTitle } from "./local-thread-title-generator";
+import { isModelTemporarilyUnavailableMessage } from "../lib/errors";
 
 export interface ResponseRequestOptions {
   /** DEV and other in-process harnesses can keep continuation state in their own canonical store. */
@@ -410,7 +411,10 @@ export class ResponsesService {
           const event: AdapterEvent = {
             type: "error",
             message: rawMsg,
-            ...(classified.error.code === "insufficient_quota" ? { retryable: false } : {}),
+            ...(classified.error.code === "insufficient_quota" ||
+            isModelTemporarilyUnavailableMessage(rawMsg)
+              ? { retryable: false }
+              : {}),
           };
           options.onAdapterEvent?.(event);
           queue.push(event);

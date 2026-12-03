@@ -15,7 +15,10 @@ import {
   type ProviderLimitCheckResult,
 } from "../../limits";
 import type { DiscoveredModelEntry } from "../../models/types";
-import { adapterFailureFromMessage } from "../../lib/errors";
+import {
+  adapterFailureFromMessage,
+  isModelTemporarilyUnavailableMessage,
+} from "../../lib/errors";
 import {
   personalizationPromptBuilder,
   personalizationStore,
@@ -1215,7 +1218,8 @@ export class WebTurnEngine {
             emit({
               type: "error",
               message: prefix ? `${prefix} ${rawMsg}` : rawMsg,
-              ...(classified.error.code === "insufficient_quota"
+              ...(classified.error.code === "insufficient_quota" ||
+              isModelTemporarilyUnavailableMessage(rawMsg)
                 ? { retryable: false }
                 : {}),
             });

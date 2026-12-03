@@ -73,6 +73,16 @@ export function isClientClosedMessage(text: string): boolean {
   );
 }
 
+export function isModelTemporarilyUnavailableMessage(text: string): boolean {
+  const lower = text.toLowerCase();
+  return (
+    lower.includes("model isn't available") ||
+    lower.includes("model isn’t available") ||
+    lower.includes("model is not available") ||
+    lower.includes("service is unavailable")
+  );
+}
+
 export function isInsufficientQuotaMessage(text: string): boolean {
   const lower = text.toLowerCase();
   return (
@@ -225,6 +235,7 @@ export function inferHttpStatusFromAdapterMessage(message: string): number {
   if (isAuthenticationMessage(lower)) return 401;
   if (isSubscriptionGateMessage(lower) || isPermissionMessage(lower)) return 403;
   if (
+    isModelTemporarilyUnavailableMessage(lower) ||
     lower.includes("unavailable") ||
     lower.includes("overloaded") ||
     lower.includes("temporarily") ||

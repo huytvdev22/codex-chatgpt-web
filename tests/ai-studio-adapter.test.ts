@@ -913,6 +913,62 @@ describe("Google AI Studio Web Adapter (Playwright CDP)", () => {
     expect(isTransientAiStudioWebError(new Error("The operation was aborted"))).toBe(
       false,
     );
+    expect(
+      isTransientAiStudioWebError(
+        new Error("Model isn't available right now. Please wait a minute and try again."),
+      ),
+    ).toBe(false);
+    expect(
+      isTransientAiStudioWebError(
+        new Error(
+          "[AI Studio Web Error] error Failed to generate content: Model isn't available right now. Please wait a minute and try again. close",
+        ),
+      ),
+    ).toBe(false);
+    expect(
+      isTransientAiStudioWebError(
+        new Error(
+          "[AI Studio Web Error] error Failed to generate content: service is unavailable, Please try again later. close",
+        ),
+      ),
+    ).toBe(false);
+  });
+
+  test("AiStudioBrowserWorker.executeTurn trả lỗi ngay (không reload/retry) khi gặp Model isn't available", async () => {
+    const worker = new AiStudioBrowserWorker();
+    let reloadCount = 0;
+    let attemptCount = 0;
+
+    const fakePage = {
+      url: () => "https://aistudio.google.com/prompts/new_chat",
+      waitForTimeout: async () => {},
+      evaluate: async () => {},
+      reload: async () => {
+        reloadCount += 1;
+      },
+    } as never;
+
+    const spy = spyOn(BaseWebBrowserWorker.prototype, "executeTurn").mockImplementation(
+      async () => {
+        attemptCount += 1;
+        throw new Error(
+          "[AI Studio Web Error] error Failed to generate content: Model isn't available right now. Please wait a minute and try again. close",
+        );
+      },
+    );
+
+    try {
+      await expect(
+        worker.executeTurn(fakePage, {
+          prompt: "xin chao",
+          modelSlug: "gemini-4-hydrogen",
+        }),
+      ).rejects.toThrow("Model isn't available right now");
+      expect(attemptCount).toBe(1);
+      expect(reloadCount).toBe(0);
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   test("AiStudioBrowserWorker.executeTurn tự phục hồi (reload & retry) khi gặp AI Studio permission denied", async () => {

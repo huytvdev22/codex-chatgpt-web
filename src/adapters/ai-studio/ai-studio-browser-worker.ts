@@ -119,13 +119,14 @@ export function isTransientAiStudioWebError(error: unknown): boolean {
     /quota exceeded|daily limit|daily quota|insufficient_quota|exceeded your (?:current )?quota/i.test(
       message,
     ) ||
+    /model isn['’]t available|model is not available|model unavailable|service is unavailable|service unavailable|please wait a minute/i.test(
+      message,
+    ) ||
     /AbortError/i.test(message)
   ) {
     return false;
   }
-  return /permission denied|failed to generate content|service unavailable/i.test(
-    message,
-  );
+  return /permission denied|failed to generate content/i.test(message);
 }
 
 interface NetworkTracker {

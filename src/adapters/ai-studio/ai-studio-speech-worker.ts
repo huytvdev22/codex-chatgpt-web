@@ -79,7 +79,7 @@ const SPEECH_SELECTORS = {
 } as const;
 
 const ERROR_TEXT_PATTERN =
-  /Failed to generate content|Http response at 400 or 500 level|http status code:\s*(?:4\d\d|5\d\d)|permission denied|quota exceeded|rate limit|service unavailable|invalid argument|unauthenticated|forbidden/i;
+  /Failed to generate content|Http response at 400 or 500 level|http status code:\s*(?:4\d\d|5\d\d)|permission denied|quota exceeded|rate limit|service unavailable|model isn['’]t available|model is not available|model unavailable|service is unavailable|invalid argument|unauthenticated|forbidden/i;
 
 function extractMarkdownSection(text: string, headingPattern: RegExp): string {
   const lines = text.split(/\r?\n/);
