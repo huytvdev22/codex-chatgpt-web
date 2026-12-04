@@ -5,6 +5,7 @@
 
 | ID | Vấn đề / Lỗi | Providers | Trạng thái | File chi tiết |
 | :--- | :--- | :--- | :--- | :--- |
+| **171** | Chuẩn hóa kích thước, bo cong squircle (`824/1024` macOS, `92%` Windows) và đổi biểu tượng trung lập cho `launcher/assets` | `launcher`, `assets`, `macos`, `windows` | ⏳ Chờ User Test & Confirm | [171-launcher-icon-squircle-macos-windows-sizing.md](./171-launcher-icon-squircle-macos-windows-sizing.md) |
 | **170** | Job build macOS ARM64 (`macos-15`) kẹt queue runner khi chạy workflow Release (`macos-26` + fallback + watchdog auto-retry) | `ci/cd`, `macos`, `release` | ⏳ Chờ User Test & Confirm | [170-release-macos-runner-queue-fallback-and-auto-retry.md](./170-release-macos-runner-queue-fallback-and-auto-retry.md) |
 | **169** | Gemini Web lỗi timeout 15s khi upload ảnh nặng (`rp_97e5ac67`) | `gemini`, `web`, `images`, `attachments` | ⏳ Chờ User Test & Confirm | [169-gemini-image-upload-settlement-timeout-15s.md](./169-gemini-image-upload-settlement-timeout-15s.md) |
 | **168** | Chuẩn hóa lớp Common `HumanInteractionDriver` và gia cố thao tác Browser cho AI Studio (Chat/TTS) & Gemini (Chat/Image) | `web`, `ai-studio`, `gemini`, `speech`, `images` | ⏳ Chờ User Test & Confirm | [168-shared-human-interaction-driver-and-browser-hardening.md](./168-shared-human-interaction-driver-and-browser-hardening.md) |
