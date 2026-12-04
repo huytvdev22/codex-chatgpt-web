@@ -26,7 +26,7 @@ import {
   clickResilient,
   dismissAiStudioWelcomeDialogs,
   humanPause,
-  moveMouseToLocator,
+  moveMouseToLocatorWithPosition,
   typeHumanPrompt,
   waitForBotGuardReady,
 } from "./ai-studio-human-timing";
@@ -110,6 +110,12 @@ export function isAiStudioGenerationRequest(url: string, method: string): boolea
   return /GenerateContent|StreamGenerate/i.test(url);
 }
 
+export function resolveAiStudioSubmitShortcut(
+  platform: NodeJS.Platform = process.platform,
+): string {
+  return platform === "darwin" ? "Meta+Enter" : "Control+Enter";
+}
+
 const MAX_TRANSIENT_WEB_RETRIES = 2;
 
 export function isTransientAiStudioWebError(error: unknown): boolean {
@@ -119,13 +125,14 @@ export function isTransientAiStudioWebError(error: unknown): boolean {
     /quota exceeded|daily limit|daily quota|insufficient_quota|exceeded your (?:current )?quota/i.test(
       message,
     ) ||
+    /model isn['’]t available|model is not available|model unavailable|service is unavailable|service unavailable|please wait a minute/i.test(
+      message,
+    ) ||
     /AbortError/i.test(message)
   ) {
     return false;
   }
-  return /permission denied|failed to generate content|service unavailable/i.test(
-    message,
-  );
+  return /permission denied|failed to generate content/i.test(message);
 }
 
 interface NetworkTracker {
@@ -569,16 +576,27 @@ export class AiStudioBrowserWorker extends BaseWebBrowserWorker<
     const composer = this.getVisibleComposerLocator(page);
     await composer.waitFor({ state: "visible", timeout: 10_000 });
     await composer.scrollIntoViewIfNeeded({ timeout: 1_500 }).catch(() => { });
-    await moveMouseToLocator(page, composer);
-    await composer.hover({ timeout: 1_000 }).catch(() => { });
-    await humanPause(page, 180, 340);
-    await composer.click({ timeout: 2_500 }).catch(() => { });
-    // Nhịp nghỉ tự nhiên sau khi focus trước khi điền prompt
-    await humanPause(page, 260, 460);
-
-    const typedNaturally = await typeHumanPrompt(page, composer, promptText).catch(
-      () => false,
+    const { position } = await moveMouseToLocatorWithPosition(
+      page,
+      composer,
+      options.signal,
     );
+    await composer
+      .hover({ ...(position ? { position } : {}), timeout: 1_000 })
+      .catch(() => { });
+    await humanPause(page, 180, 340, options.signal);
+    await composer
+      .click({ ...(position ? { position } : {}), timeout: 2_500 })
+      .catch(() => { });
+    // Nhịp nghỉ tự nhiên sau khi focus trước khi điền prompt
+    await humanPause(page, 260, 460, options.signal);
+
+    const typedNaturally = await typeHumanPrompt(
+      page,
+      composer,
+      promptText,
+      options.signal,
+    ).catch(() => false);
     if (!typedNaturally) {
       const fillTimeoutMs = promptText.length > 8_000 ? 4_000 : 8_000;
       await composer.fill(promptText, { force: true, timeout: fillTimeoutMs }).catch(() => { });
@@ -635,7 +653,7 @@ export class AiStudioBrowserWorker extends BaseWebBrowserWorker<
     }
 
     // Chờ Angular + BotGuard xử lý input event tự nhiên trước khi bấm Run
-    await humanPause(page, 550, 950);
+    await humanPause(page, 550, 950, options.signal);
   }
 
   private async attachImages(
@@ -646,15 +664,15 @@ export class AiStudioBrowserWorker extends BaseWebBrowserWorker<
     if (signal?.aborted) return;
     const insertBtn = page.locator(INSERT_BUTTON_SELECTOR).first();
     await insertBtn.waitFor({ state: "visible", timeout: 8_000 });
-    await clickResilient(insertBtn, 3_000);
-    await humanPause(page, 180, 320);
+    await clickResilient(insertBtn, 3_000, { signal });
+    await humanPause(page, 180, 320, signal);
 
     const uploadItem = page.locator(UPLOAD_MENU_ITEM_SELECTOR).first();
     await uploadItem.waitFor({ state: "visible", timeout: 4_000 });
 
     const [fileChooser] = await Promise.all([
       page.waitForEvent("filechooser", { timeout: 8_000 }),
-      clickResilient(uploadItem, 3_000),
+      clickResilient(uploadItem, 3_000, { signal }),
     ]);
 
     await fileChooser.setFiles(
@@ -664,7 +682,7 @@ export class AiStudioBrowserWorker extends BaseWebBrowserWorker<
         buffer: img.buffer,
       })),
     );
-    await humanPause(page, 420, 720);
+    await humanPause(page, 420, 720, signal);
   }
 
   protected override async submitPrompt(
@@ -756,15 +774,16 @@ export class AiStudioBrowserWorker extends BaseWebBrowserWorker<
       }
 
       if (status.hasPrimaryBtn && !status.isDisabled) {
+        const submitShortcut = resolveAiStudioSubmitShortcut();
         if (attempt === 0) {
-          await humanPause(page, 320, 580);
-          await clickResilient(runBtn, 2_500).catch(async () => {
-            await composer.press("Meta+Enter").catch(() => { });
+          await humanPause(page, 320, 580, options.signal);
+          await clickResilient(runBtn, 2_500, { signal: options.signal }).catch(async () => {
+            await composer.press(submitShortcut).catch(() => { });
           });
         } else if (attempt === 1) {
           await this.dismissObstructingNudges(page);
-          await humanPause(page, 220, 380);
-          await composer.press("Meta+Enter").catch(async () => {
+          await humanPause(page, 220, 380, options.signal);
+          await composer.press(submitShortcut).catch(async () => {
             await runBtn.click({ force: true, timeout: 1_500 }).catch(() => { });
           });
         } else {
@@ -778,7 +797,7 @@ export class AiStudioBrowserWorker extends BaseWebBrowserWorker<
         clickedAtLeastOnce = true;
       }
 
-      await humanPause(page, 260, 420);
+      await humanPause(page, 260, 420, options.signal);
     }
 
     if (!submitted) {
@@ -1024,11 +1043,20 @@ export class AiStudioBrowserWorker extends BaseWebBrowserWorker<
 
       const targetTurn = answerTurns.nth(count - 1);
       await targetTurn.scrollIntoViewIfNeeded({ timeout: 2_000 }).catch(() => { });
-      await targetTurn.hover({ position: { x: 24, y: 24 }, timeout: 2_000 }).catch(() => { });
+      const { position: turnHoverPos } = await moveMouseToLocatorWithPosition(
+        page,
+        targetTurn,
+      );
+      await targetTurn
+        .hover({ ...(turnHoverPos ? { position: turnHoverPos } : {}), timeout: 2_000 })
+        .catch(() => { });
+      await humanPause(page, 90, 180);
 
       const openOptionsBtn = targetTurn.locator(OPEN_OPTIONS_BUTTON_SELECTOR).first();
       if (await openOptionsBtn.isVisible().catch(() => false)) {
-        await openOptionsBtn.click({ timeout: 2_000 }).catch(() => { });
+        await clickResilient(openOptionsBtn, 2_000, {
+          allowDomClickFallback: false,
+        }).catch(() => { });
         const menuItems = page.locator('[role="menuitem"], button.mat-mdc-menu-item');
         await menuItems.first().waitFor({ state: "visible", timeout: 2_000 }).catch(() => { });
         const labels: string[] = await menuItems
@@ -1044,7 +1072,10 @@ export class AiStudioBrowserWorker extends BaseWebBrowserWorker<
           .catch(() => []);
         const idx = resolveClipboardMenuItemIndex(labels);
         if (idx >= 0) {
-          await menuItems.nth(idx).click({ timeout: 2_000 }).catch(() => { });
+          await humanPause(page, 80, 160);
+          await clickResilient(menuItems.nth(idx), 2_000, {
+            allowDomClickFallback: false,
+          }).catch(() => { });
           const copied = await this.readCapturedClipboard(page);
           if (copied) return copied;
         } else {
@@ -1056,7 +1087,9 @@ export class AiStudioBrowserWorker extends BaseWebBrowserWorker<
       if (codeBlocksCount === 1) {
         const copyBtn = targetTurn.locator(CODE_COPY_BUTTON_SELECTOR).first();
         if (await copyBtn.isVisible().catch(() => false)) {
-          await copyBtn.click({ timeout: 2_000 }).catch(() => { });
+          await clickResilient(copyBtn, 2_000, {
+            allowDomClickFallback: false,
+          }).catch(() => { });
           const copied = await this.readCapturedClipboard(page);
           if (copied) return normalizeCopiedAiStudioCodeSnippet(copied);
         }

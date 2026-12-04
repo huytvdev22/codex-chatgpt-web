@@ -1,6 +1,10 @@
 import type { Page } from "playwright-core";
 import type { DiscoveredModelEntry } from "../../models/types";
-import { dismissAiStudioWelcomeDialogs } from "./ai-studio-human-timing";
+import {
+  clickResilient,
+  dismissAiStudioWelcomeDialogs,
+  humanPause,
+} from "./ai-studio-human-timing";
 import { AI_STUDIO_ORIGIN } from "./conversation-url";
 
 export interface RawAiStudioDomModelItem {
@@ -152,7 +156,11 @@ export class AiStudioModelDiscovery {
     try {
       const trigger = page.locator(MODEL_SELECTOR_TRIGGERS).first();
       if (await trigger.isVisible().catch(() => false)) {
-        await trigger.click({ timeout: 3_000 }).catch(() => {});
+        if (typeof (trigger as { page?: unknown }).page === "function") {
+          await clickResilient(trigger, 3_000, { allowDomClickFallback: false }).catch(() => {});
+        } else {
+          await trigger.click({ timeout: 3_000 }).catch(() => {});
+        }
         openedPanel = true;
         await page
           .locator("ms-model-carousel, .cdk-overlay-pane .model-categories-container")
@@ -166,8 +174,12 @@ export class AiStudioModelDiscovery {
           .filter({ hasText: /^Gemini$/i })
           .first();
         if (await geminiChip.isVisible().catch(() => false)) {
-          await geminiChip.click({ timeout: 2_000 }).catch(() => {});
-          await page.waitForTimeout(300);
+          if (typeof (geminiChip as { page?: unknown }).page === "function") {
+            await clickResilient(geminiChip, 2_000, { allowDomClickFallback: false }).catch(() => {});
+          } else {
+            await geminiChip.click({ timeout: 2_000 }).catch(() => {});
+          }
+          await humanPause(page, 220, 380);
         }
 
         await page

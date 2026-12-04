@@ -55,7 +55,8 @@ function createMockGeminiImagePage(opts: MockImagePageOptions = {}) {
       },
       isEnabled: async () => true,
       waitFor: async () => {},
-      click: async () => {
+      click: async (clickOpts?: { trial?: boolean }) => {
+        if (clickOpts?.trial) return;
         if (sel === GEMINI_SELECTORS.tempChatOnButton) {
           tempChatClicked = true;
         }
@@ -317,5 +318,236 @@ describe("GeminiImageWorker", () => {
     expect(state.gotoUrls).toEqual(["https://gemini.google.com/u/1/app/xyz987654321"]);
     expect(result.conversationId).toBe("xyz987654321");
     expect(result.conversationUrl).toBe("https://gemini.google.com/u/1/app/xyz987654321");
+  });
+
+  test("chỉ bấm Send đúng 1 lần ngay cả khi composer chậm xóa sau click đầu", async () => {
+    let currentUrl = GEMINI_HOME_URL;
+    let sendClickCount = 0;
+    let composerText = "";
+    let pollChecks = 0;
+
+    const fakePage = {
+      url: () => currentUrl,
+      goto: async () => {},
+      waitForTimeout: async () => {},
+      keyboard: { press: async () => {} },
+      locator: (sel: string) => {
+        const loc: Record<string, unknown> = {
+          first: () => loc,
+          nth: () => loc,
+          filter: () => loc,
+          count: async () => (sel === GEMINI_SELECTORS.assistantResponse ? (sendClickCount > 0 ? 1 : 0) : 1),
+          isVisible: async () => {
+            if (sel === GEMINI_SELECTORS.deselectImagesChip) return true;
+            if (sel === GEMINI_SELECTORS.stopButton) return false;
+            if (sel === GEMINI_SELECTORS.modePickerTrigger) return false;
+            if (sel === GEMINI_SELECTORS.formatChipButton) return false;
+            return true;
+          },
+          isEnabled: async () => true,
+          waitFor: async () => {},
+          getAttribute: async () => null,
+          innerText: async () => "",
+          focus: async () => {},
+          fill: async (val: string) => {
+            composerText = val;
+          },
+          textContent: async () => {
+            if (sel === GEMINI_SELECTORS.composer) {
+              // Giữ nguyên composer trong 2 nhịp kiểm tra đầu sau khi click Send
+              if (sendClickCount > 0) {
+                pollChecks += 1;
+                if (pollChecks >= 3) {
+                  composerText = "";
+                }
+              }
+              return composerText;
+            }
+            return "";
+          },
+          click: async (opts?: { trial?: boolean }) => {
+            if (opts?.trial) return;
+            if (sel === GEMINI_SELECTORS.sendButton) {
+              sendClickCount += 1;
+              currentUrl = "https://gemini.google.com/app/single-submit-123";
+            }
+          },
+        };
+        return loc;
+      },
+      evaluate: async (fn: (...args: any[]) => unknown) => {
+        const src = fn.toString();
+        if (src.includes("toDataURL")) return PNG_1X1_DATA_URL;
+        if (src.includes("stopSel")) {
+          return {
+            hasNewResponse: true,
+            isGenerating: false,
+            detectedWebError: "",
+            hasPendingImage: false,
+            hasReadyImage: true,
+            imageSrc: "blob:https://gemini.google.com/once",
+            hasCopyControl: true,
+            responseText: "",
+          };
+        }
+        return undefined;
+      },
+    } as unknown as Page;
+
+    const worker = new GeminiImageWorker();
+    const res = await worker.executeImageTurn(fakePage, {
+      prompt: "draw one cat",
+    });
+
+    expect(sendClickCount).toBe(1);
+    expect(res.mimeType).toBe("image/png");
+  });
+
+  test("waitForGeneratedImage ngắt sớm theo idleTimeoutMs khi kẹt không tiến triển", async () => {
+    const fakePage = {
+      url: () => GEMINI_HOME_URL,
+      goto: async () => {},
+      waitForTimeout: async () => new Promise<void>((r) => setTimeout(r, 15)),
+      keyboard: { press: async () => {} },
+      locator: (sel: string) => {
+        const loc: Record<string, unknown> = {
+          first: () => loc,
+          nth: () => loc,
+          filter: () => loc,
+          count: async () => 1,
+          isVisible: async () =>
+            sel === GEMINI_SELECTORS.deselectImagesChip ||
+            sel === GEMINI_SELECTORS.composer ||
+            sel === GEMINI_SELECTORS.sendButton,
+          isEnabled: async () => true,
+          waitFor: async () => {},
+          getAttribute: async () => null,
+          innerText: async () => "",
+          focus: async () => {},
+          fill: async () => {},
+          textContent: async () => "",
+          click: async () => {},
+        };
+        return loc;
+      },
+      evaluate: async (fn: (...args: any[]) => unknown) => {
+        if (fn.toString().includes("stopSel")) {
+          return {
+            hasNewResponse: true,
+            isGenerating: true,
+            detectedWebError: "",
+            hasPendingImage: true,
+            hasReadyImage: false,
+            imageSrc: "",
+            hasCopyControl: false,
+            responseText: "",
+          };
+        }
+        return undefined;
+      },
+    } as unknown as Page;
+
+    const worker = new GeminiImageWorker();
+    await expect(
+      (worker as unknown as {
+        waitForGeneratedImage: (p: Page, b: number, o: Record<string, unknown>) => Promise<unknown>;
+      }).waitForGeneratedImage(fakePage, 0, {
+        prompt: "stalled image",
+        hardTimeoutMs: 5_000,
+        idleTimeoutMs: 50,
+      }),
+    ).rejects.toThrow("stalled with no progress");
+  });
+
+  test("chèn nhịp chuột Bézier và khoảng nghỉ đọc lại tự nhiên sau khi điền prompt trước khi bấm Send", async () => {
+    let currentUrl = GEMINI_HOME_URL;
+    let composerText = "";
+    let sent = false;
+    const waits: number[] = [];
+    let mouseMoves = 0;
+
+    const fakePage = {
+      url: () => currentUrl,
+      goto: async () => {},
+      waitForTimeout: async (ms: number) => {
+        waits.push(ms);
+      },
+      mouse: {
+        move: async () => {
+          mouseMoves += 1;
+        },
+      },
+      keyboard: { press: async () => {} },
+      locator: (sel: string) => {
+        const loc: Record<string, unknown> = {
+          first: () => loc,
+          nth: () => loc,
+          filter: () => loc,
+          count: async () => (sel === GEMINI_SELECTORS.assistantResponse ? (sent ? 1 : 0) : 1),
+          isVisible: async () => {
+            if (sel === GEMINI_SELECTORS.deselectImagesChip) return true;
+            if (sel === GEMINI_SELECTORS.stopButton) return false;
+            if (sel === GEMINI_SELECTORS.modePickerTrigger) return false;
+            if (sel === GEMINI_SELECTORS.formatChipButton) return false;
+            return true;
+          },
+          isEnabled: async () => true,
+          waitFor: async () => {},
+          getAttribute: async () => null,
+          innerText: async () => "",
+          boundingBox: async () => ({ x: 100, y: 200, width: 280, height: 48 }),
+          scrollIntoViewIfNeeded: async () => {},
+          hover: async () => {},
+          focus: async () => {},
+          fill: async (val: string) => {
+            composerText = val;
+            waits.push(-1); // marker đã fill xong
+          },
+          textContent: async () => composerText,
+          click: async (opts?: { trial?: boolean }) => {
+            if (opts?.trial) return;
+            if (sel === GEMINI_SELECTORS.sendButton) {
+              waits.push(-2); // marker bấm Send
+              sent = true;
+              composerText = "";
+              currentUrl = "https://gemini.google.com/app/natural-img-123";
+            }
+          },
+        };
+        return loc;
+      },
+      evaluate: async (fn: (...args: any[]) => unknown) => {
+        const src = fn.toString();
+        if (src.includes("toDataURL")) return PNG_1X1_DATA_URL;
+        if (src.includes("stopSel")) {
+          return {
+            hasNewResponse: true,
+            isGenerating: false,
+            detectedWebError: "",
+            hasPendingImage: false,
+            hasReadyImage: true,
+            imageSrc: "blob:https://gemini.google.com/natural",
+            hasCopyControl: true,
+            responseText: "",
+          };
+        }
+        return undefined;
+      },
+    } as unknown as Page;
+
+    const worker = new GeminiImageWorker();
+    await worker.executeImageTurn(fakePage, {
+      prompt: "Create a detailed cinematic thumbnail for a technology podcast episode in 16:9",
+      aspectRatio: "16:9",
+    });
+
+    const fillIdx = waits.indexOf(-1);
+    const sendIdx = waits.indexOf(-2);
+    expect(fillIdx).toBeGreaterThanOrEqual(0);
+    expect(sendIdx).toBeGreaterThan(fillIdx);
+    const pausesBetweenFillAndSend = waits.slice(fillIdx + 1, sendIdx).filter((w) => w > 0);
+    const totalPauseMs = pausesBetweenFillAndSend.reduce((sum, w) => sum + w, 0);
+    expect(mouseMoves).toBeGreaterThanOrEqual(14);
+    expect(totalPauseMs).toBeGreaterThanOrEqual(600);
   });
 });

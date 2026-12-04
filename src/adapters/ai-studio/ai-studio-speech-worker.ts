@@ -3,6 +3,7 @@ import type { Locator, Page, Request } from "playwright-core";
 import { withPageFocusEmulation } from "../web/browser/cdp-focus-emulation";
 import { isAiStudioGenerationRequest } from "./ai-studio-browser-worker";
 import {
+  aiStudioHumanDriver,
   clickResilient,
   dismissAiStudioWelcomeDialogs,
   fillFieldNatural,
@@ -79,7 +80,7 @@ const SPEECH_SELECTORS = {
 } as const;
 
 const ERROR_TEXT_PATTERN =
-  /Failed to generate content|Http response at 400 or 500 level|http status code:\s*(?:4\d\d|5\d\d)|permission denied|quota exceeded|rate limit|service unavailable|invalid argument|unauthenticated|forbidden/i;
+  /Failed to generate content|Http response at 400 or 500 level|http status code:\s*(?:4\d\d|5\d\d)|permission denied|quota exceeded|rate limit|service unavailable|model isn['’]t available|model is not available|model unavailable|service is unavailable|invalid argument|unauthenticated|forbidden/i;
 
 function extractMarkdownSection(text: string, headingPattern: RegExp): string {
   const lines = text.split(/\r?\n/);
@@ -184,6 +185,31 @@ export function buildAiStudioSpeechUrl(modelId = AI_STUDIO_DEFAULT_TTS_MODEL): s
   return `${AI_STUDIO_ORIGIN}/generate-speech?model=${encodeURIComponent(cleanModel)}`;
 }
 
+const MAX_TRANSIENT_SPEECH_RETRIES = 1;
+
+/**
+ * Nhận diện lỗi tạm thời trên trang `/generate-speech` (như BotGuard/WAA 403 hoặc `Failed to generate content`)
+ * có thể tự phục hồi bằng reload + retry, loại trừ lỗi quota/rate-limit/model không khả dụng.
+ */
+export function isTransientAiStudioSpeechError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error ?? "");
+  if (!message) return false;
+  if (
+    /quota exceeded|daily limit|daily quota|insufficient_quota|rate limit|exceeded your (?:current )?quota/i.test(
+      message,
+    ) ||
+    /model isn['’]t available|model is not available|model unavailable|service is unavailable|service unavailable|invalid argument|unauthenticated/i.test(
+      message,
+    ) ||
+    /AbortError/i.test(message)
+  ) {
+    return false;
+  }
+  return /permission denied|failed to generate content|http status code:\s*403/i.test(
+    message,
+  );
+}
+
 /**
  * Playwright CDP Worker cho Google AI Studio Speech Generation (`/generate-speech`)
  * trên tab Launcher đã đăng nhập sẵn để sinh audio WAV không cần `GEMINI_API_KEY`.
@@ -191,6 +217,7 @@ export function buildAiStudioSpeechUrl(modelId = AI_STUDIO_DEFAULT_TTS_MODEL): s
 export class AiStudioSpeechWorker {
   private readonly defaultHardTimeoutMs = 5 * 60_000;
   private readonly defaultHeartbeatIntervalMs = 10_000;
+  private readonly lastCompletedAtByPage = new WeakMap<Page, number>();
 
   private throwIfAborted(signal?: AbortSignal): void {
     if (signal?.aborted) {
@@ -203,9 +230,49 @@ export class AiStudioSpeechWorker {
     options: AiStudioSpeechRunOptions,
   ): Promise<AiStudioSpeechResult> {
     this.throwIfAborted(options.signal);
-    return await withPageFocusEmulation(page, () =>
-      this.runSpeechTurn(page, options),
-    );
+    return await withPageFocusEmulation(page, async () => {
+      let currentOptions = options;
+      for (let attemptIdx = 0; ; attemptIdx += 1) {
+        try {
+          return await this.runSpeechTurn(page, currentOptions);
+        } catch (error) {
+          if (
+            attemptIdx >= MAX_TRANSIENT_SPEECH_RETRIES ||
+            options.signal?.aborted ||
+            !isTransientAiStudioSpeechError(error)
+          ) {
+            throw error;
+          }
+          const errMsg = error instanceof Error ? error.message : String(error);
+          console.warn(
+            `[ai-studio-speech] Gặp lỗi tạm thời (${errMsg}), tải lại trang và thử lại (${attemptIdx + 1}/${MAX_TRANSIENT_SPEECH_RETRIES})...`,
+          );
+          await options.heartbeat?.().catch(() => {});
+          this.lastCompletedAtByPage.delete(page);
+          aiStudioHumanDriver.resetPageActivity(page);
+          await humanPause(page, 2_000, 3_200, options.signal);
+          this.throwIfAborted(options.signal);
+
+          const targetUrl = buildAiStudioSpeechUrl(currentOptions.modelId);
+          if (typeof page.reload === "function") {
+            await page
+              .reload({ waitUntil: "domcontentloaded", timeout: 25_000 })
+              .catch(async () => {
+                await page.goto(targetUrl, {
+                  waitUntil: "domcontentloaded",
+                  timeout: 25_000,
+                });
+              });
+          } else {
+            await page.goto(targetUrl, {
+              waitUntil: "domcontentloaded",
+              timeout: 25_000,
+            });
+          }
+          currentOptions = { ...currentOptions, reusedSurface: false };
+        }
+      }
+    });
   }
 
   private async runSpeechTurn(
@@ -235,6 +302,14 @@ export class AiStudioSpeechWorker {
       await page.goto(targetUrl, { waitUntil: "domcontentloaded", timeout: 25_000 });
     }
 
+    if (options.reusedSurface) {
+      const lastCompletedAt = this.lastCompletedAtByPage.get(page);
+      if (lastCompletedAt !== undefined && Date.now() - lastCompletedAt >= 15_000) {
+        await aiStudioHumanDriver.wakeUpBackgroundPage(page, 15_000, options.signal);
+        await humanPause(page, 400, 750, options.signal);
+      }
+    }
+
     await this.prepareEditor(page, options.signal);
 
     const baselineAudioSrc = await page
@@ -248,22 +323,25 @@ export class AiStudioSpeechWorker {
       SPEECH_SELECTORS.sceneTextarea,
       parsedScript.scene,
       true,
+      options.signal,
     );
     await fillFieldNatural(
       page,
       SPEECH_SELECTORS.sampleContextTextarea,
       parsedScript.sampleContext,
       true,
+      options.signal,
     );
     await fillFieldNatural(
       page,
       SPEECH_SELECTORS.promptTextarea,
       parsedScript.transcript,
       false,
+      options.signal,
     );
 
     // Chờ Angular cập nhật danh sách speaker cards tự nhiên như người đọc kiểm tra lại
-    await humanPause(page, 650, 950);
+    await humanPause(page, 650, 950, options.signal);
 
     if (options.speakers.length > 0) {
       const orderedSpeakers = orderSpeakersByTranscript(
@@ -276,11 +354,12 @@ export class AiStudioSpeechWorker {
         parsedScript.audioProfiles,
         parsedScript.directorNotes,
         Boolean(options.reusedSurface),
+        options.signal,
       );
     }
 
     if (typeof options.temperature === "number" && Number.isFinite(options.temperature)) {
-      await this.configureTemperature(page, options.temperature);
+      await this.configureTemperature(page, options.temperature, options.signal);
     }
 
     await page
@@ -292,7 +371,7 @@ export class AiStudioSpeechWorker {
       await waitForBotGuardReady(page, 2_000, 2_800).catch(() => {});
     }
     await dismissAiStudioWelcomeDialogs(page);
-    await humanPause(page, 650, 1_050);
+    await humanPause(page, 650, 1_050, options.signal);
 
     const inFlight = new Set<Request>();
     const onReq = (req: Request) => {
@@ -304,7 +383,11 @@ export class AiStudioSpeechWorker {
     page.on("requestfailed", onDone);
 
     try {
-      await clickResilient(page.locator(SPEECH_SELECTORS.runButton).first(), 3_000);
+      await clickResilient(
+        page.locator(SPEECH_SELECTORS.runButton).first(),
+        3_000,
+        { signal: options.signal },
+      );
       const result = await this.waitForGeneratedAudio(
         page,
         baselineAudioSrc,
@@ -312,6 +395,8 @@ export class AiStudioSpeechWorker {
         () => inFlight.size > 0,
       );
       await this.pauseGeneratedAudioPlayback(page);
+      this.lastCompletedAtByPage.set(page, Date.now());
+      aiStudioHumanDriver.markPageActive(page);
       return result;
     } finally {
       page.off("request", onReq);
@@ -333,9 +418,9 @@ export class AiStudioSpeechWorker {
       if (await promptLocator.isVisible().catch(() => false)) break;
       if (await textToggle.isVisible().catch(() => false)) break;
       if (await presetLocator.isVisible().catch(() => false)) {
-        await humanPause(page, 350, 600);
-        await clickResilient(presetLocator, 3_000);
-        await humanPause(page, 400, 700);
+        await humanPause(page, 350, 600, signal);
+        await clickResilient(presetLocator, 3_000, { signal });
+        await humanPause(page, 400, 700, signal);
         await textToggle.waitFor({ state: "visible", timeout: 15_000 }).catch(async () => {
           await promptLocator.waitFor({ state: "visible", timeout: 5_000 });
         });
@@ -349,32 +434,36 @@ export class AiStudioSpeechWorker {
       const pressed = await textToggle.getAttribute("aria-pressed").catch(() => null);
       const checked = await textToggle.getAttribute("aria-checked").catch(() => null);
       if (pressed !== "true" && checked !== "true") {
-        await humanPause(page, 300, 550);
-        await clickResilient(textToggle, 3_000);
-        await humanPause(page, 350, 600);
+        await humanPause(page, 300, 550, signal);
+        await clickResilient(textToggle, 3_000, { signal });
+        await humanPause(page, 350, 600, signal);
       }
     }
 
     await promptLocator.waitFor({ state: "visible", timeout: 15_000 });
   }
 
-  private async configureTemperature(page: Page, temperature: number): Promise<void> {
+  private async configureTemperature(
+    page: Page,
+    temperature: number,
+    signal?: AbortSignal,
+  ): Promise<void> {
     const input = page.locator(SPEECH_SELECTORS.temperatureInput).first();
     if (!(await input.isVisible().catch(() => false))) {
       const toggle = page.locator(SPEECH_SELECTORS.modelSettingsToggle).first();
       if (await toggle.isVisible().catch(() => false)) {
-        await humanPause(page, 250, 450);
-        await clickResilient(toggle, 2_000).catch(() => {});
+        await humanPause(page, 250, 450, signal);
+        await clickResilient(toggle, 2_000, { signal }).catch(() => {});
         await input.waitFor({ state: "visible", timeout: 3_000 }).catch(() => {});
-        await humanPause(page, 250, 450);
+        await humanPause(page, 250, 450, signal);
       }
     }
     if (await input.isVisible().catch(() => false)) {
       await input.click({ timeout: 2_000 }).catch(() => {});
-      await humanPause(page, 180, 320);
+      await humanPause(page, 180, 320, signal);
       await input.fill(String(temperature));
       await page.keyboard.press("Enter").catch(() => {});
-      await humanPause(page, 250, 450);
+      await humanPause(page, 250, 450, signal);
     }
   }
 
@@ -383,6 +472,7 @@ export class AiStudioSpeechWorker {
     cardSelector: string,
     cardIndex: number,
     aliasValue: string,
+    signal?: AbortSignal,
   ): Promise<boolean> {
     const cleanTarget = aliasValue.trim();
     const card = page.locator(cardSelector).nth(cardIndex);
@@ -406,9 +496,9 @@ export class AiStudioSpeechWorker {
 
     if (isVis) {
       await aliasInput.hover({ timeout: 1_000 }).catch(() => {});
-      await humanPause(page, 140, 260);
+      await humanPause(page, 140, 260, signal);
       await aliasInput.click({ timeout: 2_000 }).catch(() => {});
-      await humanPause(page, 180, 320);
+      await humanPause(page, 180, 320, signal);
       await aliasInput.fill(cleanTarget).catch(() => {});
       await page.keyboard.press("Enter").catch(() => {});
       await aliasInput.evaluate((el) => (el as HTMLInputElement).blur()).catch(() => {});
@@ -451,6 +541,7 @@ export class AiStudioSpeechWorker {
     audioProfiles: Record<string, string>,
     directorNotes: Record<string, { style?: string; pace?: string; accent?: string }>,
     resetOptionalProfiles: boolean,
+    signal?: AbortSignal,
   ): Promise<void> {
     const primaryCount = await page
       .locator(SPEECH_SELECTORS.voiceSettingsCard)
@@ -538,11 +629,11 @@ export class AiStudioSpeechWorker {
           for (let j = i + 1; j < cardsBefore.length; j += 1) {
             if (currentAliases[j] === targetLower) {
               const tmpAlias = `__speaker_tmp_${j}__`;
-              await this.setCardSpeakerAlias(page, cardSelector, j, tmpAlias);
+              await this.setCardSpeakerAlias(page, cardSelector, j, tmpAlias, signal);
               currentAliases[j] = tmpAlias;
             }
           }
-          await this.setCardSpeakerAlias(page, cardSelector, i, targetName);
+          await this.setCardSpeakerAlias(page, cardSelector, i, targetName, signal);
           currentAliases[i] = targetLower;
         }
         assignments.push({ cardIndex: i, config: speakerConfig });
@@ -586,9 +677,9 @@ export class AiStudioSpeechWorker {
       const personaInput = card.locator(SPEECH_SELECTORS.voicePersonaTextarea).first();
       if ((personaText || resetOptionalProfiles) && (await personaInput.isVisible().catch(() => false))) {
         await personaInput.click({ timeout: 2_000 }).catch(() => {});
-        await humanPause(page, 180, 320);
+        await humanPause(page, 180, 320, signal);
         await personaInput.fill(personaText);
-        await humanPause(page, 300, 500);
+        await humanPause(page, 300, 500, signal);
       }
 
       const targetVoice = config.voiceName.trim();
@@ -600,12 +691,12 @@ export class AiStudioSpeechWorker {
       }
 
       const trigger = card.locator(SPEECH_SELECTORS.voiceCardTrigger).first();
-      await humanPause(page, 280, 480);
-      await clickResilient(trigger, 3_000);
+      await humanPause(page, 280, 480, signal);
+      await clickResilient(trigger, 3_000, { signal });
 
       const voicesRegion = page.locator(SPEECH_SELECTORS.availableVoicesRegion).first();
       await voicesRegion.waitFor({ state: "visible", timeout: 5_000 });
-      await humanPause(page, 400, 700);
+      await humanPause(page, 400, 700, signal);
 
       const findVoiceTarget = async (): Promise<Locator | null> => {
         const voiceCards = voicesRegion.locator(".voice-card");
@@ -646,9 +737,9 @@ export class AiStudioSpeechWorker {
           const searchInput = voicesRegion.locator(SPEECH_SELECTORS.voiceSearchInput).first();
           if (await searchInput.isVisible().catch(() => false)) {
             await searchInput.click({ timeout: 2_000 }).catch(() => {});
-            await humanPause(page, 160, 280);
+            await humanPause(page, 160, 280, signal);
             await searchInput.fill(targetVoice);
-            await humanPause(page, 500, 750);
+            await humanPause(page, 500, 750, signal);
             targetBtn = await findVoiceTarget();
           }
         }
@@ -658,8 +749,8 @@ export class AiStudioSpeechWorker {
           );
         }
 
-        await clickResilient(targetBtn, 3_000);
-        await humanPause(page, 350, 550);
+        await clickResilient(targetBtn, 3_000, { signal });
+        await humanPause(page, 350, 550, signal);
 
         const cardSnap = await readSnapshot();
         if (cardSnap[cardIndex]?.currentVoiceLower === targetVoiceLower) {
@@ -670,14 +761,14 @@ export class AiStudioSpeechWorker {
 
       const closeBtn = page.locator(SPEECH_SELECTORS.closeDrawerButton).first();
       if (await closeBtn.isVisible().catch(() => false)) {
-        await humanPause(page, 220, 380);
-        await clickResilient(closeBtn, 2_000).catch(() => {});
+        await humanPause(page, 220, 380, signal);
+        await clickResilient(closeBtn, 2_000, { signal }).catch(() => {});
       }
       if (await voicesRegion.isVisible().catch(() => false)) {
         await page.keyboard.press("Escape").catch(() => {});
         await voicesRegion.waitFor({ state: "hidden", timeout: 2_000 }).catch(() => {});
       }
-      await humanPause(page, 320, 550);
+      await humanPause(page, 320, 550, signal);
 
       if (!verified) {
         console.warn(

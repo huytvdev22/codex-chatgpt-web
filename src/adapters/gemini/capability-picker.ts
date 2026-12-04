@@ -8,6 +8,7 @@ import {
   GeminiCapabilityDocumentCache,
   type GeminiCapabilityCacheScope,
 } from "./capability-document-cache";
+import { geminiHumanDriver } from "./composer-input";
 import { GEMINI_SELECTORS } from "./selectors";
 import type {
   GeminiCapabilityTarget,
@@ -80,7 +81,13 @@ export class GeminiCapabilityPicker {
       return false;
     }
 
-    await turnOnBtn.click({ timeout: 2_000 }).catch(() => {});
+    await geminiHumanDriver
+      .click(page, turnOnBtn, {
+        timeoutMs: 2_000,
+        allowForceFallback: false,
+        allowDomClickFallback: false,
+      })
+      .catch(() => {});
     const confirmed = await page
       .locator(GEMINI_SELECTORS.tempChatOffButton)
       .first()
@@ -318,10 +325,19 @@ export class GeminiCapabilityPicker {
     signal?: AbortSignal,
   ): Promise<void> {
     const menu = page.locator(GEMINI_SELECTORS.modeMenu).first();
+    const { position } = await geminiHumanDriver.moveMouseToLocator(
+      page,
+      trigger,
+      { signal },
+    );
+    if (position) {
+      await geminiHumanDriver.pause(page, 40, 90, signal);
+    }
     const result = await clickWithVerifiedCdpFallback(page, trigger, {
       timeoutMs,
       fallbackTimeoutMs: 4_000,
       signal,
+      ...(position ? { clickPosition: position } : {}),
       verifyPlaywright: () => menu.waitFor({ state: "visible", timeout: timeoutMs }),
       readState: () =>
         trigger.evaluate(
@@ -402,10 +418,20 @@ export class GeminiCapabilityPicker {
       return false;
     };
 
+    const { position } = await geminiHumanDriver.moveMouseToLocator(
+      page,
+      item,
+      { signal: options.signal },
+    );
+    if (position) {
+      await geminiHumanDriver.pause(page, 40, 90, options.signal);
+    }
+
     await clickWithVerifiedCdpFallback(page, item, {
       timeoutMs: 2_000,
       fallbackTimeoutMs: 4_000,
       signal: options.signal,
+      ...(position ? { clickPosition: position } : {}),
       verifyPlaywright: async () => {
         if (!canEvaluate) return;
         const deadline = Date.now() + 1_500;
@@ -644,10 +670,19 @@ export class GeminiCapabilityPicker {
       : page.locator(".submenu-container gem-menu").last();
 
     if (!(await submenu.isVisible().catch(() => false))) {
+      const { position: triggerPos } = await geminiHumanDriver.moveMouseToLocator(
+        page,
+        thinkingTrigger,
+        { signal },
+      );
+      if (triggerPos) {
+        await geminiHumanDriver.pause(page, 40, 90, signal);
+      }
       await clickWithVerifiedCdpFallback(page, thinkingTrigger, {
         timeoutMs: 1_500,
         fallbackTimeoutMs: 3_000,
         signal,
+        ...(triggerPos ? { clickPosition: triggerPos } : {}),
         verifyPlaywright: () => submenu.waitFor({ state: "visible", timeout: 1_500 }),
         readState: () =>
           thinkingTrigger.evaluate(

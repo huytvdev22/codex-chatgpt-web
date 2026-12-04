@@ -1,6 +1,6 @@
 import type { Locator, Page } from "playwright-core";
 import { ModelConfigStore } from "../../models/model-config-store";
-import { clickResilient } from "./ai-studio-human-timing";
+import { clickResilient, humanPause } from "./ai-studio-human-timing";
 import {
   AiStudioModelProvider,
   type AiStudioModelRouteDefinition,
@@ -305,7 +305,7 @@ export class AiStudioCapabilityPicker {
 
     let openedPanel = false;
     try {
-      await trigger.click({ timeout: 3_000 });
+      await this.clickLocatorSafely(trigger, 3_000);
       openedPanel = true;
       await page
         .locator("ms-model-carousel, .cdk-overlay-pane .model-categories-container, ms-model-selector-modal")
@@ -322,11 +322,11 @@ export class AiStudioCapabilityPicker {
         .filter({ hasText: /^Gemini$/i })
         .first();
       if (await allChip.isVisible().catch(() => false)) {
-        await allChip.click({ timeout: 2_000 }).catch(() => {});
-        await page.waitForTimeout(200);
+        await this.clickLocatorSafely(allChip, 2_000).catch(() => {});
+        await humanPause(page, 160, 280);
       } else if (await geminiChip.isVisible().catch(() => false)) {
-        await geminiChip.click({ timeout: 2_000 }).catch(() => {});
-        await page.waitForTimeout(200);
+        await this.clickLocatorSafely(geminiChip, 2_000).catch(() => {});
+        await humanPause(page, 160, 280);
       }
 
       const options = page.locator(MODEL_CAROUSEL_OPTIONS);
@@ -388,13 +388,13 @@ export class AiStudioCapabilityPicker {
         };
       }
 
-      await chosen.click({ timeout: 3_000 });
+      await this.clickLocatorSafely(chosen, 3_000);
       openedPanel = false;
-      await page.waitForTimeout(300);
+      await humanPause(page, 240, 380);
 
       const confirmed = await this.isModelAlreadyActive(page, target);
       if (!confirmed) {
-        await page.waitForTimeout(350);
+        await humanPause(page, 260, 420);
       }
       return { selected: true };
     } catch (error) {
@@ -424,8 +424,8 @@ export class AiStudioCapabilityPicker {
       return true;
     }
 
-    await select.click({ timeout: 3_000 });
-    await page.waitForTimeout(240);
+    await this.clickLocatorSafely(select, 3_000);
+    await humanPause(page, 180, 300);
     const options = page.locator(SELECT_OPTION_SELECTOR);
     await options.first().waitFor({ state: "visible", timeout: 3_000 });
     const count = await options.count();
@@ -433,8 +433,8 @@ export class AiStudioCapabilityPicker {
       const opt = options.nth(i);
       const label = ((await opt.innerText().catch(() => "")) || "").trim();
       if (label.toLowerCase() === targetLevel.toLowerCase()) {
-        await opt.click({ timeout: 2_000 });
-        await page.waitForTimeout(260);
+        await this.clickLocatorSafely(opt, 2_000);
+        await humanPause(page, 180, 320);
         return true;
       }
     }
@@ -592,21 +592,24 @@ export class AiStudioCapabilityPicker {
     return !(await this.isSwitchChecked(switchLoc));
   }
 
-  private async clickLocatorSafely(locator: Locator): Promise<void> {
+  private async clickLocatorSafely(
+    locator: Locator,
+    timeoutMs = 2_000,
+  ): Promise<void> {
     const maybeWithPage = locator as unknown as { page?: () => Page };
     if (typeof maybeWithPage.page === "function") {
       try {
-        await clickResilient(locator, 2_000);
+        await clickResilient(locator, timeoutMs);
         return;
       } catch {
         // Thử tiếp fallback click trực tiếp bên dưới
       }
     }
     try {
-      await locator.click({ timeout: 2_000 });
+      await locator.click({ timeout: timeoutMs });
     } catch {
       try {
-        await locator.click({ force: true, timeout: 1_500 });
+        await locator.click({ force: true, timeout: Math.min(timeoutMs, 1_500) });
       } catch {
         await locator
           .evaluate?.((el) => {

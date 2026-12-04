@@ -21,7 +21,10 @@ import { getConfigDir } from "../config";
 import type { NativeCodexTurnIdentity } from "../controllers/http-turn-counter";
 import { AsyncEventQueue } from "../event-queue";
 import { ProfileFailoverCoordinator } from "../limits";
-import { adapterFailureFromMessage } from "../lib/errors";
+import {
+  adapterFailureFromMessage,
+  isModelTemporarilyUnavailableMessage,
+} from "../lib/errors";
 import type { BaseModelProvider } from "../models/base-model-provider";
 import { ModelRegistry } from "../models/model-registry";
 import type { ModelProviderId } from "../models/types";
@@ -349,7 +352,10 @@ export class AssistantResponsesService {
         emitEvent({
           type: "error",
           message: `[Assistant/${effectiveProviderId}] ${rawMsg}`,
-          ...(classified.error.code === "insufficient_quota" ? { retryable: false } : {}),
+          ...(classified.error.code === "insufficient_quota" ||
+          isModelTemporarilyUnavailableMessage(rawMsg)
+            ? { retryable: false }
+            : {}),
         });
       } finally {
         queue.close();

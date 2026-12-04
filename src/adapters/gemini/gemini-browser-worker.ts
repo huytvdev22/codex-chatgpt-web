@@ -11,7 +11,14 @@ import {
 import type { NormalizedImageAttachment } from "../web/normalization/canonical-types";
 import { GeminiAttachments } from "./attachments";
 import { GeminiCapabilityPicker } from "./capability-picker";
-import { focusGeminiComposer } from "./composer-input";
+import {
+  findVisibleGeminiLocator,
+  geminiHumanDriver,
+  insertGeminiPrompt,
+  submitGeminiPrompt,
+  waitForGeminiComposerIdle,
+  waitForVisibleGeminiComposer,
+} from "./composer-input";
 import {
   GeminiClipboardSalvage,
   selectPreferredGeminiResponse,
@@ -95,15 +102,7 @@ export class GeminiBrowserWorker extends BaseWebBrowserWorker<
     page: Page,
     selector: string,
   ): Promise<Locator | undefined> {
-    const locators = page.locator(selector);
-    const count = await locators.count();
-    for (let index = 0; index < count; index += 1) {
-      const candidate = locators.nth(index);
-      if (await candidate.isVisible().catch(() => false)) {
-        return candidate;
-      }
-    }
-    return undefined;
+    return await findVisibleGeminiLocator(page, selector);
   }
 
   private assertNotAuthRedirect(url: string): void {
@@ -257,210 +256,20 @@ export class GeminiBrowserWorker extends BaseWebBrowserWorker<
       );
     }
 
-    await this.waitForVisibleComposer(page, 15_000, options.signal);
-
-    const composerLocator = await this.findVisibleLocator(
-      page,
-      GEMINI_SELECTORS.composer,
-    );
-    if (!composerLocator) {
-      throw new Error(
-        "[gemini-worker] Không tìm thấy ô nhập liệu đang hiển thị để chèn prompt.",
-      );
-    }
-
-    await focusGeminiComposer(page, composerLocator, options.signal);
-
-    // Xóa nội dung cũ trực tiếp trong DOM thay vì bringToFront + Meta+a/Backspace OS-level
-    // để tránh giật focus và đóng menu trên các tab chạy song song.
-    await page
-      .evaluate((selector) => {
-        const candidates = Array.from(
-          document.querySelectorAll<HTMLElement>(selector),
-        );
-        const editor =
-          candidates.find((el) => {
-            const rect = el.getBoundingClientRect();
-            return rect.width > 0 && rect.height > 0;
-          }) ?? candidates[0];
-        if (!editor) return;
-        editor.focus();
-        editor.replaceChildren();
-        editor.dispatchEvent(new Event("input", { bubbles: true }));
-      }, GEMINI_SELECTORS.composer)
-      .catch(() => {});
-    await page.waitForTimeout(60);
-
-    let fillSuccess = false;
-    if (promptText.length <= 1_500) {
-      try {
-        await composerLocator.fill(promptText, { timeout: 3_000 });
-        fillSuccess = true;
-      } catch {
-        fillSuccess = false;
-      }
-    }
-
-    const expectedCompactLen = promptText.replace(/\r?\n/g, "").trim().length;
-    const actualLength = fillSuccess
-      ? ((await composerLocator.textContent({ timeout: 2_000 }).catch(() => "")) ?? "").trim().length
-      : 0;
-    if (!fillSuccess || actualLength < expectedCompactLen * 0.9) {
-      await page.evaluate(
-        ({ selector, text }) => {
-          const candidates = Array.from(
-            document.querySelectorAll<HTMLElement>(selector),
-          );
-          const editor =
-            candidates.find((el) => {
-              const rect = el.getBoundingClientRect();
-              return rect.width > 0 && rect.height > 0;
-            }) ?? candidates[0];
-          if (!editor) return;
-          editor.focus();
-          const fragment = document.createDocumentFragment();
-          for (const line of text.split(/\r?\n/)) {
-            const p = document.createElement("p");
-            if (line.length > 0) {
-              p.textContent = line;
-            } else {
-              p.appendChild(document.createElement("br"));
-            }
-            fragment.appendChild(p);
-          }
-          editor.replaceChildren(fragment);
-          editor.dispatchEvent(
-            new InputEvent("input", {
-              bubbles: true,
-              inputType: "insertText",
-            }),
-          );
-          editor.dispatchEvent(new Event("input", { bubbles: true }));
-          editor.dispatchEvent(new Event("change", { bubbles: true }));
-        },
-        { selector: GEMINI_SELECTORS.composer, text: promptText },
-      );
-      await page.waitForTimeout(250);
-    }
-
-    const sendLocator = await this.findVisibleLocator(
-      page,
-      GEMINI_SELECTORS.sendButton,
-    );
-    const isSendEnabled = sendLocator
-      ? await sendLocator.isEnabled({ timeout: 500 }).catch(() => false)
-      : false;
-    if (!isSendEnabled) {
-      await composerLocator.focus({ timeout: 1_500 }).catch(() => {});
-      await page.keyboard.press("Space").catch(() => {});
-      await page.keyboard.press("Backspace").catch(() => {});
-      await page.waitForTimeout(180);
-    }
+    await insertGeminiPrompt(page, promptText, {
+      logPrefix: this.logPrefix,
+      signal: options.signal,
+    });
   }
 
   protected override async submitPrompt(
     page: Page,
     options: GeminiBrowserRunOptions,
   ): Promise<void> {
-    const composerLocator = await this.findVisibleLocator(
-      page,
-      GEMINI_SELECTORS.composer,
-    );
-    if (!composerLocator) {
-      throw new Error(
-        "[gemini-worker] Không tìm thấy composer đang hiển thị để gửi prompt.",
-      );
-    }
-
-    const submitDeadline = Date.now() + 15_000;
-    let attempt = 0;
-    let clickAttempted = false;
-    let clickOutcome: "none" | "acknowledged" | "timeout" | "error" = "none";
-    let trialFailures = 0;
-    let lastComposerLength: number | null = null;
-
-    while (Date.now() < submitDeadline) {
-      if (options.signal?.aborted) {
-        throw new DOMException(
-          "Gemini turn aborted during submit",
-          "AbortError",
-        );
-      }
-      attempt += 1;
-
-      const stopVisible = await this.findVisibleLocator(
-        page,
-        GEMINI_SELECTORS.stopButton,
-      );
-      const composerText = (
-        (await composerLocator.textContent({ timeout: 1_500 }).catch(() => "")) ?? ""
-      ).trim();
-      lastComposerLength = composerText.length;
-
-      if (
-        Boolean(stopVisible) ||
-        (clickAttempted && composerText.length === 0)
-      ) {
-        return;
-      }
-
-      if (!clickAttempted && composerText.length === 0) {
-        throw new Error(
-          "[gemini-worker] Composer trống trước khi bấm nút Send.",
-        );
-      }
-
-      // Một khi đã dispatch click Send, chỉ quan sát postcondition (tránh gửi lặp khi click timeout).
-      if (clickAttempted) {
-        await page.waitForTimeout(250);
-        continue;
-      }
-
-      const sendLocator = await this.findVisibleLocator(
-        page,
-        GEMINI_SELECTORS.sendButton,
-      );
-      const canClickSend = sendLocator
-        ? await sendLocator.isEnabled({ timeout: 300 }).catch(() => false)
-        : false;
-
-      if (sendLocator && canClickSend) {
-        try {
-          await sendLocator.click({
-            trial: true,
-            timeout: Math.max(1, Math.min(2_000, submitDeadline - Date.now())),
-          });
-        } catch {
-          trialFailures += 1;
-          await page.waitForTimeout(200);
-          continue;
-        }
-
-        if (Date.now() >= submitDeadline) break;
-        clickAttempted = true;
-        try {
-          await sendLocator.click({
-            timeout: Math.max(1, Math.min(4_000, submitDeadline - Date.now())),
-          });
-          clickOutcome = "acknowledged";
-        } catch (error) {
-          clickOutcome =
-            error instanceof Error && error.name === "TimeoutError"
-              ? "timeout"
-              : "error";
-        }
-      } else if (attempt >= 2 && attempt % 2 === 0) {
-        await composerLocator.focus({ timeout: 1_500 }).catch(() => {});
-        await page.keyboard.press("Space").catch(() => {});
-        await page.keyboard.press("Backspace").catch(() => {});
-      }
-
-      await page.waitForTimeout(300);
-    }
-
-    throw new Error(
-      `[gemini-worker] Không thể xác nhận prompt đã được gửi trong 15 giây (clickAttempted=${clickAttempted}, clickOutcome=${clickOutcome}, trialFailures=${trialFailures}, composerLength=${lastComposerLength ?? "unreadable"}).`,
-    );
+    await submitGeminiPrompt(page, {
+      logPrefix: this.logPrefix,
+      signal: options.signal,
+    });
   }
 
   protected override shouldDelayFirstObservation(): boolean {
@@ -630,15 +439,14 @@ export class GeminiBrowserWorker extends BaseWebBrowserWorker<
       GEMINI_SELECTORS.stopButton,
     );
     if (!stopBtn) return false;
-    return await stopBtn
-      .click({ timeout: 1_500 })
+    return await geminiHumanDriver
+      .click(page, stopBtn, {
+        timeoutMs: 1_500,
+        allowForceFallback: true,
+        allowDomClickFallback: false,
+      })
       .then(() => true)
-      .catch(async () => {
-        return await stopBtn
-          .click({ force: true, timeout: 1_000 })
-          .then(() => true)
-          .catch(() => false);
-      });
+      .catch(() => false);
   }
 
   private getRuntimeState(page: Page): GeminiObserverRuntimeState {
@@ -655,32 +463,10 @@ export class GeminiBrowserWorker extends BaseWebBrowserWorker<
     timeoutMs: number,
     signal?: AbortSignal,
   ): Promise<void> {
-    const deadline = Date.now() + timeoutMs;
-    while (Date.now() < deadline) {
-      if (signal?.aborted) {
-        throw new DOMException("Gemini turn aborted", "AbortError");
-      }
-      const visible = await this.findVisibleLocator(
-        page,
-        GEMINI_SELECTORS.composer,
-      );
-      if (visible) return;
-      await page.waitForTimeout(100);
-    }
-    throw new Error(
-      `[gemini-worker] Không tìm thấy ô nhập liệu Gemini hiển thị sau ${timeoutMs}ms.`,
-    );
+    await waitForVisibleGeminiComposer(page, timeoutMs, this.logPrefix, signal);
   }
 
   private async waitForComposerIdle(page: Page): Promise<void> {
-    const deadline = Date.now() + 10_000;
-    while (Date.now() < deadline) {
-      const stopBtn = await this.findVisibleLocator(
-        page,
-        GEMINI_SELECTORS.stopButton,
-      );
-      if (!stopBtn) return;
-      await page.waitForTimeout(250);
-    }
+    await waitForGeminiComposerIdle(page);
   }
 }

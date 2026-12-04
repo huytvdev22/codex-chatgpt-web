@@ -348,6 +348,9 @@ export class GeminiAdapter extends WebProviderAdapter {
     const profileId =
       request.profileId?.trim().toLowerCase() ||
       resolveRequestedProfileId(incoming.headers);
+    const isEdit = Array.isArray(request.images) && request.images.length > 0;
+    const operation = isEdit ? "IMAGE_EDIT" : "IMAGE_GENERATE";
+    const endpoint = isEdit ? "/v1/images/edits" : "/v1/images/generations";
     return await this.engine.runEphemeralSurfaceTask(
       incoming,
       async ({ page, signal, heartbeat }) => {
@@ -370,6 +373,42 @@ export class GeminiAdapter extends WebProviderAdapter {
         ...(profileId ? { profileId } : {}),
         retainOnCompleted: false,
         omitConnectorIdentity: true,
+        trace: {
+          endpoint,
+          operation,
+          modelId: request.modelId,
+          ...(request.conversationKey ? { threadId: request.conversationKey } : {}),
+          ...(resolvedId ? { conversationId: resolvedId } : {}),
+          promptText: request.prompt,
+          rawRequest: {
+            endpoint,
+            operation,
+            modelId: request.modelId,
+            prompt: request.prompt,
+            aspectRatio: request.aspectRatio,
+            outputFormat: request.outputFormat,
+            reasoning: request.reasoning,
+            inputImagesCount: request.images?.length ?? 0,
+            ...(request.conversationKey ? { conversationKey: request.conversationKey } : {}),
+            ...(resolvedId ? { existingConversationId: resolvedId } : {}),
+            ...(request.conversationUrl ? { conversationUrl: request.conversationUrl } : {}),
+          },
+          summarizeResult: (res) => {
+            const imageBytes = Buffer.byteLength(res.imageBase64 || "", "base64");
+            const convId = res.conversationId ?? resolvedId;
+            return {
+              preview: `[${operation}] model=${request.modelId} mime=${res.mimeType} bytes=${imageBytes} | prompt: ${request.prompt.slice(0, 200)}`,
+              ...(convId ? { conversationId: convId } : {}),
+              outcomeMeta: {
+                mimeType: res.mimeType,
+                imageBytes,
+                ...(res.revisedPrompt ? { revisedPrompt: res.revisedPrompt } : {}),
+                ...(res.conversationId ? { conversationId: res.conversationId } : {}),
+                ...(res.conversationUrl ? { conversationUrl: res.conversationUrl } : {}),
+              },
+            };
+          },
+        },
       },
     );
   }

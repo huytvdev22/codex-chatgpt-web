@@ -8,6 +8,11 @@ export interface VerifiedCdpClickOptions {
   readonly fallbackTimeoutMs?: number;
   readonly signal?: AbortSignal;
   /**
+   * Tọa độ click tương đối bên trong bounding box của phần tử (theo quy ước `position` của Playwright).
+   * Nếu bỏ qua, Playwright và CDP fallback sẽ dùng tâm phần tử.
+   */
+  readonly clickPosition?: { readonly x: number; readonly y: number };
+  /**
    * Optional provider-owned verification after Playwright acknowledges input.
    * A TimeoutError here enters the same guarded recovery path as click timeout.
    * Resolving this callback must mean the intended UI postcondition is satisfied.
@@ -65,7 +70,10 @@ export async function clickWithVerifiedCdpFallback(
   assertNotAborted(options.signal);
   let inputAcknowledged = false;
   try {
-    await locator.click({ timeout: options.timeoutMs });
+    await locator.click({
+      ...(options.clickPosition ? { position: options.clickPosition } : {}),
+      timeout: options.timeoutMs,
+    });
     assertNotAborted(options.signal);
     inputAcknowledged = true;
     await options.verifyPlaywright?.();
@@ -118,7 +126,8 @@ export async function clickWithVerifiedCdpFallback(
         throw cause;
       }
       const element = handle;
-      const readPoint = () => element.evaluate((el): ClickPoint | null => {
+      const requestedPos = options.clickPosition ?? null;
+      const readPoint = () => element.evaluate((el, clickPos): ClickPoint | null => {
         // CDP mouse coordinates are relative to the main frame viewport.
         if (!el.isConnected || window !== window.top) return null;
         if (el.closest(':disabled, [aria-disabled="true"], [inert]')) return null;
@@ -127,8 +136,17 @@ export async function clickWithVerifiedCdpFallback(
             style.pointerEvents === "none") return null;
         const rect = el.getBoundingClientRect();
         if (rect.width <= 0 || rect.height <= 0) return null;
-        const x = rect.left + rect.width / 2;
-        const y = rect.top + rect.height / 2;
+        const useCustomOffset = Boolean(
+          clickPos &&
+            Number.isFinite(clickPos.x) &&
+            Number.isFinite(clickPos.y) &&
+            clickPos.x > 0 &&
+            clickPos.x < rect.width &&
+            clickPos.y > 0 &&
+            clickPos.y < rect.height,
+        );
+        const x = useCustomOffset ? rect.left + clickPos!.x : rect.left + rect.width / 2;
+        const y = useCustomOffset ? rect.top + clickPos!.y : rect.top + rect.height / 2;
         if (!Number.isFinite(x) || !Number.isFinite(y) ||
             x < 0 || y < 0 || x >= window.innerWidth || y >= window.innerHeight) {
           return null;
@@ -136,7 +154,7 @@ export async function clickWithVerifiedCdpFallback(
         const hit = document.elementFromPoint(x, y);
         if (!hit || (hit !== el && !el.contains(hit))) return null;
         return { x, y };
-      });
+      }, requestedPos);
 
       const beforeMove = await step(options.readState);
       if (beforeMove === "satisfied") return "already-satisfied";

@@ -5,10 +5,18 @@ import type {
   RawTurnImageInput,
 } from "../base";
 import { withPageFocusEmulation } from "../web/browser/cdp-focus-emulation";
+import type { VerifiedClickState } from "../web/browser/verified-cdp-click";
 import type { NormalizedImageAttachment } from "../web/normalization/canonical-types";
 import { GeminiAttachments } from "./attachments";
 import { GeminiCapabilityPicker } from "./capability-picker";
-import { focusGeminiComposer } from "./composer-input";
+import {
+  findVisibleGeminiLocator,
+  geminiImageHumanDriver,
+  insertGeminiPrompt,
+  submitGeminiPrompt,
+  waitForGeminiComposerIdle,
+  waitForVisibleGeminiComposer,
+} from "./composer-input";
 import {
   buildGeminiConversationUrl,
   GEMINI_HOME_URL,
@@ -36,6 +44,7 @@ export interface GeminiImageRunOptions {
   signal?: AbortSignal;
   heartbeat?: () => Promise<void>;
   hardTimeoutMs?: number;
+  idleTimeoutMs?: number;
 }
 
 /**
@@ -60,7 +69,9 @@ const GEMINI_IMAGE_REFUSAL_REGEX =
  * gửi prompt, phát hiện lỗi/từ chối và trích xuất ảnh PNG độ phân giải gốc qua `<canvas>`.
  */
 export class GeminiImageWorker {
+  private readonly logPrefix = "gemini-image-worker";
   private readonly defaultHardTimeoutMs = 5 * 60_000;
+  private readonly defaultIdleTimeoutMs = 120_000;
   private readonly defaultHeartbeatIntervalMs = 10_000;
   private readonly capabilityPicker = new GeminiCapabilityPicker();
   private readonly attachments = new GeminiAttachments();
@@ -83,15 +94,7 @@ export class GeminiImageWorker {
     page: Page,
     selector: string,
   ): Promise<Locator | undefined> {
-    const locators = page.locator(selector);
-    const count = await locators.count().catch(() => 0);
-    for (let index = 0; index < count; index += 1) {
-      const candidate = locators.nth(index);
-      if (await candidate.isVisible().catch(() => false)) {
-        return candidate;
-      }
-    }
-    return undefined;
+    return await findVisibleGeminiLocator(page, selector);
   }
 
   public async executeImageTurn(
@@ -167,7 +170,7 @@ export class GeminiImageWorker {
       });
 
     await this.ensureImageCreationMode(page, options.signal);
-    await this.ensureImageFormat(page);
+    await this.ensureImageFormat(page, options.signal);
 
     if (options.images && options.images.length > 0) {
       const normalizedImages: NormalizedImageAttachment[] = options.images
@@ -179,7 +182,12 @@ export class GeminiImageWorker {
           dataUrl: image.dataUrl,
           buffer: image.buffer,
         }));
-      await this.attachments.attachImages(page, normalizedImages, options.signal);
+      await this.attachments.attachImages(
+        page,
+        normalizedImages,
+        options.signal,
+        geminiImageHumanDriver,
+      );
     }
 
     const baselineResponseCount = await page
@@ -191,8 +199,17 @@ export class GeminiImageWorker {
       options.prompt,
       options.aspectRatio,
     );
-    await this.insertPrompt(page, promptToSend, options.signal);
-    await this.submitPrompt(page, options.signal);
+    await insertGeminiPrompt(page, promptToSend, {
+      logPrefix: this.logPrefix,
+      signal: options.signal,
+      driver: geminiImageHumanDriver,
+      postInsertPauseMs: [450, 820],
+    });
+    await submitGeminiPrompt(page, {
+      logPrefix: this.logPrefix,
+      signal: options.signal,
+      driver: geminiImageHumanDriver,
+    });
 
     const imageResult = await this.waitForGeneratedImage(
       page,
@@ -237,13 +254,53 @@ export class GeminiImageWorker {
       );
     }
 
-    await uploadBtn.click({ timeout: 3_000 });
-    await page.waitForTimeout(350);
-
     const createImageItem = page
       .locator(GEMINI_SELECTORS.createImageMenuItem)
       .filter({ hasText: /create\s+image|tạo\s+hình\s+ảnh/i })
       .first();
+
+    const canEvaluateMenu = typeof (uploadBtn as { evaluate?: unknown }).evaluate === "function";
+    await geminiImageHumanDriver.click(page, uploadBtn, {
+      timeoutMs: 3_000,
+      signal,
+      allowForceFallback: false,
+      allowDomClickFallback: false,
+      ...(canEvaluateMenu
+        ? {
+            verifiedCdp: {
+              fallbackTimeoutMs: 4_000,
+              verifyPlaywright: () =>
+                createImageItem.waitFor({ state: "visible", timeout: 2_500 }),
+              readState: () =>
+                uploadBtn.evaluate(
+                  (el): VerifiedClickState => {
+                    const visible = (node: Element) => {
+                      const rect = node.getBoundingClientRect();
+                      const style = getComputedStyle(node);
+                      return (
+                        rect.width > 0 &&
+                        rect.height > 0 &&
+                        style.display !== "none" &&
+                        style.visibility === "visible"
+                      );
+                    };
+                    const menus = Array.from(
+                      document.querySelectorAll('.cdk-overlay-pane [role="menu"], .cdk-overlay-pane gem-menu'),
+                    ).filter(visible);
+                    if (menus.length > 0) return "satisfied";
+                    if (!el.isConnected || !visible(el) || el.closest(':disabled, [aria-disabled="true"], [inert]')) {
+                      return "unsafe";
+                    }
+                    return "ready";
+                  },
+                  undefined,
+                  { timeout: 1_000 },
+                ),
+            },
+          }
+        : {}),
+    });
+    await geminiImageHumanDriver.pause(page, 300, 520, signal);
 
     if (!(await createImageItem.isVisible().catch(() => false))) {
       await page.keyboard.press("Escape").catch(() => {});
@@ -254,7 +311,51 @@ export class GeminiImageWorker {
 
     const checked = await createImageItem.getAttribute("aria-checked").catch(() => "");
     if (checked !== "true") {
-      await createImageItem.click({ timeout: 3_000 });
+      const canEvalItem = typeof (createImageItem as { evaluate?: unknown }).evaluate === "function";
+      await geminiImageHumanDriver.click(page, createImageItem, {
+        timeoutMs: 3_000,
+        signal,
+        allowForceFallback: false,
+        allowDomClickFallback: false,
+        ...(canEvalItem
+          ? {
+              verifiedCdp: {
+                fallbackTimeoutMs: 4_000,
+                verifyPlaywright: () =>
+                  page
+                    .locator(GEMINI_SELECTORS.deselectImagesChip)
+                    .first()
+                    .waitFor({ state: "visible", timeout: 3_000 }),
+                readState: () =>
+                  createImageItem.evaluate(
+                    (el, chipSel): VerifiedClickState => {
+                      const visible = (node: Element) => {
+                        const rect = node.getBoundingClientRect();
+                        const style = getComputedStyle(node);
+                        return (
+                          rect.width > 0 &&
+                          rect.height > 0 &&
+                          style.display !== "none" &&
+                          style.visibility === "visible"
+                        );
+                      };
+                      const chips = Array.from(document.querySelectorAll(chipSel)).filter(visible);
+                      if (chips.length > 0 || el.getAttribute("aria-checked") === "true") {
+                        return "satisfied";
+                      }
+                      if (!el.isConnected || !visible(el) || el.closest(':disabled, [aria-disabled="true"], [inert]')) {
+                        return "unsafe";
+                      }
+                      return "ready";
+                    },
+                    GEMINI_SELECTORS.deselectImagesChip,
+                    { timeout: 1_000 },
+                  ),
+              },
+            }
+          : {}),
+      });
+      await geminiImageHumanDriver.pause(page, 260, 440, signal);
     } else {
       await page.keyboard.press("Escape").catch(() => {});
     }
@@ -299,7 +400,10 @@ export class GeminiImageWorker {
     return undefined;
   }
 
-  private async ensureImageFormat(page: Page): Promise<void> {
+  private async ensureImageFormat(
+    page: Page,
+    signal?: AbortSignal,
+  ): Promise<void> {
     const formatBtn = await this.findCompanionChipButton(page, "format");
     if (!formatBtn) return;
 
@@ -314,15 +418,65 @@ export class GeminiImageWorker {
       return;
     }
 
-    await formatBtn.click({ timeout: 2_500 }).catch(() => {});
-    await page.waitForTimeout(250);
     const imageOption = page
       .locator(GEMINI_SELECTORS.companionMenuRadioItem)
       .filter({ hasText: /^image$/i })
       .first();
+
+    const canEvalFormat = typeof (formatBtn as { evaluate?: unknown }).evaluate === "function";
+    await geminiImageHumanDriver
+      .click(page, formatBtn, {
+        timeoutMs: 2_500,
+        signal,
+        allowForceFallback: false,
+        allowDomClickFallback: false,
+        ...(canEvalFormat
+          ? {
+              verifiedCdp: {
+                fallbackTimeoutMs: 3_000,
+                verifyPlaywright: () =>
+                  imageOption.waitFor({ state: "visible", timeout: 2_000 }),
+                readState: () =>
+                  formatBtn.evaluate(
+                    (el): VerifiedClickState => {
+                      const visible = (node: Element) => {
+                        const rect = node.getBoundingClientRect();
+                        const style = getComputedStyle(node);
+                        return (
+                          rect.width > 0 &&
+                          rect.height > 0 &&
+                          style.display !== "none" &&
+                          style.visibility === "visible"
+                        );
+                      };
+                      const menus = Array.from(
+                        document.querySelectorAll('.cdk-overlay-pane [role="menu"], .cdk-overlay-pane gem-menu'),
+                      ).filter(visible);
+                      if (menus.length > 0) return "satisfied";
+                      if (!el.isConnected || !visible(el) || el.closest(':disabled, [aria-disabled="true"], [inert]')) {
+                        return "unsafe";
+                      }
+                      return "ready";
+                    },
+                    undefined,
+                    { timeout: 1_000 },
+                  ),
+              },
+            }
+          : {}),
+      })
+      .catch(() => {});
+    await geminiImageHumanDriver.pause(page, 220, 380, signal);
     if (await imageOption.isVisible().catch(() => false)) {
-      await imageOption.click({ timeout: 2_000 }).catch(() => {});
-      await page.waitForTimeout(200);
+      await geminiImageHumanDriver
+        .click(page, imageOption, {
+          timeoutMs: 2_000,
+          signal,
+          allowForceFallback: false,
+          allowDomClickFallback: false,
+        })
+        .catch(() => {});
+      await geminiImageHumanDriver.pause(page, 220, 380, signal);
     } else {
       await page.keyboard.press("Escape").catch(() => {});
     }
@@ -352,186 +506,17 @@ export class GeminiImageWorker {
     return `${trimmed}\n\nPreferred aspect ratio: ${aspectRatio}.`;
   }
 
-  private async insertPrompt(
-    page: Page,
-    promptText: string,
-    signal?: AbortSignal,
-  ): Promise<void> {
-    this.throwIfAborted(signal);
-    await this.waitForVisibleComposer(page, 15_000, signal);
-
-    const composerLocator = await this.findVisibleLocator(
-      page,
-      GEMINI_SELECTORS.composer,
-    );
-    if (!composerLocator) {
-      throw new Error(
-        "[gemini-image-worker] Không tìm thấy ô nhập liệu đang hiển thị để chèn prompt.",
-      );
-    }
-
-    await focusGeminiComposer(page, composerLocator, signal);
-
-    await page
-      .evaluate((selector) => {
-        const candidates = Array.from(
-          document.querySelectorAll<HTMLElement>(selector),
-        );
-        const editor =
-          candidates.find((el) => {
-            const rect = el.getBoundingClientRect();
-            return rect.width > 0 && rect.height > 0;
-          }) ?? candidates[0];
-        if (!editor) return;
-        editor.focus();
-        editor.replaceChildren();
-        editor.dispatchEvent(new Event("input", { bubbles: true }));
-      }, GEMINI_SELECTORS.composer)
-      .catch(() => {});
-    await page.waitForTimeout(60);
-
-    let fillSuccess = false;
-    try {
-      await composerLocator.fill(promptText, { timeout: 10_000 });
-      fillSuccess = true;
-    } catch {
-      fillSuccess = false;
-    }
-
-    const expectedCompactLen = promptText.replace(/\r?\n/g, "").trim().length;
-    const actualLength = fillSuccess
-      ? ((await composerLocator.textContent({ timeout: 2_000 }).catch(() => "")) ?? "").trim().length
-      : 0;
-    if (!fillSuccess || actualLength < expectedCompactLen * 0.9) {
-      await page.evaluate(
-        ({ selector, text }) => {
-          const candidates = Array.from(
-            document.querySelectorAll<HTMLElement>(selector),
-          );
-          const editor =
-            candidates.find((el) => {
-              const rect = el.getBoundingClientRect();
-              return rect.width > 0 && rect.height > 0;
-            }) ?? candidates[0];
-          if (!editor) return;
-          editor.focus();
-          editor.replaceChildren();
-          for (const line of text.split(/\r?\n/)) {
-            const p = document.createElement("p");
-            if (line.length > 0) {
-              p.textContent = line;
-            } else {
-              p.appendChild(document.createElement("br"));
-            }
-            editor.appendChild(p);
-          }
-          editor.dispatchEvent(
-            new InputEvent("input", {
-              bubbles: true,
-              inputType: "insertText",
-            }),
-          );
-          editor.dispatchEvent(new Event("input", { bubbles: true }));
-          editor.dispatchEvent(new Event("change", { bubbles: true }));
-        },
-        { selector: GEMINI_SELECTORS.composer, text: promptText },
-      );
-      await page.waitForTimeout(250);
-    }
-
-    const sendLocator = await this.findVisibleLocator(
-      page,
-      GEMINI_SELECTORS.sendButton,
-    );
-    const isSendEnabled = sendLocator
-      ? await sendLocator.isEnabled({ timeout: 500 }).catch(() => false)
-      : false;
-    if (!isSendEnabled) {
-      await composerLocator.focus({ timeout: 1_500 }).catch(() => {});
-      await page.keyboard.press("Space").catch(() => {});
-      await page.keyboard.press("Backspace").catch(() => {});
-      await page.waitForTimeout(180);
-    }
-  }
-
-  private async submitPrompt(page: Page, signal?: AbortSignal): Promise<void> {
-    const composerLocator = await this.findVisibleLocator(
-      page,
-      GEMINI_SELECTORS.composer,
-    );
-    if (!composerLocator) {
-      throw new Error(
-        "[gemini-image-worker] Không tìm thấy composer đang hiển thị để gửi prompt.",
-      );
-    }
-
-    const submitDeadline = Date.now() + 15_000;
-    let attempt = 0;
-    let clickedAtLeastOnce = false;
-
-    while (Date.now() < submitDeadline) {
-      this.throwIfAborted(signal);
-      attempt += 1;
-
-      const stopVisible = await this.findVisibleLocator(
-        page,
-        GEMINI_SELECTORS.stopButton,
-      );
-      const composerText = (
-        (await composerLocator.textContent({ timeout: 1_500 }).catch(() => "")) ?? ""
-      ).trim();
-
-      if (
-        Boolean(stopVisible) ||
-        (clickedAtLeastOnce && composerText.length === 0)
-      ) {
-        return;
-      }
-
-      if (!clickedAtLeastOnce && composerText.length === 0) {
-        throw new Error(
-          "[gemini-image-worker] Composer trống trước khi bấm nút Send.",
-        );
-      }
-
-      const sendLocator = await this.findVisibleLocator(
-        page,
-        GEMINI_SELECTORS.sendButton,
-      );
-      const canClickSend = sendLocator
-        ? await sendLocator.isEnabled({ timeout: 300 }).catch(() => false)
-        : false;
-
-      if (sendLocator && canClickSend) {
-        const clickOk = await sendLocator
-          .click({ timeout: 1_500 })
-          .then(() => true)
-          .catch(() => false);
-        if (clickOk) {
-          clickedAtLeastOnce = true;
-        }
-      } else if (attempt >= 2 && attempt % 2 === 0) {
-        await composerLocator.focus().catch(() => {});
-        await page.keyboard.press("Space").catch(() => {});
-        await page.keyboard.press("Backspace").catch(() => {});
-      }
-
-      await page.waitForTimeout(350);
-    }
-
-    throw new Error(
-      "[gemini-image-worker] Không thể xác nhận prompt tạo ảnh đã được gửi trong 15 giây.",
-    );
-  }
-
   private async waitForGeneratedImage(
     page: Page,
     baselineResponseCount: number,
     options: GeminiImageRunOptions,
   ): Promise<ImageTurnResult> {
     const hardTimeoutMs = options.hardTimeoutMs ?? this.defaultHardTimeoutMs;
+    const idleTimeoutMs = options.idleTimeoutMs ?? this.defaultIdleTimeoutMs;
     const deadline = Date.now() + hardTimeoutMs;
     let lastHeartbeatAt = Date.now();
+    let lastActivityAt = Date.now();
+    let lastActivityKey = "";
     let seenGenerating = false;
     let lastResponseText = "";
     let textOnlyStableCycles = 0;
@@ -690,6 +675,12 @@ export class GeminiImageWorker {
         seenGenerating = true;
       }
 
+      const activityKey = `${snapshot.hasNewResponse}:${snapshot.isGenerating}:${snapshot.hasPendingImage}:${snapshot.hasReadyImage}:${snapshot.responseText.length}`;
+      if (activityKey !== lastActivityKey) {
+        lastActivityKey = activityKey;
+        lastActivityAt = Date.now();
+      }
+
       if (snapshot.hasReadyImage && !snapshot.isGenerating) {
         const extracted = await this.extractLatestImageAsPng(
           page,
@@ -737,6 +728,13 @@ export class GeminiImageWorker {
       } else {
         lastResponseText = "";
         textOnlyStableCycles = 0;
+      }
+
+      if (Date.now() - lastActivityAt >= idleTimeoutMs) {
+        await this.stopGeneration(page).catch(() => {});
+        throw new Error(
+          `Gemini Web image generation stalled with no progress for ${idleTimeoutMs}ms`,
+        );
       }
 
       await page.waitForTimeout(300);
@@ -849,30 +847,10 @@ export class GeminiImageWorker {
     timeoutMs: number,
     signal?: AbortSignal,
   ): Promise<void> {
-    const deadline = Date.now() + timeoutMs;
-    while (Date.now() < deadline) {
-      this.throwIfAborted(signal);
-      const visible = await this.findVisibleLocator(
-        page,
-        GEMINI_SELECTORS.composer,
-      );
-      if (visible) return;
-      await page.waitForTimeout(100);
-    }
-    throw new Error(
-      `[gemini-image-worker] Không tìm thấy ô nhập liệu Gemini hiển thị sau ${timeoutMs}ms.`,
-    );
+    await waitForVisibleGeminiComposer(page, timeoutMs, this.logPrefix, signal);
   }
 
   private async waitForComposerIdle(page: Page): Promise<void> {
-    const deadline = Date.now() + 10_000;
-    while (Date.now() < deadline) {
-      const stopBtn = await this.findVisibleLocator(
-        page,
-        GEMINI_SELECTORS.stopButton,
-      );
-      if (!stopBtn) return;
-      await page.waitForTimeout(250);
-    }
+    await waitForGeminiComposerIdle(page);
   }
 }

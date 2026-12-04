@@ -1,5 +1,7 @@
 import type { Page } from "playwright-core";
+import type { HumanInteractionDriver } from "../web/browser/human-interaction-driver";
 import type { NormalizedImageAttachment } from "../web/normalization/canonical-types";
+import { geminiHumanDriver } from "./composer-input";
 import { GEMINI_SELECTORS } from "./selectors";
 
 export interface GeminiAttachmentPayload {
@@ -27,6 +29,7 @@ export class GeminiAttachments {
     page: Page,
     images: readonly NormalizedImageAttachment[],
     signal?: AbortSignal,
+    driver: HumanInteractionDriver = geminiHumanDriver,
   ): Promise<boolean> {
     if (!images || images.length === 0) return false;
     if (signal?.aborted) {
@@ -46,7 +49,12 @@ export class GeminiAttachments {
           "[gemini-attachments] Không tìm thấy nút Upload & tools trên Gemini.",
         );
       }
-      await uploadBtn.click({ timeout: 3_000 });
+      await driver.click(page, uploadBtn, {
+        timeoutMs: 3_000,
+        signal,
+        allowForceFallback: false,
+        allowDomClickFallback: false,
+      });
     }
 
     const imageInput = page.locator(GEMINI_SELECTORS.imageFileInput).first();
@@ -56,11 +64,11 @@ export class GeminiAttachments {
 
     if ((await imageInput.count().catch(() => 0)) > 0) {
       await imageInput.setInputFiles(payloads);
-      await page.waitForTimeout(300);
+      await driver.pause(page, 220, 380, signal);
       if ((await menuOverlay.count().catch(() => 0)) > 0) {
         await page.keyboard.press("Escape").catch(() => {});
       }
-      await this.waitForUploadSettlement(page, signal);
+      await this.waitForUploadSettlement(page, signal, driver);
       return true;
     }
 
@@ -70,22 +78,28 @@ export class GeminiAttachments {
       .first();
     const [fileChooser] = await Promise.all([
       page.waitForEvent("filechooser", { timeout: 8_000 }),
-      uploadFilesItem.click({ timeout: 3_000 }),
+      driver.click(page, uploadFilesItem, {
+        timeoutMs: 3_000,
+        signal,
+        allowForceFallback: false,
+        allowDomClickFallback: false,
+      }),
     ]);
     await fileChooser.setFiles(payloads);
-    await page.waitForTimeout(300);
+    await driver.pause(page, 220, 380, signal);
     if ((await menuOverlay.count().catch(() => 0)) > 0) {
       await page.keyboard.press("Escape").catch(() => {});
     }
-    await this.waitForUploadSettlement(page, signal);
+    await this.waitForUploadSettlement(page, signal, driver);
     return true;
   }
 
   private async waitForUploadSettlement(
     page: Page,
     signal?: AbortSignal,
+    driver: HumanInteractionDriver = geminiHumanDriver,
   ): Promise<void> {
-    await page.waitForTimeout(350);
+    await driver.pause(page, 240, 420, signal);
     const deadline = Date.now() + 15_000;
     while (Date.now() < deadline) {
       if (signal?.aborted) {

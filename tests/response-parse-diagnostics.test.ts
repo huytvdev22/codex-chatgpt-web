@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import {
   existsSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   statSync,
@@ -20,6 +21,15 @@ import {
   classifyRuntimeDiagnosticError,
   sanitizeDiagnosticsLogSettings,
 } from "../src/adapters/web/diagnostics";
+import {
+  TurnTraceRecorder,
+  redactLargeTracePayloads,
+} from "../src/adapters/web/execution";
+import {
+  WebTurnEngine,
+  type WebProviderDefinition,
+  type WebRuntimeLifecycleOps,
+} from "../src/adapters/web";
 import { AssistantResponseParser } from "../src/assistant/assistant-response-parser";
 import type { StrictWebResponseResult } from "../src/adapters/web/protocol/strict-response-parser";
 
@@ -468,5 +478,248 @@ describe("ResponseParseDiagnostics & ResponseParseLogStore", () => {
     // Đẩy thời gian vượt quá retentionDays = 1 -> snapshot lọc bỏ bản ghi cũ
     currentNow = new Date("2026-12-03T00:00:00.000Z");
     expect(logStore.snapshot().records.length).toBe(0);
+  });
+});
+
+function createMockEngineDeps(executeImpl: WebProviderDefinition["browser"]["executeTurn"]) {
+  const dir = makeTempDir();
+  const logFilePath = join(dir, "diagnostics", "response-parse.jsonl");
+  const traceDir = join(dir, "diagnostics", "turn-traces");
+  const logStore = new ResponseParseLogStore({ filePath: logFilePath });
+  const diagnostics = new ResponseParseDiagnostics(logStore);
+  const traceRecorder = new TurnTraceRecorder({
+    enabled: true,
+    outputDir: traceDir,
+  });
+  const lifecycleOps: Partial<WebRuntimeLifecycleOps> = {
+    resolveDescriptorPath: () => join(dir, "launcher.json"),
+    startTurn: async () => ({
+      surfaceId: "mock-surface-1",
+      conversationId: undefined,
+      connectorBound: false,
+      reused: false,
+      acquisitionKind: "cold",
+      connection: { page: {} } as any,
+    }),
+    endTurn: async () => {},
+    heartbeatTurn: async () => {},
+    closeTurn: async () => {},
+  };
+  const definition: WebProviderDefinition = {
+    id: "ai-studio",
+    assistantName: "AI Studio",
+    logPrefix: "ai-studio-test",
+    policies: { manageLauncherLeaseInEngine: true },
+    conversation: {
+      resolveConversationKey: () => "mock-key",
+    },
+    browser: {
+      launcherProviderId: "ai-studio",
+      connectorIdentity: "ai-studio",
+      executeTurn: executeImpl,
+    },
+  };
+  const engine = new WebTurnEngine(
+    definition,
+    undefined,
+    lifecycleOps,
+    traceRecorder,
+    undefined,
+    undefined,
+    diagnostics,
+  );
+  return { dir, logFilePath, traceDir, logStore, engine };
+}
+
+function collectJsonFiles(rootDir: string): string[] {
+  if (!existsSync(rootDir)) return [];
+  const results: string[] = [];
+  for (const entry of readdirSync(rootDir, { withFileTypes: true })) {
+    const full = join(rootDir, entry.name);
+    if (entry.isDirectory()) {
+      results.push(...collectJsonFiles(full));
+    } else if (entry.isFile() && entry.name.endsWith(".json")) {
+      results.push(full);
+    }
+  }
+  return results;
+}
+
+describe("Diagnostics & Turn Trace cho /v2/responses, /v1/images/* và TTS Speech", () => {
+  test("redactLargeTracePayloads ẩn audioBase64, b64_json, data:audio base64 và Buffer nhị phân", () => {
+    const hugeBase64 = "A".repeat(700);
+    const redacted = redactLargeTracePayloads({
+      audioBase64: hugeBase64,
+      b64_json: hugeBase64,
+      imageBase64: hugeBase64,
+      dataBase64: hugeBase64,
+      audioUrl: `data:audio/wav;base64,${hugeBase64}`,
+      rawBuffer: Buffer.from(hugeBase64),
+      prompt: "Giữ nguyên prompt ngắn",
+    }) as Record<string, unknown>;
+
+    expect(redacted.audioBase64).toBe("[audioBase64 omitted (700 chars)]");
+    expect(redacted.b64_json).toBe("[b64_json omitted (700 chars)]");
+    expect(redacted.imageBase64).toBe("[imageBase64 omitted (700 chars)]");
+    expect(redacted.dataBase64).toBe("[dataBase64 omitted (700 chars)]");
+    expect(redacted.audioUrl).toBe(
+      `[data:audio/wav;base64,<omitted ${"data:audio/wav;base64,".length + 700} chars>]`,
+    );
+    expect(redacted.rawBuffer).toBe("[Binary omitted (700 bytes)]");
+    expect(redacted.prompt).toBe("Giữ nguyên prompt ngắn");
+  });
+
+  test("classifyRuntimeDiagnosticError phân loại đúng MODEL_UNAVAILABLE", () => {
+    const c1 = classifyRuntimeDiagnosticError(
+      new Error("Model isn't available right now. Please wait a minute and try again."),
+    );
+    expect(c1?.category).toBe("bridge");
+    expect(c1?.errorCode).toBe("MODEL_UNAVAILABLE");
+
+    const c2 = classifyRuntimeDiagnosticError(
+      new Error("Failed to generate content: service is unavailable"),
+    );
+    expect(c2?.category).toBe("bridge");
+    expect(c2?.errorCode).toBe("MODEL_UNAVAILABLE");
+  });
+
+  test("WebTurnEngine.runRawTurn (/v2/responses) ghi đầy đủ Diagnostics & Turn Trace khi thành công và khi lỗi", async () => {
+    let shouldFail = false;
+    const { traceDir, logStore, engine } = createMockEngineDeps(async () => {
+      if (shouldFail) {
+        throw new Error("Model isn't available right now. Please wait a minute and try again.");
+      }
+      return {
+        rawResponse: "Kết quả raw V2",
+        conversationId: "conv-raw-1",
+      };
+    });
+
+    const okResult = await engine.runRawTurn(
+      {
+        modelId: "ai-studio/gemini-2.5-pro",
+        prompt: "Hãy viết kịch bản podcast ngắn",
+        conversationKey: "podcast-thread-1",
+      },
+      { headers: new Headers() },
+    );
+    expect(okResult.outputText).toBe("Kết quả raw V2");
+    expect(okResult.conversationId).toBe("conv-raw-1");
+
+    shouldFail = true;
+    await expect(
+      engine.runRawTurn(
+        {
+          modelId: "ai-studio/gemini-2.5-pro",
+          prompt: "Thử lượt lỗi",
+          conversationKey: "podcast-thread-1",
+        },
+        { headers: new Headers() },
+      ),
+    ).rejects.toThrow("Model isn't available right now");
+
+    const records = logStore.snapshot().records;
+    expect(records.length).toBe(2);
+    expect(records[0].resultKind).toBe("runtime_error");
+    expect(records[0].errorCode).toBe("MODEL_UNAVAILABLE");
+    expect(records[0].traceFilePath).toBeTruthy();
+
+    expect(records[1].resultKind).toBe("final_answer");
+    expect(records[1].category).toBe("bridge");
+    expect(records[1].conversationId).toBe("conv-raw-1");
+    expect(records[1].traceFilePath).toBeTruthy();
+
+    const traceFiles = collectJsonFiles(traceDir).sort();
+    expect(traceFiles.length).toBe(2);
+    const firstTrace = JSON.parse(readFileSync(traceFiles[0], "utf8"));
+    const secondTrace = JSON.parse(readFileSync(traceFiles[1], "utf8"));
+    expect(firstTrace.meta.endpoint).toBe("/v2/responses");
+    expect(firstTrace.meta.operation).toBe("RAW_V2");
+    expect(firstTrace.meta.finalStatus).toBe("completed");
+    expect(secondTrace.meta.finalStatus).toBe("failed");
+    expect(secondTrace.meta.error).toContain("Model isn't available right now");
+  });
+
+  test("WebTurnEngine.runEphemeralSurfaceTask ghi Trace & Diagnostics cho Image/TTS không lộ base64 và bỏ qua khi không có trace", async () => {
+    const { traceDir, logStore, engine } = createMockEngineDeps(async () => ({
+      rawResponse: "",
+    }));
+    const largeAudioBase64 = Buffer.from("FAKE_WAV_BYTES_".repeat(80)).toString("base64");
+
+    // 1. Tác vụ TTS có options.trace thành công -> có metadata, tuyệt đối không lưu base64
+    await engine.runEphemeralSurfaceTask(
+      { headers: new Headers() },
+      async () => ({
+        mimeType: "audio/wav",
+        audioBase64: largeAudioBase64,
+      }),
+      {
+        conversationKeySource: "speech:default:tts",
+        trace: {
+          endpoint: "/v1beta/models/:model:generateContent",
+          operation: "SPEECH_TTS",
+          modelId: "gemini-2.5-pro-preview-tts",
+          threadId: "speech:default:tts",
+          promptText: "Xin chào thính giả",
+          rawRequest: {
+            endpoint: "/v1beta/models/:model:generateContent",
+            modelId: "gemini-2.5-pro-preview-tts",
+            audioBase64: largeAudioBase64,
+          },
+          summarizeResult: (res) => ({
+            preview: `[SPEECH_TTS] mime=${res.mimeType} bytes=${Buffer.byteLength(res.audioBase64, "base64")}`,
+            outcomeMeta: { mimeType: res.mimeType },
+          }),
+        },
+      },
+    );
+
+    // 2. Tác vụ có options.trace gặp lỗi -> ghi runtime_error kèm traceFilePath
+    await expect(
+      engine.runEphemeralSurfaceTask(
+        { headers: new Headers() },
+        async () => {
+          throw new Error("Model isn't available right now. Please wait a minute and try again.");
+        },
+        {
+          conversationKeySource: "image:test",
+          trace: {
+            endpoint: "/v1/images/generations",
+            operation: "IMAGE_GENERATE",
+            modelId: "gemini/imagen-3",
+            threadId: "image-thread-1",
+            promptText: "Vẽ bìa podcast",
+          },
+        },
+      ),
+    ).rejects.toThrow("Model isn't available right now");
+
+    // 3. Tác vụ nội bộ không truyền trace (như discoverModels / checkUsageLimit) -> KHÔNG ghi thêm bản ghi
+    await engine.runEphemeralSurfaceTask(
+      { headers: new Headers() },
+      async () => ["model-a"],
+    );
+
+    const records = logStore.snapshot().records;
+    expect(records.length).toBe(2);
+    expect(records[0].resultKind).toBe("runtime_error");
+    expect(records[0].errorCode).toBe("MODEL_UNAVAILABLE");
+    expect(records[1].resultKind).toBe("final_answer");
+    expect(records[1].preview).toContain("[SPEECH_TTS]");
+    expect(records[1].preview).not.toContain(largeAudioBase64);
+
+    const traceFiles = collectJsonFiles(traceDir);
+    expect(traceFiles.length).toBe(2);
+    const ttsFile = traceFiles.find((p) => p.includes("SPEECH_TTS"));
+    const imageFile = traceFiles.find((p) => p.includes("IMAGE_GENERATE"));
+    expect(ttsFile).toBeTruthy();
+    expect(imageFile).toBeTruthy();
+    const ttsTraceText = readFileSync(ttsFile!, "utf8");
+    expect(ttsTraceText).not.toContain(largeAudioBase64);
+    expect(ttsTraceText).toContain("audioBase64 omitted");
+    expect(ttsTraceText).toContain("SPEECH_TTS");
+    const imageTrace = JSON.parse(readFileSync(imageFile!, "utf8"));
+    expect(imageTrace.meta.endpoint).toBe("/v1/images/generations");
+    expect(imageTrace.meta.finalStatus).toBe("failed");
   });
 });

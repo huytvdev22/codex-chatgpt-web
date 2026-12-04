@@ -5,6 +5,7 @@ import type { Page } from "playwright-core";
 import {
   AiStudioSpeechWorker,
   buildAiStudioSpeechUrl,
+  isTransientAiStudioSpeechError,
   orderSpeakersByTranscript,
   parseGeminiSpeechScript,
 } from "../src/adapters/ai-studio";
@@ -623,5 +624,176 @@ describe("Gemini Speech (TTS / Podcast) via AI Studio UI", () => {
     expect(mock.getPauseClickedCount()).toBe(0);
     expect(mock.isAudioPlaying()).toBe(false);
     expect(mock.isLateGuardInstalled()).toBe(true);
+  });
+
+  test("executeSpeech tự reload và retry 1 lần khi gặp lỗi 403/permission denied tạm thời, không retry khi quota exceeded", async () => {
+    expect(isTransientAiStudioSpeechError(new Error("[AI Studio Web Error] http status code: 403"))).toBe(true);
+    expect(isTransientAiStudioSpeechError(new Error("[AI Studio Web Error] Quota exceeded"))).toBe(false);
+
+    const worker = new AiStudioSpeechWorker();
+    let runAttempt = 0;
+    let reloadCount = 0;
+    let runClicked = false;
+
+    const fakePage = {
+      url: () => "https://aistudio.google.com/generate-speech?model=gemini-2.5-pro-preview-tts",
+      goto: async () => {},
+      reload: async () => {
+        reloadCount += 1;
+        runClicked = false;
+      },
+      waitForTimeout: async () => {},
+      keyboard: { press: async () => {} },
+      on: () => {},
+      off: () => {},
+      locator: (sel: string) => {
+        const loc: Record<string, unknown> = {
+          page: () => fakePage,
+          first: () => loc,
+          waitFor: async () => {},
+          isVisible: async () =>
+            sel.includes("Enter a prompt") || sel.includes("ctrl-enter-submits") || sel.includes("TEXT"),
+          count: async () => 1,
+          getAttribute: async () => (sel.includes("TEXT") ? "true" : null),
+          scrollIntoViewIfNeeded: async () => {},
+          hover: async () => {},
+          click: async () => {
+            if (sel === "button.ctrl-enter-submits") {
+              runAttempt += 1;
+              runClicked = true;
+            }
+          },
+          fill: async () => {},
+        };
+        return loc;
+      },
+      evaluate: async (fn: unknown, arg?: unknown) => {
+        if (typeof arg === "string") {
+          return {
+            mimeType: "audio/wav",
+            audioBase64: Buffer.from("WAV_RETRY_OK").toString("base64"),
+            byteLength: 12,
+          };
+        }
+        if (arg && typeof arg === "object" && "errorSelector" in (arg as Record<string, unknown>)) {
+          if (runAttempt === 1) {
+            return {
+              detectedError: "Http response at 400 or 500 level, http status code: 403",
+              audioSrc: "",
+              isGenerating: false,
+            };
+          }
+          return {
+            detectedError: "",
+            audioSrc: runClicked ? "blob:https://aistudio.google.com/retry-audio" : "",
+            isGenerating: false,
+          };
+        }
+        if (String(fn).includes("waa-pa")) {
+          return { waaReady: true, pageAgeMs: 2_500 };
+        }
+        return "";
+      },
+    } as unknown as Page;
+
+    const result = await worker.executeSpeech(fakePage, {
+      modelId: "gemini-2.5-pro-preview-tts",
+      text: "Speaker 1: Retry test",
+      speakers: [],
+    });
+    expect(reloadCount).toBe(1);
+    expect(runAttempt).toBe(2);
+    expect(Buffer.from(result.audioBase64, "base64").toString()).toBe("WAV_RETRY_OK");
+  });
+
+  test("executeSpeech giữ nguyên fill() nguyên tử cho transcript (không gõ từng ký tự) nhưng vẫn đi đường chuột Bézier + click có position", async () => {
+    const worker = new AiStudioSpeechWorker();
+    const events: string[] = [];
+    let filledTranscript = "";
+    let keyboardTypeCalled = false;
+    let runClicked = false;
+
+    const fakePage = {
+      url: () => "https://aistudio.google.com/generate-speech?model=gemini-2.5-pro-preview-tts",
+      goto: async () => {},
+      waitForTimeout: async () => {},
+      mouse: {
+        move: async (x: number, y: number) => {
+          events.push(`mouse:${Math.round(x)},${Math.round(y)}`);
+        },
+      },
+      keyboard: {
+        press: async () => {},
+        type: async () => {
+          keyboardTypeCalled = true;
+        },
+        insertText: async () => {
+          keyboardTypeCalled = true;
+        },
+      },
+      on: () => {},
+      off: () => {},
+      locator: (sel: string) => {
+        const isTranscript = sel.includes("Enter a prompt");
+        const isRun = sel === "button.ctrl-enter-submits";
+        const loc: Record<string, unknown> = {
+          page: () => fakePage,
+          first: () => loc,
+          waitFor: async () => {},
+          isVisible: async () => isTranscript || isRun || sel.includes("TEXT"),
+          count: async () => 1,
+          getAttribute: async () => (sel.includes("TEXT") ? "true" : null),
+          boundingBox: async () => ({ x: 50, y: 120, width: 320, height: 80 }),
+          scrollIntoViewIfNeeded: async () => {},
+          hover: async (opts?: { position?: { x: number; y: number } }) => {
+            if (isTranscript && opts?.position) {
+              events.push("hover:transcript:pos");
+            }
+          },
+          click: async (opts?: { position?: { x: number; y: number } }) => {
+            if (isTranscript && opts?.position) {
+              events.push("click:transcript:pos");
+            }
+            if (isRun) runClicked = true;
+          },
+          fill: async (val: string) => {
+            if (isTranscript) filledTranscript = val;
+          },
+        };
+        return loc;
+      },
+      evaluate: async (fn: unknown, arg?: unknown) => {
+        if (typeof arg === "string") {
+          return {
+            mimeType: "audio/wav",
+            audioBase64: Buffer.from("WAV_ATOMIC_FILL").toString("base64"),
+            byteLength: 15,
+          };
+        }
+        if (arg && typeof arg === "object" && "errorSelector" in (arg as Record<string, unknown>)) {
+          return {
+            detectedError: "",
+            audioSrc: runClicked ? "blob:https://aistudio.google.com/atomic-fill" : "",
+            isGenerating: false,
+          };
+        }
+        if (String(fn).includes("waa-pa")) {
+          return { waaReady: true, pageAgeMs: 2_500 };
+        }
+        return "";
+      },
+    } as unknown as Page;
+
+    await worker.executeSpeech(fakePage, {
+      modelId: "gemini-2.5-pro-preview-tts",
+      text: "Speaker 1: Xin chào Podcast",
+      speakers: [],
+    });
+
+    expect(keyboardTypeCalled).toBe(false);
+    expect(filledTranscript).toBe("Speaker 1: Xin chào Podcast");
+    expect(events.filter((e) => e.startsWith("mouse:")).length).toBeGreaterThanOrEqual(7);
+    expect(events).toContain("hover:transcript:pos");
+    expect(events).toContain("click:transcript:pos");
   });
 });
