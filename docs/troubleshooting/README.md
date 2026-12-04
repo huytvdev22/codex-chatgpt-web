@@ -5,6 +5,7 @@
 
 | ID | Vấn đề / Lỗi | Providers | Trạng thái | File chi tiết |
 | :--- | :--- | :--- | :--- | :--- |
+| **169** | Gemini Web lỗi timeout 15s khi upload ảnh nặng (`rp_97e5ac67`) | `gemini`, `web`, `images`, `attachments` | ⏳ Chờ User Test & Confirm | [169-gemini-image-upload-settlement-timeout-15s.md](./169-gemini-image-upload-settlement-timeout-15s.md) |
 | **168** | Chuẩn hóa lớp Common `HumanInteractionDriver` và gia cố thao tác Browser cho AI Studio (Chat/TTS) & Gemini (Chat/Image) | `web`, `ai-studio`, `gemini`, `speech`, `images` | ⏳ Chờ User Test & Confirm | [168-shared-human-interaction-driver-and-browser-hardening.md](./168-shared-human-interaction-driver-and-browser-hardening.md) |
 | **167** | Báo `MISSING_RESPONSE_ENVELOPE` khi Gemini Web dùng `webResponse` làm nhãn ngôn ngữ codeblock (```` ```webResponse ````, `rp_31774117`) | `gemini`, `web`, `assistant`, `protocol` | ⏳ Chờ User Test & Confirm | [167-unwrap-webresponse-language-tag-code-fence.md](./167-unwrap-webresponse-language-tag-code-fence.md) |
 | **166** | `TurnTabManager` đóng nhầm tab `:assistant` khi AI Studio Turn 1 chưa kịp có `/prompts/{id}` làm Turn 2 mở chat mới (`rp_505e611b`) | `assistant`, `ai-studio`, `launcher`, `electron` | ⏳ Chờ User Test & Confirm | [166-assistant-ai-studio-tab-destroyed-when-turn1-missing-conversation-id.md](./166-assistant-ai-studio-tab-destroyed-when-turn1-missing-conversation-id.md) |

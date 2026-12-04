@@ -10,6 +10,22 @@ export interface GeminiAttachmentPayload {
   buffer: Buffer;
 }
 
+export interface GeminiAttachmentOptions {
+  settlementTimeoutMs?: number;
+}
+
+interface GeminiUploadSettlementSnapshot {
+  settled: boolean;
+  hasPreview: boolean;
+  stillLoading: boolean;
+  sendDisabled: boolean;
+  fatalError?: string;
+}
+
+const DEFAULT_UPLOAD_SETTLEMENT_TIMEOUT_MS = 60_000;
+const UPLOAD_ERROR_TEXT_REGEX =
+  /error|fail|unable|unsupported|too large|limit|exceed|lỗi|thất bại|không thể|quá lớn|vượt quá/i;
+
 export function geminiImageFilePayloads(
   images: readonly NormalizedImageAttachment[],
 ): GeminiAttachmentPayload[] {
@@ -30,6 +46,7 @@ export class GeminiAttachments {
     images: readonly NormalizedImageAttachment[],
     signal?: AbortSignal,
     driver: HumanInteractionDriver = geminiHumanDriver,
+    options?: GeminiAttachmentOptions,
   ): Promise<boolean> {
     if (!images || images.length === 0) return false;
     if (signal?.aborted) {
@@ -68,7 +85,7 @@ export class GeminiAttachments {
       if ((await menuOverlay.count().catch(() => 0)) > 0) {
         await page.keyboard.press("Escape").catch(() => {});
       }
-      await this.waitForUploadSettlement(page, signal, driver);
+      await this.waitForUploadSettlement(page, payloads, signal, driver, options);
       return true;
     }
 
@@ -90,43 +107,99 @@ export class GeminiAttachments {
     if ((await menuOverlay.count().catch(() => 0)) > 0) {
       await page.keyboard.press("Escape").catch(() => {});
     }
-    await this.waitForUploadSettlement(page, signal, driver);
+    await this.waitForUploadSettlement(page, payloads, signal, driver, options);
     return true;
   }
 
   private async waitForUploadSettlement(
     page: Page,
+    payloads: readonly GeminiAttachmentPayload[],
     signal?: AbortSignal,
     driver: HumanInteractionDriver = geminiHumanDriver,
+    options?: GeminiAttachmentOptions,
   ): Promise<void> {
     await driver.pause(page, 240, 420, signal);
-    const deadline = Date.now() + 15_000;
+    const timeoutMs =
+      options?.settlementTimeoutMs ?? DEFAULT_UPLOAD_SETTLEMENT_TIMEOUT_MS;
+    const deadline = Date.now() + Math.max(0, timeoutMs);
+    let lastState: GeminiUploadSettlementSnapshot = {
+      settled: false,
+      hasPreview: false,
+      stillLoading: false,
+      sendDisabled: false,
+    };
+
     while (Date.now() < deadline) {
       if (signal?.aborted) {
         throw new DOMException("Gemini upload aborted", "AbortError");
       }
-      const settled = await page
+      const snapshot = await page
         .evaluate(
-          ({ previewSel, loadingSel, sendSel }) => {
+          ({ previewSel, loadingSel, sendSel, errSel, errRegexSource }) => {
+            const errRegex = new RegExp(errRegexSource, "i");
+            const errorNodes = Array.from(
+              document.querySelectorAll<HTMLElement>(errSel),
+            );
+            for (const node of errorNodes) {
+              const rect = node.getBoundingClientRect();
+              if (rect.width <= 0 || rect.height <= 0) continue;
+              const text = (node.innerText || node.textContent || "").trim();
+              if (text && errRegex.test(text)) {
+                return {
+                  settled: false,
+                  hasPreview: Boolean(document.querySelector(previewSel)),
+                  stillLoading: Boolean(document.querySelector(loadingSel)),
+                  sendDisabled: false,
+                  fatalError: text.replace(/\s+/g, " ").slice(0, 240),
+                };
+              }
+            }
+
             const hasPreview = Boolean(document.querySelector(previewSel));
-            if (!hasPreview) return false;
             const stillLoading = Boolean(document.querySelector(loadingSel));
-            if (stillLoading) return false;
             const sendBtn = document.querySelector<HTMLButtonElement>(sendSel);
-            return !sendBtn || !sendBtn.disabled;
+            const sendDisabled = Boolean(sendBtn && sendBtn.disabled);
+            return {
+              settled: hasPreview && !stillLoading && !sendDisabled,
+              hasPreview,
+              stillLoading,
+              sendDisabled,
+            };
           },
           {
             previewSel: GEMINI_SELECTORS.attachmentPreview,
             loadingSel: GEMINI_SELECTORS.attachmentLoading,
             sendSel: GEMINI_SELECTORS.sendButton,
+            errSel: GEMINI_SELECTORS.errorBanner,
+            errRegexSource: UPLOAD_ERROR_TEXT_REGEX.source,
           },
         )
-        .catch(() => false);
-      if (settled) return;
+        .catch(
+          (): GeminiUploadSettlementSnapshot => ({
+            settled: false,
+            hasPreview: false,
+            stillLoading: false,
+            sendDisabled: false,
+          }),
+        );
+
+      lastState = snapshot;
+      if (snapshot.fatalError) {
+        throw new Error(
+          `[gemini-attachments] Gemini báo lỗi khi tải ảnh lên: ${snapshot.fatalError}`,
+        );
+      }
+      if (snapshot.settled) return;
       await page.waitForTimeout(250);
     }
+
+    const totalMb = (
+      payloads.reduce((sum, item) => sum + item.buffer.length, 0) /
+      (1024 * 1024)
+    ).toFixed(2);
+    const timeoutSec = Math.round(timeoutMs / 1000);
     throw new Error(
-      "[gemini-attachments] Không thấy preview ảnh đính kèm hoàn tất sau 15 giây.",
+      `[gemini-attachments] Không thấy preview ảnh đính kèm hoàn tất sau ${timeoutSec} giây (${payloads.length} ảnh, tổng ${totalMb} MB; trạng thái cuối: hasPreview=${lastState.hasPreview}, stillLoading=${lastState.stillLoading}, sendDisabled=${lastState.sendDisabled}).`,
     );
   }
 }
