@@ -300,7 +300,7 @@ function findMacApplication(root) {
 }
 
 function linuxUpdateInstallation() {
-  const guidance = "Quit Codex M365 Copilot, run install-launcher.sh from the README once, then reopen the installed app. Your settings and browser profile are preserved.";
+  const guidance = "Quit Codex Hub, run install-launcher.sh from the README once, then reopen the installed app. Your settings and browser profile are preserved.";
   const target = process.env.CODEX_WEB_GPT_APPIMAGE?.trim()
     || process.env.APPIMAGE?.trim();
   if (!target || !path.isAbsolute(target)) {

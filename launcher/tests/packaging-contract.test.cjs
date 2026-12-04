@@ -225,7 +225,7 @@ test("CI packages and smoke-launches on macOS, Windows, and Linux", () => {
   assert.match(releaseBuildAction, /Verify Linux AppImage ABI on current Arch\s+if: runner\.os == 'Linux' && runner\.arch == 'X64'/);
   assert.match(releaseBuildAction, /prepare-windows-baseline-bun\.ps1 -Version \$\{\{\s*inputs\.bun-version\s*\}\}/);
   assert.match(releaseBuildAction, /codesign --verify --deep --strict --verbose=2/);
-  assert.match(releaseBuildAction, /Codex M365 Copilot\.app/);
+  assert.match(releaseBuildAction, /Codex Hub\.app/);
 });
 
 test("Linux AppImage fallback uses one owned extraction and removes it on exit", {

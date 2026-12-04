@@ -1,7 +1,7 @@
 import type { Language } from "./types";
 
 const en = {
-  product: "Codex Web GPT",
+  product: "Codex Hub",
   devBadge: "DEV",
   devSetupTitle: "Set up the isolated DEV profile",
   devSetupSubtitle: "This browser, account, configuration, and runtime data stay separate from the normal launcher and Codex.",
@@ -25,7 +25,7 @@ const en = {
   chooseLanguageHint: "You can change this later in Settings.",
   continue: "Continue",
   supportTitle: "Before we start",
-  supportBody: "Star the repository and open my X profile to help more developers find Codex Web GPT. I share product updates and useful Codex tips on X.",
+  supportBody: "Star the repository and open my X profile to help more developers find Codex Hub. I share product updates and useful Codex tips on X.",
   star: "Star on GitHub",
   starred: "GitHub opened",
   follow: "Open my X",
@@ -59,7 +59,7 @@ const en = {
   browserReady: "Browser ready",
   showBrowser: "Show ChatGPT",
   hideBrowser: "Hide ChatGPT",
-  setupTitle: "Set up Codex Web GPT",
+  setupTitle: "Set up Codex Hub",
   setupSubtitle: "Three checks make ChatGPT Web available in the native Codex model picker.",
   coreSetup: "Core setup",
   optional: "Optional",

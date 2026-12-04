@@ -5,6 +5,7 @@
 
 | ID | Vấn đề / Lỗi | Providers | Trạng thái | File chi tiết |
 | :--- | :--- | :--- | :--- | :--- |
+| **172** | Đồng bộ tên hiển thị ("vỏ") sang `Codex Hub`, vá lệch tên trong installer và giữ nguyên định danh lưu trữ/Auto-Updater | `launcher`, `ui`, `packaging`, `installer` | ⏳ Chờ User Test & Confirm | [172-rebrand-launcher-shell-to-codex-hub.md](./172-rebrand-launcher-shell-to-codex-hub.md) |
 | **171** | Chuẩn hóa kích thước, bo cong squircle (`824/1024` macOS, `92%` Windows) và đổi biểu tượng trung lập cho `launcher/assets` | `launcher`, `assets`, `macos`, `windows` | ⏳ Chờ User Test & Confirm | [171-launcher-icon-squircle-macos-windows-sizing.md](./171-launcher-icon-squircle-macos-windows-sizing.md) |
 | **170** | Job build macOS ARM64 (`macos-15`) kẹt queue runner khi chạy workflow Release (`macos-26` + fallback + watchdog auto-retry) | `ci/cd`, `macos`, `release` | ⏳ Chờ User Test & Confirm | [170-release-macos-runner-queue-fallback-and-auto-retry.md](./170-release-macos-runner-queue-fallback-and-auto-retry.md) |
 | **169** | Gemini Web lỗi timeout 15s khi upload ảnh nặng (`rp_97e5ac67`) | `gemini`, `web`, `images`, `attachments` | ⏳ Chờ User Test & Confirm | [169-gemini-image-upload-settlement-timeout-15s.md](./169-gemini-image-upload-settlement-timeout-15s.md) |

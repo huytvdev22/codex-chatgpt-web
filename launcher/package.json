@@ -2,7 +2,7 @@
   "name": "codex-m365-copilot-launcher",
   "version": "6.18.3",
   "private": true,
-  "description": "Desktop control center for Codex M365 Copilot",
+  "description": "Desktop control center for Codex Hub",
   "author": "HUYTV",
   "type": "module",
   "main": "electron/main.cjs",
@@ -47,7 +47,7 @@
   },
   "build": {
     "appId": "dev.codexm365.launcher",
-    "productName": "Codex M365 Copilot",
+    "productName": "Codex Hub",
     "artifactName": "codex-m365-copilot-${version}-${os}-${arch}.${ext}",
     "asar": true,
     "asarUnpack": [

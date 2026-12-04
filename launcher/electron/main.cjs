@@ -290,7 +290,7 @@ async function requestQuit() {
   try {
     const activeOperation = runtimeHost?.currentOperation() || browserHost?.currentOperation();
     if (activeOperation) {
-      throw new Error(`Wait for ${activeOperation} to finish before quitting Codex Web GPT`);
+      throw new Error(`Wait for ${activeOperation} to finish before quitting Codex Hub`);
     }
     await runtimeSupervisor?.shutdown({ cancelActiveTurns: true, force: true });
     catalogMonitor?.stop();
@@ -945,7 +945,7 @@ async function start() {
     if (runtime.status === "external" || runtime.status === "needs-setup") {
       const detail = runtime.detail || (
         runtime.status === "external"
-          ? "Another process owns the configured Codex Web GPT runtime"
+          ? "Another process owns the configured Codex Hub runtime"
           : "The installed runtime configuration must be repaired from Setup"
       );
       publishOperation({

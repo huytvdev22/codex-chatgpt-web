@@ -3,16 +3,16 @@ const { Menu, nativeImage, Tray } = require("electron");
 
 const NATIVE_COPY = Object.freeze({
   "en": Object.freeze({
-    openLauncher: "Open Codex Web GPT",
+    openLauncher: "Open Codex Hub",
     quit: "Quit",
     exportDiagnostics: "Export privacy-safe diagnostics",
     cancel: "Cancel",
     remove: "Remove",
-    removeTitle: "Remove Codex Web GPT",
+    removeTitle: "Remove Codex Hub",
     removeMessage: "Remove the ChatGPT Web models from Codex and restore the previous model route?",
     removeDetail: "The launcher's ChatGPT login profile will be preserved. Codex must be restarted once.",
     retry: "Retry",
-    startupTitle: "Codex Web GPT could not start",
+    startupTitle: "Codex Hub could not start",
     startupDetail: "Retry starts the launcher again without changing your saved settings or ChatGPT profile.",
     startupCleanupFailed: "Startup cleanup failed",
     catalogFailure: "Codex reached the launcher, but loading its model catalog failed (HTTP {status}; {reason}). Restart the launcher and review the local launcher log if the problem persists.",
