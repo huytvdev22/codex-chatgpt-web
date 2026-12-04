@@ -31,7 +31,7 @@ function resolveLauncherProfile({
       : path.join(appData, "Codex M365 Copilot");
     return {
       kind: PRODUCTION_PROFILE,
-      displayName: "Codex M365 Copilot",
+      displayName: "Codex Hub",
       coreHome,
       codexHome: env.CODEX_HOME?.trim()
         ? resolveUserPath(env.CODEX_HOME.trim(), homeDir)
@@ -52,7 +52,7 @@ function resolveLauncherProfile({
   }
   return {
     kind: DEVELOPMENT_PROFILE,
-    displayName: "Codex Web GPT DEV",
+    displayName: "Codex Hub DEV",
     coreHome,
     codexHome: path.join(coreHome, "codex-home"),
     userData: path.join(coreHome, "launcher"),

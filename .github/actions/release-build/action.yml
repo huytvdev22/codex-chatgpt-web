@@ -68,7 +68,7 @@ runs:
         test -n "$archive"
         stage="$(mktemp -d)"
         ditto -x -k "$archive" "$stage"
-        codesign --verify --deep --strict --verbose=2 "$stage/Codex M365 Copilot.app"
+        codesign --verify --deep --strict --verbose=2 "$stage/Codex Hub.app"
     - name: Archive runtime
       if: runner.os != 'Windows'
       shell: bash

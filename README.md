@@ -1,4 +1,4 @@
-# Codex M365 Copilot
+# Codex Hub
 
 > **Phiên bản hiện tại:** `6.18.3`
 >
@@ -8,7 +8,7 @@
 >
 > **Nền tảng đóng gói:** Windows x64, macOS 13+ và Linux x64
 
-Codex M365 Copilot là một bridge cục bộ giúp Codex Desktop hoặc Codex CLI (và các client tương thích OpenAI Responses API) sử dụng mô hình **Microsoft 365 Copilot** thông qua giao diện Web. Dự án cung cấp một Responses API trên loopback, định tuyến toàn bộ request hợp lệ tới M365 Copilot Web Adapter (`src/adapters/m365-copilot/`).
+Codex Hub là một bridge cục bộ giúp Codex Desktop hoặc Codex CLI (và các client tương thích OpenAI Responses API) sử dụng các nền tảng AI Web (M365 Copilot, ChatGPT, Gemini, AI Studio, Duck.ai) thông qua giao diện Web. Dự án cung cấp một Responses API trên loopback, định tuyến toàn bộ request hợp lệ tới các Web Adapter tương ứng (`src/adapters/`).
 
 ## Kiến trúc
 
