@@ -1,0 +1,32 @@
+name: Release Watchdog
+
+on:
+  workflow_run:
+    workflows: ["Release"]
+    types: [completed]
+
+concurrency:
+  group: release-watchdog-${{ github.event.workflow_run.id }}
+  cancel-in-progress: false
+
+permissions:
+  actions: write
+  contents: read
+
+jobs:
+  retry_runner_stall:
+    name: Retry runner acquisition failures
+    timeout-minutes: 5
+    runs-on: ubuntu-latest
+    if: ${{ github.event.workflow_run.conclusion == 'failure' && github.event.workflow_run.run_attempt < 4 }}
+    steps:
+      - uses: actions/checkout@v6
+      - name: Inspect failed Release run and rerun if stalled on runner queue
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          TARGET_RUN_ID: ${{ github.event.workflow_run.id }}
+          TARGET_RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+          TARGET_RUN_CONCLUSION: ${{ github.event.workflow_run.conclusion }}
+          MAX_WATCHDOG_ATTEMPTS: "4"
+          RETRY_DELAY_SECONDS: "30"
+        run: node .github/scripts/release-runner-recovery.mjs watchdog-retry
