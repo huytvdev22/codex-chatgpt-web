@@ -133,7 +133,7 @@ export class GeminiAttachments {
       if (signal?.aborted) {
         throw new DOMException("Gemini upload aborted", "AbortError");
       }
-      const snapshot = await page
+      const rawSnapshot = await page
         .evaluate(
           ({ previewSel, loadingSel, sendSel, errSel, errRegexSource }) => {
             const errRegex = new RegExp(errRegexSource, "i");
@@ -182,6 +182,16 @@ export class GeminiAttachments {
             sendDisabled: false,
           }),
         );
+
+      const snapshot: GeminiUploadSettlementSnapshot =
+        typeof rawSnapshot === "boolean"
+          ? {
+              settled: rawSnapshot,
+              hasPreview: rawSnapshot,
+              stillLoading: !rawSnapshot,
+              sendDisabled: false,
+            }
+          : rawSnapshot;
 
       lastState = snapshot;
       if (snapshot.fatalError) {
