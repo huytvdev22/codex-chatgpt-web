@@ -1,6 +1,7 @@
 paths:
   .github/workflows/release.yml:
-    # GitHub added this standard public-repository Intel label after actionlint v1.7.7's label table.
+    # GitHub added these standard public-repository runner labels after actionlint v1.7.7's label table.
     # https://docs.github.com/en/actions/reference/runners/github-hosted-runners
     ignore:
+      - 'label "macos-26" is unknown'
       - 'label "macos-15-intel" is unknown'

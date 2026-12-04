@@ -30,7 +30,7 @@ const expected = [
   [".github/workflows/ci.yml", `bun-version: ${bunVersion}`],
   [".github/workflows/ci.yml", `-Version ${bunVersion}`],
   [".github/workflows/release.yml", `Bun-${bunVersion}.md`],
-  [".github/workflows/release.yml", `-Version ${bunVersion}`],
+  [".github/actions/release-build/action.yml", `-Version \${{ inputs.bun-version }}`],
 ] as const;
 for (const [path, needle] of expected) {
   if (!readFileSync(resolve(root, path), "utf8").includes(needle)) throw new Error(`${path} is not synchronized to ${packageVersion}`);
@@ -41,8 +41,8 @@ for (const arch of ["amd64", "arm64"]) {
     throw new Error(`release.yml must build the native Linux ${arch} runtime`);
   }
 }
-if (releaseWorkflow.split(`bun-version: ${bunVersion}`).length - 1 !== 2) {
-  throw new Error(`release.yml must pin Bun ${bunVersion} in both jobs`);
+if (releaseWorkflow.split(`bun-version: ${bunVersion}`).length - 1 !== 3) {
+  throw new Error(`release.yml must pin Bun ${bunVersion} across build, fallback, and publish jobs`);
 }
 const launcherVersion = (JSON.parse(readFileSync(resolve(root, "launcher/package.json"), "utf8")) as { version?: string }).version;
 if (launcherVersion !== packageVersion) throw new Error(`launcher/package.json is not synchronized to ${packageVersion}`);

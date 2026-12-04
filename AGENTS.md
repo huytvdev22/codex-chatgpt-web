@@ -18,24 +18,6 @@
     - Vì vậy khi sửa `assistant-prompt-templates.ts` hoặc `prompt/templates.ts`, **KHÔNG viết theo giọng system prompt API áp đặt vai trò** (kiểu *"Bạn là Trợ lý chạy trên máy..."* dễ gây xung đột danh tính, phòng thủ hoặc tự bịa giới hạn số bước tool).
     - Luôn viết như **người dùng đang nhắn trực tiếp với chatbot web** (ngôi **mình – bạn**): chấp nhận vai trò chatbot web của nó, nhờ nó xuất `<webResponse><tool_call>` để ứng dụng cục bộ trên máy của mình chạy hộ rồi gửi `<tool_result>` lại cho nó làm tiếp các bước kế tiếp (và nói rõ không giới hạn số bước để tránh model tự dừng giữa chừng).
 
-## Electron Development Guidelines
 
-This project is an Electron desktop application.
-
-For tasks involving Renderer Process, HTML, CSS,
-client-side JavaScript, UI, animations, accessibility,
-or browser performance:
-- Use the modern-web-guidance skill when relevant.
-- Prefer modern native Chromium APIs when appropriate.
-- Verify compatibility with the Chromium version
-  bundled in this project's Electron version.
-- Avoid unnecessary polyfills and dependencies.
-- **Browser Support:** Target Electron's bundled Chromium only; do not add cross-browser polyfills or legacy fallbacks for non-Chromium browsers.
-
-For Electron Main Process, Preload, IPC, Node.js,
-filesystem, SQLite, and background automation:
-- Follow Electron-specific best practices.
-- Do not force modern-web-guidance for these tasks.
-
-Always preserve Electron security boundaries,
-including contextIsolation and IPC restrictions.
+# release note
+khi đẩy bản release nhớ kèm release note nhé, ko quá dài cung ko quá sơ sài.
