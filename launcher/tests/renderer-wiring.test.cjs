@@ -796,3 +796,11 @@ test("app updater IPC, preload, Settings section and Sidebar navigation are wire
   assert.match(updaterSection, /api\.installUpdate/);
   assert.match(updaterSection, /api\.ignoreUpdateVersion/);
 });
+
+test("global audio mute preference wires Settings toggle to Electron AudioMuteController", () => {
+  assert.match(appSource, /setPreference\("muteAllAudio", checked\)/);
+  assert.match(ipcRouterSource, /key === "muteAllAudio"/);
+  assert.match(ipcRouterSource, /syncAudioMute\?\.\(nextState\.muteAllAudio === true\)/);
+  assert.match(electronMain, /new AudioMuteController\(/);
+  assert.match(electronMain, /audioMuteController\.attach\(\)/);
+});

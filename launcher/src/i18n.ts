@@ -135,6 +135,8 @@ const en = {
   keepRunningOnCloseBody: "Hide the launcher in the system tray so native and ChatGPT Web models remain available.",
   showDuringTurns: "Show browser during turns",
   showDuringTurnsBody: "Reveal the embedded ChatGPT surface whenever a browser turn is active.",
+  muteAllAudio: "Mute all app audio",
+  muteAllAudioBody: "Silence 100% of audio output across the entire app, including the main browser tab and background voice generation.",
   autoSwitchOnQuotaLimit: "Auto-switch profile on quota limit",
   autoSwitchOnQuotaLimitBody: "Automatically fail over to another signed-in profile with a fresh conversation when the current profile hits a model quota limit.",
   quotaExhaustedBanner: "Profile {profile} reached its quota limit{detail}.",

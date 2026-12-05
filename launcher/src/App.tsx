@@ -1660,6 +1660,14 @@ function SettingsSurface({
               .catch((cause) => setError(messageOf(cause)))}
           />
         </SettingRow>
+        <SettingRow body={copy.muteAllAudioBody} label={copy.muteAllAudio}>
+          <Switch
+            checked={snapshot.state.muteAllAudio === true}
+            onChange={(checked) => void api!.setPreference("muteAllAudio", checked)
+              .then(updateState)
+              .catch((cause) => setError(messageOf(cause)))}
+          />
+        </SettingRow>
         <SettingRow body={copy.autoSwitchOnQuotaLimitBody} label={copy.autoSwitchOnQuotaLimit}>
           <Switch
             checked={snapshot.state.autoSwitchProfileOnQuotaLimit === true}
