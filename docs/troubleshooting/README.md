@@ -5,6 +5,7 @@
 
 | ID | Vấn đề / Lỗi | Providers | Trạng thái | File chi tiết |
 | :--- | :--- | :--- | :--- | :--- |
+| **175** | Lỗi `No signed-in session` khi Import session Chrome trên Windows & AI Studio `403 Permission denied` do thiếu `"Google Chrome"` trong `Sec-CH-UA` | `ai-studio`, `launcher`, `electron`, `windows` | ⏳ Chờ User Test & Confirm | [175-windows-external-login-flush-and-aistudio-sec-ch-ua.md](./175-windows-external-login-flush-and-aistudio-sec-ch-ua.md) |
 | **174** | Electron mở hộp thoại `Save As` của OS khi `GeminiImageWorker` bấm nút Download tải ảnh full-size (`will-download`) | `launcher`, `electron`, `gemini`, `images` | ⏳ Chờ User Test & Confirm | [174-electron-will-download-save-as-dialog.md](./174-electron-will-download-save-as-dialog.md) |
 | **173** | API tạo ảnh Gemini chỉ lấy preview `<canvas>` (`1376x768`) thay vì tải bản `upsampled_img` full-size (`2752x1536`) qua nút Download | `gemini`, `web`, `images`, `cdp` | ✅ Đã Confirm | [173-gemini-image-download-full-size-button.md](./173-gemini-image-download-full-size-button.md) |
 | **172** | Đồng bộ tên hiển thị ("vỏ") sang `Codex Hub`, vá lệch tên trong installer và giữ nguyên định danh lưu trữ/Auto-Updater | `launcher`, `ui`, `packaging`, `installer` | ⏳ Chờ User Test & Confirm | [172-rebrand-launcher-shell-to-codex-hub.md](./172-rebrand-launcher-shell-to-codex-hub.md) |

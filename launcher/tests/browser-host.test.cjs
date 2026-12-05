@@ -3588,3 +3588,129 @@ test("TurnTabManager giữ và tái sử dụng tab :assistant khi Turn 1 chưa 
     manager.destroy();
   }
 });
+
+test("stopLoginProcess on win32 uses graceful taskkill before tree force-kill fallback", async () => {
+  const { stopLoginProcess } = require("../electron/browser/external-chrome-login-service.cjs");
+  const { EventEmitter } = require("node:events");
+
+  class FakeWinChild extends EventEmitter {
+    constructor(pid) {
+      super();
+      this.pid = pid;
+      this.exitCode = null;
+      this.signalCode = null;
+      this.killCalls = 0;
+    }
+    kill() {
+      this.killCalls += 1;
+      this.exitCode = 1;
+      this.emit("exit", 1, null);
+      return true;
+    }
+  }
+
+  // 1. Đóng êm bằng taskkill /PID (không /F) thành công
+  const gracefulChild = new FakeWinChild(4321);
+  const gracefulCalls = [];
+  await stopLoginProcess(gracefulChild, {
+    platform: "win32",
+    timeoutMs: 200,
+    settleDelayMs: 0,
+    execFileFn: (_cmd, args, _opts, cb) => {
+      gracefulCalls.push(args);
+      gracefulChild.exitCode = 0;
+      gracefulChild.emit("exit", 0, null);
+      cb(null);
+    },
+  });
+  assert.deepEqual(gracefulCalls, [["/PID", "4321"]]);
+  assert.equal(gracefulChild.killCalls, 0);
+
+  // 2. Quá timeout khi đóng êm -> fallback sang taskkill /PID /T /F
+  const stuckChild = new FakeWinChild(8765);
+  const fallbackCalls = [];
+  await stopLoginProcess(stuckChild, {
+    platform: "win32",
+    timeoutMs: 30,
+    settleDelayMs: 0,
+    execFileFn: (_cmd, args, _opts, cb) => {
+      fallbackCalls.push(args);
+      if (args.includes("/F")) {
+        stuckChild.exitCode = 1;
+        stuckChild.emit("exit", 1, null);
+      }
+      cb(null);
+    },
+  });
+  assert.deepEqual(fallbackCalls, [
+    ["/PID", "8765"],
+    ["/PID", "8765", "/T", "/F"],
+  ]);
+  assert.equal(stuckChild.killCalls, 0);
+});
+
+test("AiStudioBrowserProvider.onPrimarySessionCreated synchronizes Sec-CH-UA headers and preload once per session", () => {
+  const { AiStudioBrowserProvider } = require("../electron/browser/providers/ai-studio/ai-studio-browser-provider.cjs");
+  const {
+    CLIENT_HINTS_PRELOAD_ID,
+    applyChromeClientHintsHeaders,
+  } = require("../electron/browser/providers/chrome-client-hints.cjs");
+
+  const headerListeners = [];
+  const registeredPreloads = [];
+  let appliedUa = null;
+  const fakeSession = {
+    getUserAgent: () => "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) CodexHub/6.19.2 Chrome/148.0.7778.280 Electron/42.11.18 Safari/537.36",
+    setUserAgent: (ua) => {
+      appliedUa = ua;
+    },
+    webRequest: {
+      onBeforeSendHeaders: (_filter, listener) => {
+        headerListeners.push(listener);
+      },
+    },
+    getPreloadScripts: () => registeredPreloads,
+    registerPreloadScript: (entry) => {
+      registeredPreloads.push(entry);
+      return entry.id;
+    },
+  };
+
+  const provider = new AiStudioBrowserProvider();
+  provider.onPrimarySessionCreated(fakeSession);
+  provider.onPrimarySessionCreated(fakeSession);
+
+  assert.equal(
+    appliedUa,
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/148.0.7778.280 Safari/537.36",
+  );
+  assert.equal(headerListeners.length, 1);
+  assert.equal(registeredPreloads.length, 1);
+  assert.equal(registeredPreloads[0].id, CLIENT_HINTS_PRELOAD_ID);
+  assert.equal(registeredPreloads[0].type, "frame");
+
+  let callbackResult = null;
+  headerListeners[0]({
+    requestHeaders: {
+      "sec-ch-ua": "\"Not/A)Brand\";v=\"99\", \"Chromium\";v=\"148\"",
+      "Sec-CH-UA-Full-Version-List": "\"Not/A)Brand\";v=\"99.0.0.0\", \"Chromium\";v=\"148.0.7778.280\"",
+    },
+  }, (res) => {
+    callbackResult = res;
+  });
+
+  assert.equal(
+    callbackResult.requestHeaders["sec-ch-ua"],
+    "\"Not/A)Brand\";v=\"99\", \"Chromium\";v=\"148\", \"Google Chrome\";v=\"148\"",
+  );
+  assert.equal(
+    callbackResult.requestHeaders["Sec-CH-UA-Full-Version-List"],
+    "\"Not/A)Brand\";v=\"99.0.0.0\", \"Chromium\";v=\"148.0.7778.280\", \"Google Chrome\";v=\"148.0.7778.280\"",
+  );
+
+  // Không chèn trùng nếu đã có Google Chrome
+  const unchanged = applyChromeClientHintsHeaders({
+    "sec-ch-ua": "\"Not/A)Brand\";v=\"99\", \"Chromium\";v=\"148\", \"Google Chrome\";v=\"148\"",
+  }, { major: "148", full: "148.0.7778.280" });
+  assert.equal(unchanged.changed, false);
+});

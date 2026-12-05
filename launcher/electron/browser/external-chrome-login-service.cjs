@@ -1,6 +1,6 @@
 "use strict";
 
-const { spawn } = require("node:child_process");
+const { execFile, spawn } = require("node:child_process");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
@@ -140,14 +140,59 @@ function waitForProcessExit(child, timeoutMs) {
   });
 }
 
-async function stopLoginProcess(child) {
+function runTaskkill(args, execFileFn = execFile, timeoutMs = CHROME_STOP_TIMEOUT_MS) {
+  return new Promise((resolve) => {
+    try {
+      execFileFn("taskkill", args, { windowsHide: true, timeout: timeoutMs }, (error) => {
+        resolve(!error);
+      });
+    } catch {
+      resolve(false);
+    }
+  });
+}
+
+async function stopLoginProcess(child, {
+  platform = process.platform,
+  execFileFn = execFile,
+  timeoutMs = CHROME_STOP_TIMEOUT_MS,
+  settleDelayMs = 250,
+} = {}) {
   if (processExited(child)) return;
-  const graceful = waitForProcessExit(child, CHROME_STOP_TIMEOUT_MS);
+  if (platform === "win32" && Number.isInteger(child?.pid) && child.pid > 0) {
+    // Trên Windows, child.kill() gọi TerminateProcess khiến Chrome không kịp flush
+    // SQLite Cookies/LocalStorage xuống đĩa. Gửi WM_CLOSE qua taskkill (không /F) trước,
+    // chỉ fallback sang kill tree (/T /F) khi hết timeout.
+    const graceful = waitForProcessExit(child, timeoutMs);
+    const closedGracefully = await runTaskkill(["/PID", String(child.pid)], execFileFn, timeoutMs);
+    if (closedGracefully && await graceful) {
+      if (settleDelayMs > 0) {
+        await new Promise((resolve) => setTimeout(resolve, settleDelayMs));
+      }
+      return;
+    }
+    if (!processExited(child)) {
+      const forced = waitForProcessExit(child, timeoutMs);
+      const killedTree = await runTaskkill(["/PID", String(child.pid), "/T", "/F"], execFileFn, timeoutMs);
+      if (!killedTree && !processExited(child)) {
+        try {
+          child.kill();
+        } catch {}
+      }
+      await forced;
+    }
+    if (settleDelayMs > 0) {
+      await new Promise((resolve) => setTimeout(resolve, settleDelayMs));
+    }
+    return;
+  }
+
+  const graceful = waitForProcessExit(child, timeoutMs);
   try {
     child.kill();
   } catch {}
   if (await graceful) return;
-  const forced = waitForProcessExit(child, CHROME_STOP_TIMEOUT_MS);
+  const forced = waitForProcessExit(child, timeoutMs);
   try {
     child.kill("SIGKILL");
   } catch {}
@@ -455,5 +500,6 @@ module.exports = {
   cleanupStaleChromeState,
   hasGoogleAuthSessionCookies,
   resolveChromeExecutablePath,
+  stopLoginProcess,
   toElectronCookieDetails,
 };
