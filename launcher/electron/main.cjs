@@ -13,6 +13,7 @@ const {
   Notification,
   screen,
   shell,
+  webContents,
 } = require("electron");
 const {
   BrowserHost,
@@ -22,6 +23,7 @@ const {
 const { sanitizeChromeUserAgent } = require("./browser/providers/base-browser-provider.cjs");
 const { ExternalChromeLoginService } = require("./browser/external-chrome-login-service.cjs");
 const { BrowserControlServer } = require("./browser/control-server.cjs");
+const { AudioMuteController } = require("./app/audio-mute-controller.cjs");
 const { getAutostart, setAutostart } = require("./app/autostart.cjs");
 const { CatalogMonitor } = require("./app/catalog-monitor.cjs");
 const { IpcRouter, syncFreshConversationPreference, windowStateSnapshot } = require("./app/ipc-router.cjs");
@@ -450,6 +452,13 @@ async function start() {
   const logger = createLogger({
     filePath: path.join(app.getPath("logs"), "launcher.jsonl"),
   });
+  const audioMuteController = new AudioMuteController({
+    app,
+    webContents,
+    isMuted: () => stateStore.read().muteAllAudio === true,
+    logger,
+  });
+  audioMuteController.attach();
   const performanceCollector = new PerformanceResourceCollector({
     app,
     getBrowserHost: () => browserHost,
@@ -565,6 +574,7 @@ async function start() {
     ),
     limitsStore,
     syncFailoverSettings,
+    syncAudioMute: (muted) => audioMuteController.setMuted(muted),
     launcherProfile: LAUNCHER_PROFILE,
     isDevProfile: IS_DEV_PROFILE,
     coreHome: CORE_HOME,

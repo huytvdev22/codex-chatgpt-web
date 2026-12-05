@@ -514,6 +514,7 @@ export interface LauncherState {
   autoStart: boolean;
   keepRunningOnClose: boolean;
   showBrowserDuringTurns: boolean;
+  muteAllAudio: boolean;
   autoSwitchProfileOnQuotaLimit: boolean;
   experimentalBiggerContext: boolean;
   experimentalSkillAttachments: boolean;
@@ -720,6 +721,7 @@ export interface LauncherApi {
     key:
       | "keepRunningOnClose"
       | "showBrowserDuringTurns"
+      | "muteAllAudio"
       | "autoSwitchProfileOnQuotaLimit",
     value: boolean,
   ): Promise<LauncherState>;
