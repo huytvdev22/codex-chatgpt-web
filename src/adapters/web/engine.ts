@@ -1873,6 +1873,7 @@ export class WebTurnEngine {
       conversationKeySource?: string;
       retainOnCompleted?: boolean;
       omitConnectorIdentity?: boolean;
+      suppressDownloads?: boolean;
       trace?: EphemeralTaskTraceOptions<T>;
     },
   ): Promise<T> {
@@ -1914,6 +1915,7 @@ export class WebTurnEngine {
           omitConnectorIdentity: options?.omitConnectorIdentity,
           initialUrl: options?.initialUrl,
           profileId: options?.profileId,
+          suppressDownloads: options?.suppressDownloads,
           abortSignal: turnSignal,
           ops: this.lifecycleOps,
         });

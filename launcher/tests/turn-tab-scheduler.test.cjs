@@ -579,3 +579,82 @@ test("presentTurnView giữ nguyên deviceEmulationViewport cho tab nền AI Stu
   assert.deepEqual(tab.deviceEmulationViewport, { width: 1120, height: 720 });
   assert.equal(tab.deviceEmulationDirty, false);
 });
+
+test("ensureSessionDownloadGuard chặn will-download cho turn tab Gemini/suppressDownloads và cô lập theo session", () => {
+  const { host, manager } = createReactiveHostStub({ provider: "gemini" });
+  const listeners = [];
+  const fakeSession = {
+    on(event, fn) {
+      if (event === "will-download") listeners.push(fn);
+    },
+  };
+  const geminiWc = { id: 101 };
+  const speechWc = { id: 102 };
+  const primaryWc = { id: 999 };
+
+  host.turnTabs.set("gem-running", {
+    id: "gem-running",
+    provider: "gemini",
+    status: "running",
+    suppressDownloads: true,
+    view: { webContents: geminiWc },
+  });
+  host.turnTabs.set("speech-running", {
+    id: "speech-running",
+    provider: "ai-studio",
+    status: "running",
+    suppressDownloads: false,
+    view: { webContents: speechWc },
+  });
+  host.turnTabs.set("gem-ready", {
+    id: "gem-ready",
+    provider: "gemini",
+    status: "ready",
+    suppressDownloads: false,
+    view: { webContents: { id: 103 } },
+  });
+
+  manager.ensureSessionDownloadGuard(fakeSession);
+  manager.ensureSessionDownloadGuard(fakeSession);
+  assert.equal(listeners.length, 1);
+
+  const handler = listeners[0];
+
+  // 1. Gemini turn tab đang chạy -> preventDefault, không mở hộp thoại Save As
+  let gemPrevented = false;
+  let gemSavedPath = null;
+  handler(
+    { preventDefault: () => { gemPrevented = true; } },
+    { getFilename: () => "Gemini_Generated_Image_123.png", setSavePath: (p) => { gemSavedPath = p; } },
+    geminiWc,
+  );
+  assert.equal(gemPrevented, true);
+  assert.equal(gemSavedPath, null);
+
+  // 2. Non-gemini turn tab đang chạy (như AI Studio TTS fallback) -> lưu vào thư mục tạm, không preventDefault
+  let speechPrevented = false;
+  let speechSavedPath = null;
+  handler(
+    { preventDefault: () => { speechPrevented = true; } },
+    { getFilename: () => "speech.wav", setSavePath: (p) => { speechSavedPath = p; } },
+    speechWc,
+  );
+  assert.equal(speechPrevented, false);
+  assert.ok(typeof speechSavedPath === "string" && speechSavedPath.includes("codex-hub-turn-downloads"));
+
+  // 3. Primary view hoặc tab ready -> không can thiệp
+  let userPrevented = false;
+  let userSavedPath = null;
+  handler(
+    { preventDefault: () => { userPrevented = true; } },
+    { getFilename: () => "manual.png", setSavePath: (p) => { userSavedPath = p; } },
+    primaryWc,
+  );
+  handler(
+    { preventDefault: () => { userPrevented = true; } },
+    { getFilename: () => "ready.png", setSavePath: (p) => { userSavedPath = p; } },
+    { id: 103 },
+  );
+  assert.equal(userPrevented, false);
+  assert.equal(userSavedPath, null);
+});

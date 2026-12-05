@@ -538,6 +538,7 @@ export type LauncherTurnActivity =
       conversationIntent?: "new" | "resume" | "unknown";
       initialUrl?: string;
       profileId?: string;
+      suppressDownloads?: boolean;
     }
   | {
       phase: "heartbeat";

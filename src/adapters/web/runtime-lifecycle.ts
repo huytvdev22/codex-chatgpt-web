@@ -57,6 +57,7 @@ export async function acquireWebTurnSurface(options: {
   conversationIntent?: "new" | "resume" | "unknown";
   initialUrl?: string;
   profileId?: string;
+  suppressDownloads?: boolean;
   abortSignal?: AbortSignal;
   ops?: Partial<WebRuntimeLifecycleOps>;
 }): Promise<AcquiredWebTurnSurface> {
@@ -69,6 +70,7 @@ export async function acquireWebTurnSurface(options: {
     omitConnectorIdentity,
     initialUrl,
     profileId,
+    suppressDownloads,
     abortSignal,
   } = options;
   const ops: WebRuntimeLifecycleOps = {
@@ -127,6 +129,7 @@ export async function acquireWebTurnSurface(options: {
             : {}),
           ...(initialUrl ? { initialUrl } : {}),
           ...(profileId ? { profileId } : {}),
+          ...(suppressDownloads ? { suppressDownloads: true } : {}),
         },
         signal: abortSignal,
         resolveSurfaceId: definition.browser.resolveSurfaceId,
