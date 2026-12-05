@@ -514,3 +514,46 @@ test("browser control server /v1/turn/release scopes release by provider, profil
     await server.close();
   }
 });
+
+test("browser control server validates suppressDownloads and marks owned tab on turn start", async () => {
+  const tabObj = { id: "tab-img-1", suppressDownloads: false };
+  const host = {
+    provider: "gemini",
+    turnTabs: new Map([["tab-img-1", tabObj]]),
+    beginTurn: () => ({
+      surfaceId: "launcher_surface_id_0123456789AB",
+      tabId: "tab-img-1",
+      reused: false,
+      connectorBound: false,
+    }),
+  };
+  const server = await new BrowserControlServer({
+    logger: { info() {}, warn() {} },
+    getBrowserHost: () => host,
+    getPreferences: () => ({}),
+  }).start();
+  const descriptor = server.descriptor();
+  const post = (body, path = "/v1/turn/start") => fetch(`${descriptor.endpoint}${path}`, {
+    method: "POST",
+    headers: {
+      authorization: `Bearer ${descriptor.token}`,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify({
+      traceId: "abcdef123456",
+      helperPid: process.pid,
+      conversationKey: "a".repeat(64),
+      ...body,
+    }),
+  });
+  try {
+    assert.equal((await post({ suppressDownloads: "yes" })).status, 400);
+    assert.equal((await post({ suppressDownloads: true }, "/v1/turn/heartbeat")).status, 400);
+    const okRes = await post({ suppressDownloads: true });
+    assert.equal(okRes.status, 200);
+    await okRes.json();
+    assert.equal(tabObj.suppressDownloads, true);
+  } finally {
+    await server.close();
+  }
+});

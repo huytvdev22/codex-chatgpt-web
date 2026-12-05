@@ -373,6 +373,7 @@ export class GeminiAdapter extends WebProviderAdapter {
         ...(profileId ? { profileId } : {}),
         retainOnCompleted: false,
         omitConnectorIdentity: true,
+        suppressDownloads: true,
         trace: {
           endpoint,
           operation,

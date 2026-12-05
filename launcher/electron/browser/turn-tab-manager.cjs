@@ -1,4 +1,7 @@
 const { randomBytes } = require("node:crypto");
+const { mkdirSync } = require("node:fs");
+const { tmpdir } = require("node:os");
+const { join } = require("node:path");
 const { WebContentsView, powerMonitor, powerSaveBlocker } = require("electron");
 const { processRunning } = require("../runtime/process-tree.cjs");
 const {
@@ -202,6 +205,7 @@ class TurnTabManager {
     this.host = host;
     this.turnTabs = host.turnTabs instanceof Map ? host.turnTabs : new Map();
     this.pendingAllocations = new Map();
+    this.guardedDownloadSessions = new WeakSet();
     this.destroyed = false;
     this.closedTurnOwners = host.closedTurnOwners instanceof Map ? host.closedTurnOwners : new Map();
     this.userCancelledTurnOwners = host.userCancelledTurnOwners instanceof Map ? host.userCancelledTurnOwners : new Map();
@@ -599,6 +603,7 @@ class TurnTabManager {
     this.host.bindShellZoomShortcuts(view.webContents);
     if (view?.webContents?.session) {
       providerObj.onPrimarySessionCreated?.(view.webContents.session, this.host);
+      this.ensureSessionDownloadGuard(view.webContents.session);
     }
     providerObj.bindTurnContents(this.host, tab);
     if (useFreshSurface) freshClaim.surface.releaseGuards();
@@ -1324,6 +1329,8 @@ class TurnTabManager {
         existing.helperPid = helperPid;
         existing.traceId = traceId;
         existing.status = "running";
+        existing.suppressDownloads = false;
+        this.ensureSessionDownloadGuard(existing.view?.webContents?.session);
         existing.loading = true;
         existing.message = `${providerObj.displayName} is working`;
         if (!reused) {
@@ -1639,6 +1646,7 @@ class TurnTabManager {
       }
     }
     tab.status = status === "completed" ? "ready" : status === "aborted" ? "aborted" : "error";
+    tab.suppressDownloads = false;
     this.syncPowerSaveBlocker();
     tab.message = status === "completed" ? "Task completed" : message || `${providerObj.displayName} turn ${status}`;
     tab.loading = false;
@@ -1716,6 +1724,43 @@ class TurnTabManager {
       }
     }
     this.turnTabs.clear();
+  }
+
+  /**
+   * Chặn hộp thoại Save As mặc định của Electron đối với các turn tab tự động đang chạy:
+   * - Nếu tab đánh dấu `suppressDownloads` hoặc thuộc `gemini`, hủy sự kiện tải xuống (`event.preventDefault()`)
+   *   vì worker đã đọc trực tiếp `Buffer` gốc từ network response.
+   * - Các turn tab khác chuyển hướng sang thư mục tạm để tránh hiện dialog OS.
+   */
+  ensureSessionDownloadGuard(browserSession) {
+    if (!browserSession || typeof browserSession.on !== "function") return;
+    if (!this.guardedDownloadSessions) this.guardedDownloadSessions = new WeakSet();
+    if (this.guardedDownloadSessions.has(browserSession)) return;
+    this.guardedDownloadSessions.add(browserSession);
+    browserSession.on("will-download", (event, item, webContents) => {
+      const owningTab = [...this.turnTabs.values()].find((tab) => (
+        tab.view?.webContents === webContents
+        || (webContents?.id !== undefined && tab.view?.webContents?.id === webContents.id)
+      ));
+      if (!owningTab || owningTab.status !== "running") {
+        return;
+      }
+      if (owningTab.suppressDownloads === true || owningTab.provider === "gemini") {
+        event?.preventDefault?.();
+        return;
+      }
+      if (typeof item?.setSavePath === "function") {
+        const rawName = typeof item.getFilename === "function" ? item.getFilename() : "";
+        const safeName = (rawName || `download-${Date.now()}.bin`).replace(/[^a-zA-Z0-9._-]/g, "_");
+        const tempDir = join(tmpdir(), "codex-hub-turn-downloads");
+        try {
+          mkdirSync(tempDir, { recursive: true });
+          item.setSavePath(join(tempDir, `${randomBytes(6).toString("hex")}-${safeName}`));
+        } catch {
+          event?.preventDefault?.();
+        }
+      }
+    });
   }
 }
 

@@ -391,6 +391,14 @@ class BrowserControlServer {
       if (body.refreshViewport !== undefined && request.url !== "/v1/turn/heartbeat") {
         throw new Error("refreshViewport is only valid for a turn heartbeat");
       }
+      if (body.suppressDownloads !== undefined) {
+        if (request.url !== "/v1/turn/start") {
+          throw new Error("suppressDownloads is only valid for a turn start");
+        }
+        if (typeof body.suppressDownloads !== "boolean") {
+          throw new Error("suppressDownloads is invalid");
+        }
+      }
       if (body.initialUrl !== undefined) {
         if (request.url !== "/v1/turn/start") {
           throw new Error("initialUrl is only valid for a turn start");
@@ -476,6 +484,12 @@ class BrowserControlServer {
             lease = body.provider === undefined
               ? await host.beginTurn(...baseArguments, acquisition.signal)
               : await host.beginTurn(...baseArguments, body.provider, acquisition.signal);
+          }
+          if (body.suppressDownloads === true && lease?.tabId) {
+            const ownedTab = host.turnTabs?.get?.(lease.tabId);
+            if (ownedTab) {
+              ownedTab.suppressDownloads = true;
+            }
           }
           this.rememberPerformanceLease(body, performanceEntry, lease, host);
         } catch (error) {
