@@ -127,4 +127,13 @@ export const GEMINI_SELECTORS = {
   /** Kết quả ảnh sinh ra trong model-response (scoped tách biệt khỏi Download code) */
   generatedImageElement:
     "model-response generated-image img, model-response single-image img, model-response img.image",
+  generatedImageDownloadButton: [
+    "download-generated-image-button button",
+    'generated-image button:has(mat-icon[data-mat-icon-name="download"])',
+    'generated-image button:has(mat-icon[fonticon="download"])',
+    'single-image button:has(mat-icon[data-mat-icon-name="download"])',
+    'single-image button:has(mat-icon[fonticon="download"])',
+    'button[aria-label*="Download full" i]',
+    'button[aria-label*="Tải hình ảnh" i]',
+  ].join(", "),
 } as const;

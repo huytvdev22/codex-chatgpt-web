@@ -550,4 +550,297 @@ describe("GeminiImageWorker", () => {
     expect(mouseMoves).toBeGreaterThanOrEqual(14);
     expect(totalPauseMs).toBeGreaterThanOrEqual(600);
   });
+
+  test("ưu tiên tải ảnh full-size từ nút Download (chặn lưu file qua CDP, lọc đúng attachment upsampled)", async () => {
+    const fullSizeBytes = Buffer.from("FULL_SIZE_UPSAMPLED_PNG_BYTES_2752x1536");
+    const cdpCalls: Array<{ method: string; params?: Record<string, unknown> }> = [];
+    let cdpDetached = false;
+    const clickedIndices: number[] = [];
+    let downloadBtnClicked = false;
+    let canvasFallbackCalled = false;
+    let downloadCancelled = false;
+    let composerText = "";
+    let sent = false;
+    const downloadListeners: Array<(dl: { cancel: () => Promise<void> }) => void> = [];
+
+    const makeDownloadBtnLocator = (responseIdx: number) => {
+      const btnLoc: Record<string, unknown> = {
+        first: () => btnLoc,
+        isVisible: async () => true,
+        isEnabled: async () => true,
+        waitFor: async () => {},
+        click: async (opts?: { trial?: boolean }) => {
+          if (opts?.trial) return;
+          clickedIndices.push(responseIdx);
+          downloadBtnClicked = true;
+          for (const listener of downloadListeners) {
+            listener({
+              cancel: async () => {
+                downloadCancelled = true;
+              },
+            });
+          }
+        },
+      };
+      return btnLoc;
+    };
+
+    const fakePage = {
+      url: () => "https://gemini.google.com/app/conv-multi-turn-1",
+      goto: async () => {},
+      waitForTimeout: async () => {},
+      keyboard: { press: async () => {} },
+      context: () => ({
+        newCDPSession: async () => ({
+          send: async (method: string, params?: Record<string, unknown>) => {
+            cdpCalls.push({ method, params });
+            if (method === "Target.getTargetInfo") {
+              return { targetInfo: { browserContextId: "ctx-gemini-p3" } };
+            }
+            return {};
+          },
+          detach: async () => {
+            cdpDetached = true;
+          },
+        }),
+      }),
+      on: (event: string, fn: any) => {
+        if (event === "download") downloadListeners.push(fn);
+      },
+      off: (event: string, fn: any) => {
+        if (event === "download") {
+          const idx = downloadListeners.indexOf(fn);
+          if (idx >= 0) downloadListeners.splice(idx, 1);
+        }
+      },
+      waitForResponse: async (predicate: (resp: any) => boolean) => {
+        const avatarResp = {
+          status: () => 200,
+          url: () => "https://lh3.googleusercontent.com/a/avatar=s128",
+          headers: () => ({
+            "content-type": "image/png",
+            "content-disposition": 'inline;filename="unnamed.png"',
+          }),
+          body: async () => Buffer.from("avatar"),
+        };
+        const fullResp = {
+          status: () => 200,
+          url: () => "https://lh3.googleusercontent.com/rd-gg/upsampled_img_123?alr=yes",
+          headers: () => ({
+            "content-type": "image/png",
+            "content-disposition": 'attachment;filename="upsampled_img_123.png"',
+          }),
+          body: async () => fullSizeBytes,
+        };
+        expect(predicate(avatarResp)).toBe(false);
+        expect(predicate(fullResp)).toBe(true);
+        return fullResp;
+      },
+      locator: (sel: string) => {
+        if (sel === GEMINI_SELECTORS.assistantResponse) {
+          return {
+            count: async () => (sent ? 2 : 1), // baseline=1, turn mới là index 1
+            nth: (idx: number) => ({
+              locator: (childSel: string) => {
+                if (childSel === GEMINI_SELECTORS.generatedImageDownloadButton) {
+                  return makeDownloadBtnLocator(idx);
+                }
+                return { first: () => ({ hover: async () => {} }) };
+              },
+            }),
+          };
+        }
+        const loc: Record<string, unknown> = {
+          first: () => loc,
+          nth: () => loc,
+          filter: () => loc,
+          count: async () => 1,
+          isVisible: async () =>
+            sel === GEMINI_SELECTORS.deselectImagesChip ||
+            sel === GEMINI_SELECTORS.composer ||
+            sel === GEMINI_SELECTORS.sendButton,
+          isEnabled: async () => true,
+          waitFor: async () => {},
+          getAttribute: async () => null,
+          innerText: async () => "",
+          focus: async () => {},
+          fill: async (val: string) => {
+            composerText = val;
+          },
+          textContent: async () => composerText,
+          click: async (opts?: { trial?: boolean }) => {
+            if (opts?.trial) return;
+            if (sel === GEMINI_SELECTORS.sendButton) {
+              sent = true;
+              composerText = "";
+            }
+          },
+        };
+        return loc;
+      },
+      evaluate: async (fn: (...args: any[]) => unknown) => {
+        const src = fn.toString();
+        if (src.includes("toDataURL")) {
+          canvasFallbackCalled = true;
+          return PNG_1X1_DATA_URL;
+        }
+        if (src.includes("stopSel")) {
+          return {
+            hasNewResponse: true,
+            isGenerating: false,
+            detectedWebError: "",
+            hasPendingImage: false,
+            hasReadyImage: true,
+            imageSrc: "blob:https://gemini.google.com/preview-img",
+            hasCopyControl: true,
+            responseText: "",
+          };
+        }
+        return undefined;
+      },
+    } as unknown as Page;
+
+    const worker = new GeminiImageWorker();
+    const res = await worker.executeImageTurn(fakePage, {
+      prompt: "Refine this image",
+      existingConversationId: "conv-multi-turn-1",
+    });
+
+    expect(downloadBtnClicked).toBe(true);
+    expect(clickedIndices).toEqual([1]);
+    expect(canvasFallbackCalled).toBe(false);
+    expect(downloadCancelled).toBe(true);
+    expect(downloadListeners.length).toBe(0);
+    expect(cdpDetached).toBe(true);
+    expect(
+      cdpCalls.filter((c) => c.method === "Browser.setDownloadBehavior" || c.method === "Target.getTargetInfo"),
+    ).toEqual([
+      { method: "Target.getTargetInfo", params: undefined },
+      {
+        method: "Browser.setDownloadBehavior",
+        params: { behavior: "deny", browserContextId: "ctx-gemini-p3" },
+      },
+      {
+        method: "Browser.setDownloadBehavior",
+        params: { behavior: "default", browserContextId: "ctx-gemini-p3" },
+      },
+    ]);
+    expect(res.mimeType).toBe("image/png");
+    expect(Buffer.from(res.imageBase64, "base64").equals(fullSizeBytes)).toBe(true);
+  });
+
+  test("lùi về fallback <canvas> và vẫn khôi phục CDP download behavior khi nút Download timeout", async () => {
+    const cdpCalls: Array<{ method: string; params?: Record<string, unknown> }> = [];
+    let currentUrl = GEMINI_HOME_URL;
+    let canvasFallbackCalled = false;
+    let composerText = "";
+    let sent = false;
+
+    const fakePage = {
+      url: () => currentUrl,
+      goto: async () => {},
+      waitForTimeout: async () => {},
+      keyboard: { press: async () => {} },
+      context: () => ({
+        newCDPSession: async () => ({
+          send: async (method: string, params?: Record<string, unknown>) => {
+            cdpCalls.push({ method, params });
+            return {};
+          },
+          detach: async () => {},
+        }),
+      }),
+      on: () => {},
+      off: () => {},
+      waitForResponse: async () => {
+        throw new Error("Timeout waiting for response");
+      },
+      locator: (sel: string) => {
+        if (sel === GEMINI_SELECTORS.assistantResponse) {
+          return {
+            count: async () => (sent ? 1 : 0),
+            nth: () => ({
+              locator: (childSel: string) => {
+                if (childSel === GEMINI_SELECTORS.generatedImageDownloadButton) {
+                  const btn: Record<string, unknown> = {
+                    first: () => btn,
+                    isVisible: async () => true,
+                    isEnabled: async () => true,
+                    waitFor: async () => {},
+                    click: async () => {},
+                  };
+                  return btn;
+                }
+                return { first: () => ({ hover: async () => {} }) };
+              },
+            }),
+          };
+        }
+        const loc: Record<string, unknown> = {
+          first: () => loc,
+          nth: () => loc,
+          filter: () => loc,
+          count: async () => 1,
+          isVisible: async () =>
+            sel === GEMINI_SELECTORS.deselectImagesChip ||
+            sel === GEMINI_SELECTORS.composer ||
+            sel === GEMINI_SELECTORS.sendButton,
+          isEnabled: async () => true,
+          waitFor: async () => {},
+          getAttribute: async () => null,
+          innerText: async () => "",
+          focus: async () => {},
+          fill: async (val: string) => {
+            composerText = val;
+          },
+          textContent: async () => composerText,
+          click: async (opts?: { trial?: boolean }) => {
+            if (opts?.trial) return;
+            if (sel === GEMINI_SELECTORS.sendButton) {
+              sent = true;
+              composerText = "";
+              currentUrl = "https://gemini.google.com/app/fallback-conv-1";
+            }
+          },
+        };
+        return loc;
+      },
+      evaluate: async (fn: (...args: any[]) => unknown) => {
+        const src = fn.toString();
+        if (src.includes("toDataURL")) {
+          canvasFallbackCalled = true;
+          return PNG_1X1_DATA_URL;
+        }
+        if (src.includes("stopSel")) {
+          return {
+            hasNewResponse: true,
+            isGenerating: false,
+            detectedWebError: "",
+            hasPendingImage: false,
+            hasReadyImage: true,
+            imageSrc: "blob:https://gemini.google.com/fallback-img",
+            hasCopyControl: true,
+            responseText: "",
+          };
+        }
+        return undefined;
+      },
+    } as unknown as Page;
+
+    const worker = new GeminiImageWorker();
+    const res = await worker.executeImageTurn(fakePage, {
+      prompt: "Draw fallback cat",
+    });
+
+    expect(canvasFallbackCalled).toBe(true);
+    expect(
+      cdpCalls.filter((c) => c.method === "Browser.setDownloadBehavior" || c.method === "Target.getTargetInfo"),
+    ).toEqual([
+      { method: "Target.getTargetInfo", params: undefined },
+      { method: "Browser.setDownloadBehavior", params: { behavior: "deny" } },
+      { method: "Browser.setDownloadBehavior", params: { behavior: "default" } },
+    ]);
+    expect(res.mimeType).toBe("image/png");
+    expect(res.imageBase64).toBe(PNG_1X1_DATA_URL.slice("data:image/png;base64,".length));
+  });
 });
