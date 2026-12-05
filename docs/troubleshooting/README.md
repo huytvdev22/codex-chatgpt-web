@@ -5,6 +5,7 @@
 
 | ID | Vấn đề / Lỗi | Providers | Trạng thái | File chi tiết |
 | :--- | :--- | :--- | :--- | :--- |
+| **173** | API tạo ảnh Gemini chỉ lấy preview `<canvas>` (`1376x768`) thay vì tải bản `upsampled_img` full-size (`2752x1536`) qua nút Download | `gemini`, `web`, `images`, `cdp` | ✅ Đã Confirm | [173-gemini-image-download-full-size-button.md](./173-gemini-image-download-full-size-button.md) |
 | **172** | Đồng bộ tên hiển thị ("vỏ") sang `Codex Hub`, vá lệch tên trong installer và giữ nguyên định danh lưu trữ/Auto-Updater | `launcher`, `ui`, `packaging`, `installer` | ⏳ Chờ User Test & Confirm | [172-rebrand-launcher-shell-to-codex-hub.md](./172-rebrand-launcher-shell-to-codex-hub.md) |
 | **171** | Chuẩn hóa kích thước, bo cong squircle (`824/1024` macOS, `92%` Windows) và đổi biểu tượng trung lập cho `launcher/assets` | `launcher`, `assets`, `macos`, `windows` | ⏳ Chờ User Test & Confirm | [171-launcher-icon-squircle-macos-windows-sizing.md](./171-launcher-icon-squircle-macos-windows-sizing.md) |
 | **170** | Job build macOS ARM64 (`macos-15`) kẹt queue runner khi chạy workflow Release (`macos-26` + fallback + watchdog auto-retry) | `ci/cd`, `macos`, `release` | ⏳ Chờ User Test & Confirm | [170-release-macos-runner-queue-fallback-and-auto-retry.md](./170-release-macos-runner-queue-fallback-and-auto-retry.md) |

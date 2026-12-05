@@ -1,4 +1,10 @@
-import type { Locator, Page } from "playwright-core";
+import type {
+  CDPSession,
+  Download,
+  Locator,
+  Page,
+  Response as PlaywrightResponse,
+} from "playwright-core";
 import type {
   ImageAspectRatio,
   ImageTurnResult,
@@ -66,13 +72,15 @@ const GEMINI_IMAGE_REFUSAL_REGEX =
 /**
  * Worker Playwright điều khiển chế độ `Create image` trên Gemini Web (`gemini.google.com`)
  * thông qua tab Launcher độc lập: bật mode `Images`, chọn tỉ lệ khung hình, đính kèm ảnh sửa,
- * gửi prompt, phát hiện lỗi/từ chối và trích xuất ảnh PNG độ phân giải gốc qua `<canvas>`.
+ * gửi prompt, phát hiện lỗi/từ chối và ưu tiên tải ảnh độ phân giải đầy đủ qua nút Download
+ * (fallback sang `<canvas>` / `page.request.get`).
  */
 export class GeminiImageWorker {
   private readonly logPrefix = "gemini-image-worker";
   private readonly defaultHardTimeoutMs = 5 * 60_000;
   private readonly defaultIdleTimeoutMs = 120_000;
   private readonly defaultHeartbeatIntervalMs = 10_000;
+  private readonly fullSizeDownloadTimeoutMs = 15_000;
   private readonly capabilityPicker = new GeminiCapabilityPicker();
   private readonly attachments = new GeminiAttachments();
 
@@ -682,10 +690,12 @@ export class GeminiImageWorker {
       }
 
       if (snapshot.hasReadyImage && !snapshot.isGenerating) {
-        const extracted = await this.extractLatestImageAsPng(
+        lastActivityAt = Date.now();
+        const extracted = await this.extractLatestImage(
           page,
           baselineResponseCount,
           snapshot.imageSrc,
+          options.signal,
         );
         if (extracted) {
           return {
@@ -743,6 +753,203 @@ export class GeminiImageWorker {
     throw new Error(
       `Gemini Web image generation timed out after ${hardTimeoutMs}ms`,
     );
+  }
+
+  private async extractLatestImage(
+    page: Page,
+    baselineResponseCount: number,
+    imageSrc: string,
+    signal?: AbortSignal,
+  ): Promise<ImageTurnResult | null> {
+    const fullSize = await this.downloadFullSizeImageViaButton(
+      page,
+      baselineResponseCount,
+      signal,
+    );
+    if (fullSize) {
+      return fullSize;
+    }
+    this.throwIfAborted(signal);
+    return await this.extractLatestImageAsPng(
+      page,
+      baselineResponseCount,
+      imageSrc,
+    );
+  }
+
+  private isFullSizeGeneratedImageResponse(resp: PlaywrightResponse): boolean {
+    if (resp.status() !== 200) return false;
+    const headers = resp.headers();
+    const contentType = (headers["content-type"] || "").toLowerCase();
+    if (!contentType.startsWith("image/")) return false;
+    const contentDisposition = (headers["content-disposition"] || "").toLowerCase();
+    const url = resp.url();
+    return (
+      contentDisposition.includes("attachment") ||
+      /\/rd-gg\/|upsampled_img/i.test(url)
+    );
+  }
+
+  private async setCdpDownloadBehavior(
+    cdp: CDPSession | null,
+    behavior: "deny" | "default",
+    browserContextId?: string,
+  ): Promise<void> {
+    if (!cdp) return;
+    const params = browserContextId
+      ? { behavior, browserContextId }
+      : { behavior };
+    try {
+      await cdp.send("Browser.setDownloadBehavior", params);
+    } catch {
+      if (browserContextId) {
+        await cdp.send("Browser.setDownloadBehavior", { behavior }).catch(() => {});
+      }
+    }
+  }
+
+  private async downloadFullSizeImageViaButton(
+    page: Page,
+    baselineResponseCount: number,
+    signal?: AbortSignal,
+  ): Promise<ImageTurnResult | null> {
+    this.throwIfAborted(signal);
+    if (typeof page.waitForResponse !== "function") {
+      return null;
+    }
+
+    const responses = page.locator(GEMINI_SELECTORS.assistantResponse);
+    const responseCount = await responses.count().catch(() => 0);
+    if (responseCount <= baselineResponseCount) {
+      return null;
+    }
+    const latestResponse = responses.nth(responseCount - 1);
+    const downloadBtn = latestResponse
+      .locator(GEMINI_SELECTORS.generatedImageDownloadButton)
+      .first();
+
+    let btnVisible = await downloadBtn.isVisible().catch(() => false);
+    if (!btnVisible) {
+      const previewImg = latestResponse
+        .locator("generated-image img, single-image img, img.image")
+        .first();
+      if (typeof previewImg.hover === "function") {
+        await previewImg.hover({ timeout: 2_000 }).catch(() => {});
+        await page.waitForTimeout(220);
+        btnVisible = await downloadBtn.isVisible().catch(() => false);
+      }
+    }
+    if (!btnVisible) {
+      return null;
+    }
+
+    let cdp: CDPSession | null = null;
+    let browserContextId: string | undefined;
+    let downloadDenied = false;
+
+    const onDownload = (download: Download) => {
+      void download.cancel().catch(() => {});
+    };
+
+    try {
+      if (typeof page.context === "function") {
+        const ctx = page.context();
+        if (ctx && typeof ctx.newCDPSession === "function") {
+          cdp = await ctx.newCDPSession(page).catch(() => null);
+          if (cdp) {
+            const targetInfo = await cdp
+              .send("Target.getTargetInfo")
+              .catch(() => null);
+            const rawCtxId = (
+              targetInfo as { targetInfo?: { browserContextId?: unknown } } | null
+            )?.targetInfo?.browserContextId;
+            if (typeof rawCtxId === "string" && rawCtxId.trim()) {
+              browserContextId = rawCtxId.trim();
+            }
+            await this.setCdpDownloadBehavior(cdp, "deny", browserContextId);
+            downloadDenied = true;
+          }
+        }
+      }
+
+      if (typeof page.on === "function") {
+        page.on("download", onDownload);
+      }
+
+      const responsePromise = page
+        .waitForResponse(
+          (resp) => this.isFullSizeGeneratedImageResponse(resp),
+          { timeout: this.fullSizeDownloadTimeoutMs },
+        )
+        .catch(() => null);
+
+      await geminiImageHumanDriver.click(page, downloadBtn, {
+        timeoutMs: 4_000,
+        signal,
+        allowForceFallback: true,
+        allowDomClickFallback: true,
+      });
+
+      let abortRejectTimer: (() => void) | undefined;
+      const resp = await (signal
+        ? Promise.race([
+            responsePromise,
+            new Promise<null>((resolve) => {
+              if (signal.aborted) {
+                resolve(null);
+                return;
+              }
+              const onAbort = () => resolve(null);
+              signal.addEventListener("abort", onAbort, { once: true });
+              abortRejectTimer = () => signal.removeEventListener("abort", onAbort);
+            }),
+          ])
+        : responsePromise);
+      abortRejectTimer?.();
+      this.throwIfAborted(signal);
+
+      if (!resp) {
+        console.warn(
+          "[gemini-image-worker] Không bắt được response ảnh full-size từ nút Download, lùi về fallback <canvas>.",
+        );
+        return null;
+      }
+
+      const body = await resp.body().catch(() => null);
+      if (!body || body.length === 0) {
+        console.warn(
+          "[gemini-image-worker] Response ảnh full-size rỗng, lùi về fallback <canvas>.",
+        );
+        return null;
+      }
+
+      const mimeType =
+        resp.headers()["content-type"]?.split(";")[0]?.trim() || "image/png";
+      return {
+        imageBase64: body.toString("base64"),
+        mimeType,
+      };
+    } catch (error) {
+      if (signal?.aborted || (error instanceof Error && error.name === "AbortError")) {
+        throw error;
+      }
+      console.warn(
+        `[gemini-image-worker] Tải ảnh full-size qua nút Download thất bại, lùi về fallback <canvas>: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+      return null;
+    } finally {
+      if (typeof page.off === "function") {
+        page.off("download", onDownload);
+      }
+      if (downloadDenied) {
+        await this.setCdpDownloadBehavior(cdp, "default", browserContextId);
+      }
+      if (cdp) {
+        await cdp.detach().catch(() => {});
+      }
+    }
   }
 
   private async extractLatestImageAsPng(
