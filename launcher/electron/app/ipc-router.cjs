@@ -67,6 +67,7 @@ class IpcRouter {
       modelsStore,
       limitsStore,
       syncFailoverSettings,
+      syncAudioMute,
       launcherProfile,
       isDevProfile,
       coreHome,
@@ -410,11 +411,14 @@ class IpcRouter {
       const ordinary =
         key === "keepRunningOnClose" ||
         key === "showBrowserDuringTurns" ||
+        key === "muteAllAudio" ||
         key === "autoSwitchProfileOnQuotaLimit";
       if (!ordinary) throw new Error("Unknown preference");
       const nextState = stateStore.update({ [key]: value === true });
       if (key === "autoSwitchProfileOnQuotaLimit") {
         syncFailoverSettings?.(nextState.autoSwitchProfileOnQuotaLimit === true);
+      } else if (key === "muteAllAudio") {
+        syncAudioMute?.(nextState.muteAllAudio === true);
       }
       return nextState;
     });

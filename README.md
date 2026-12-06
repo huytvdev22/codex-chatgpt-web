@@ -1,6 +1,6 @@
 # Codex Hub
 
-> **Phiên bản hiện tại:** `6.19.3`
+> **Phiên bản hiện tại:** `6.19.4`
 >
 > **Runtime:** Bun `1.4.0`
 >
