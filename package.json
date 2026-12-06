@@ -1,6 +1,6 @@
 {
   "name": "codex-chatgpt-web",
-  "version": "6.19.4",
+  "version": "6.19.5",
   "private": true,
   "description": "A focused local Responses API bridge that runs Codex and OpenAI-compatible clients through Microsoft 365 Copilot.",
   "repository": {
@@ -38,7 +38,7 @@
     "smoke": "bun run scripts/smoke-release.ts dist/runtime",
     "smoke:codex": "bun run scripts/smoke-codex-catalog.ts",
     "launcher": "bun run scripts/start-launcher.ts",
-    "launcher:start": "bun run --cwd launcher build && bun run --cwd launcher start",
+    "launcher:start": "bun run scripts/build-browser-helper.ts && bun run --cwd launcher build && bun run --cwd launcher start",
     "app": "bun run scripts/start-launcher.ts",
     "app:package": "bun run --cwd launcher package",
     "app:smoke": "bun run --cwd launcher smoke:package",
