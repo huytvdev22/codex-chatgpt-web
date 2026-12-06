@@ -3714,3 +3714,47 @@ test("AiStudioBrowserProvider.onPrimarySessionCreated synchronizes Sec-CH-UA hea
   }, { major: "148", full: "148.0.7778.280" });
   assert.equal(unchanged.changed, false);
 });
+
+test("chrome-client-hints-preload buildChromeRuntimeShimScript populates loadTimes, csi, and app idempotently", () => {
+  const vm = require("node:vm");
+  const { buildChromeRuntimeShimScript } = require("../electron/browser/providers/chrome-client-hints-preload.cjs");
+
+  const sandbox = {
+    window: { chrome: {} },
+    performance: {
+      timeOrigin: 1_700_000_000_000,
+      now: () => 123.45,
+      getEntriesByType: () => [{
+        requestStart: 10,
+        fetchStart: 12,
+        responseStart: 50,
+        domContentLoadedEventEnd: 110,
+        loadEventEnd: 120,
+        nextHopProtocol: "h3",
+      }],
+    },
+  };
+  const script = buildChromeRuntimeShimScript();
+  vm.runInNewContext(script, sandbox);
+  vm.runInNewContext(script, sandbox);
+
+  const { chrome } = sandbox.window;
+  assert.equal(typeof chrome.loadTimes, "function");
+  assert.equal(typeof chrome.csi, "function");
+  assert.equal(typeof chrome.app, "object");
+  assert.equal(chrome.app.isInstalled, false);
+  assert.equal(chrome.app.getDetails(), null);
+  assert.equal(chrome.app.getIsInstalled(), false);
+  assert.equal(chrome.app.runningState(), "cannot_run");
+  assert.equal(chrome.app.InstallState.NOT_INSTALLED, "not_installed");
+  assert.equal(chrome.app.RunningState.RUNNING, "running");
+
+  const loadTimes = chrome.loadTimes();
+  assert.equal(loadTimes.connectionInfo, "h3");
+  assert.equal(loadTimes.wasFetchedViaSpdy, true);
+
+  const csi = chrome.csi();
+  assert.equal(csi.startE, 1_700_000_000_000);
+  assert.equal(csi.onloadT, 1_700_000_000_110);
+  assert.equal(csi.tran, 15);
+});
