@@ -4,6 +4,7 @@ import type { AppConfig } from "../config";
 import { ModelCatalog } from "../models/model-catalog";
 import {
   ModelConfigError,
+  sanitizeDiscoveryErrorMessage,
   type ModelOverridePatch,
 } from "../models/model-config-store";
 import { ModelRegistry } from "../models/model-registry";
@@ -143,7 +144,8 @@ export class ModelManagementService {
         if (error instanceof ProviderBusyError && isSingleTarget) {
           throw error;
         }
-        const message = error instanceof Error ? error.message : String(error);
+        const rawMessage = error instanceof Error ? error.message : String(error);
+        const message = sanitizeDiscoveryErrorMessage(rawMessage) || "Model discovery failed";
         if (error instanceof ProviderBusyError) {
           results.push({
             providerId: provider.id,

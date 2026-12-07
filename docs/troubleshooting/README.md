@@ -5,6 +5,7 @@
 
 | ID | Vấn đề / Lỗi | Providers | Trạng thái | File chi tiết |
 | :--- | :--- | :--- | :--- | :--- |
+| **177** | Lỗi Refresh model ChatGPT trên Windows (`<button disabled ...> element is not stable`) & dính mã ANSI trong banner lỗi | `chatgpt`, `web`, `models`, `cdp`, `windows` | ✅ Đã Confirm | [177-chatgpt-model-refresh-disabled-picker-timeout.md](./177-chatgpt-model-refresh-disabled-picker-timeout.md) |
 | **176** | AI Studio `403 Permission denied` dù đã có `Sec-CH-UA` (#175) do `window.chrome` rỗng (`[]`, thiếu `loadTimes`/`csi`/`app`) trên Electron | `ai-studio`, `launcher`, `electron` | ✅ Đã Confirm | [176-aistudio-403-empty-window-chrome-object.md](./176-aistudio-403-empty-window-chrome-object.md) |
 | **176** | Tắt âm thanh toàn bộ app 100% (kể cả tab chính) qua `AudioMuteController` & thêm nút bật/tắt trong Settings (`muteAllAudio`) | `launcher`, `electron`, `ui`, `speech` | ⏳ Chờ User Test & Confirm | [176-launcher-global-audio-mute-setting.md](./176-launcher-global-audio-mute-setting.md) |
 | **175** | Lỗi `No signed-in session` khi Import session Chrome trên Windows & AI Studio `403 Permission denied` do thiếu `"Google Chrome"` trong `Sec-CH-UA` | `ai-studio`, `launcher`, `electron`, `windows` | ⏳ Chờ User Test & Confirm | [175-windows-external-login-flush-and-aistudio-sec-ch-ua.md](./175-windows-external-login-flush-and-aistudio-sec-ch-ua.md) |
