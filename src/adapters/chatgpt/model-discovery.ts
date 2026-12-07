@@ -1,7 +1,10 @@
 import type { Page } from "playwright-core";
 import type { DiscoveredModelEntry } from "../../models/types";
+import { ChatGptCapabilityPicker } from "./capability-picker";
 import { CHATGPT_HOME_URL, isChatGptAuthUrl } from "./conversation-url";
 import { CHATGPT_SELECTORS } from "./selectors";
+
+const MODEL_DISCOVERY_SELECTOR_READY_TIMEOUT_MS = 12_000;
 
 export interface RawChatGptDomModelItem {
   readonly uiLabel: string;
@@ -88,7 +91,48 @@ export function buildChatGptDiscoveredModels(
  * Logic Auto-Discovery quét các model hiện có trong tài khoản ChatGPT (Free / Plus / Pro).
  */
 export class ChatGptModelDiscovery {
-  public async discoverModels(page: Page): Promise<DiscoveredModelEntry[]> {
+  constructor(
+    private readonly capabilityPicker: ChatGptCapabilityPicker = new ChatGptCapabilityPicker(),
+  ) {}
+
+  private async isCloudflareChallenge(page: Page): Promise<boolean> {
+    return await page
+      .evaluate(() => {
+        const title = (document.title || "").toLowerCase();
+        if (title.includes("just a moment")) return true;
+        return Boolean(
+          document.querySelector("#challenge-running, #challenge-stage, input[name='cf-turnstile-response']"),
+        );
+      })
+      .catch(() => false);
+  }
+
+  private async buildAccountDefaultFallback(page: Page): Promise<DiscoveredModelEntry[]> {
+    const triggerHint = await page
+      .evaluate(() => {
+        const badge = document.querySelector<HTMLElement>(
+          'button[aria-haspopup="menu"][data-testid*="model" i], button[data-testid="model-switcher-dropdown-button"]',
+        );
+        return (badge?.innerText || "").split(/\r?\n/)[0]?.trim() || "";
+      })
+      .catch(() => "");
+    return buildChatGptDiscoveredModels([
+      {
+        uiLabel: triggerHint || "GPT-6.2",
+        isAccountDefault: true,
+      },
+    ]);
+  }
+
+  public async discoverModels(
+    page: Page,
+    abortSignal?: AbortSignal,
+    options?: { readonly readyTimeoutMs?: number },
+  ): Promise<DiscoveredModelEntry[]> {
+    if (abortSignal?.aborted) {
+      throw new DOMException("ChatGPT model refresh aborted", "AbortError");
+    }
+
     const initialUrl = typeof page.url === "function" ? page.url() : "";
     if (!initialUrl || !initialUrl.startsWith("https://chatgpt.com")) {
       await page.goto(CHATGPT_HOME_URL, {
@@ -110,26 +154,23 @@ export class ChatGptModelDiscovery {
       );
     }
 
-    const isCloudflareChallenge = await page
-      .evaluate(() => {
-        const title = (document.title || "").toLowerCase();
-        if (title.includes("just a moment")) return true;
-        return Boolean(
-          document.querySelector("#challenge-running, #challenge-stage, input[name='cf-turnstile-response']"),
-        );
-      })
-      .catch(() => false);
-    if (isCloudflareChallenge) {
+    if (await this.isCloudflareChallenge(page)) {
       throw new Error(
         "ChatGPT is showing a Cloudflare verification page. Complete verification in the Browser tab first, then refresh again.",
       );
     }
 
-    const trigger = page.locator(CHATGPT_SELECTORS.modelPickerTrigger).first();
-    const triggerVisible = await trigger.isVisible().catch(() => false);
+    const readiness = await this.capabilityPicker.waitForSelectorReady(page, {
+      readyTimeoutMs: options?.readyTimeoutMs ?? MODEL_DISCOVERY_SELECTOR_READY_TIMEOUT_MS,
+      signal: abortSignal,
+    });
 
     // Tài khoản Free đôi khi không có nút dropdown Select ChatGPT model mà chỉ dùng model mặc định + Think toggle.
-    if (!triggerVisible) {
+    if (readiness.kind === "think-only") {
+      return await this.buildAccountDefaultFallback(page);
+    }
+
+    if (readiness.kind === "none") {
       const composerVisible = await page
         .locator(CHATGPT_SELECTORS.composer)
         .first()
@@ -138,25 +179,29 @@ export class ChatGptModelDiscovery {
       if (!composerVisible) {
         throw new Error("ChatGPT composer did not become ready during model refresh.");
       }
-      const triggerHint = await page
-        .evaluate(() => {
-          const badge = document.querySelector<HTMLElement>(
-            'button[aria-haspopup="menu"][data-testid*="model" i], button[data-testid="model-switcher-dropdown-button"]',
-          );
-          return (badge?.innerText || "").split(/\r?\n/)[0]?.trim() || "";
-        })
-        .catch(() => "");
-      return buildChatGptDiscoveredModels([
-        {
-          uiLabel: triggerHint || "GPT-6.2",
-          isAccountDefault: true,
-        },
-      ]);
+      return await this.buildAccountDefaultFallback(page);
+    }
+
+    if (readiness.disabled) {
+      const postWaitUrl = typeof page.url === "function" ? page.url() : "";
+      if (isChatGptAuthUrl(postWaitUrl)) {
+        throw new Error(
+          "ChatGPT session is signed out. Sign in with Chrome before refreshing models.",
+        );
+      }
+      if (await this.isCloudflareChallenge(page)) {
+        throw new Error(
+          "ChatGPT is showing a Cloudflare verification page. Complete verification in the Browser tab first, then refresh again.",
+        );
+      }
+      throw new Error(
+        "ChatGPT model picker remained disabled while loading. Open the ChatGPT tab in Browser to verify the page is ready, then refresh again.",
+      );
     }
 
     let menuOpened = false;
     try {
-      await trigger.click({ timeout: 3_000 });
+      await this.capabilityPicker.openPicker(page, readiness.trigger, 3_000, abortSignal);
       menuOpened = true;
       const menu = page.locator(CHATGPT_SELECTORS.openPickerMenu).last();
       await menu.waitFor({ state: "visible", timeout: 3_000 });
@@ -180,8 +225,15 @@ export class ChatGptModelDiscovery {
 
       const viewToggle = menu.locator(CHATGPT_SELECTORS.modelViewToggle).first();
       if (await viewToggle.isVisible().catch(() => false)) {
-        await viewToggle.click({ timeout: 2_500 });
-        await page.waitForTimeout(220);
+        await viewToggle.click({ timeout: 2_500 }).catch(() => {});
+        await menu
+          .locator(CHATGPT_SELECTORS.modelRadioItem)
+          .first()
+          .waitFor({ state: "visible", timeout: 2_500 })
+          .catch(() => {});
+        if (typeof page.waitForTimeout === "function") {
+          await page.waitForTimeout(180);
+        }
       }
 
       const rawItems = await this.collectRadioItems(page);
@@ -193,7 +245,9 @@ export class ChatGptModelDiscovery {
       if (await legacyTrigger.isVisible().catch(() => false)) {
         await legacyTrigger.hover().catch(() => {});
         await legacyTrigger.click({ timeout: 1_500 }).catch(() => {});
-        await page.waitForTimeout(240);
+        if (typeof page.waitForTimeout === "function") {
+          await page.waitForTimeout(240);
+        }
         const subItems = await this.collectRadioItems(page);
         for (const sub of subItems) {
           if (!rawItems.some(existing => existing.uiLabel === sub.uiLabel)) {
@@ -216,9 +270,8 @@ export class ChatGptModelDiscovery {
       return discovered;
     } finally {
       if (menuOpened) {
-        await page.keyboard.press("Escape").catch(() => {});
-        await page.waitForTimeout(100);
-        await page.keyboard.press("Escape").catch(() => {});
+        await this.capabilityPicker.closePickerMenuIfOpen(page);
+        await this.capabilityPicker.closePickerMenuIfOpen(page);
       }
     }
   }

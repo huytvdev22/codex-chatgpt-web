@@ -6,6 +6,10 @@ import {
 
 export type HumanInteractionProfileName = "strict" | "balanced" | "instant";
 
+const DEFAULT_MAX_KEYBOARD_INSERT_CHARS = 2_000;
+const DEFAULT_MAX_KEYBOARD_INSERT_LINES = 40;
+const DEFAULT_SHORT_TYPE_MAX_NEWLINES = 3;
+
 export interface HumanInteractionProfileConfig {
   readonly delayScale: number;
   readonly mouseCurveSteps: readonly [number, number];
@@ -14,6 +18,8 @@ export interface HumanInteractionProfileConfig {
   readonly typingCharDelayMs: readonly [number, number];
   readonly punctuationPauseMs: readonly [number, number];
   readonly shortTypeThreshold: number;
+  readonly maxKeyboardInsertChars: number;
+  readonly maxKeyboardInsertLines: number;
   readonly allowUntrustedDomClickFallback: boolean;
 }
 
@@ -29,6 +35,8 @@ export const HUMAN_INTERACTION_PROFILES: Record<
     typingCharDelayMs: [28, 72],
     punctuationPauseMs: [45, 110],
     shortTypeThreshold: 120,
+    maxKeyboardInsertChars: DEFAULT_MAX_KEYBOARD_INSERT_CHARS,
+    maxKeyboardInsertLines: DEFAULT_MAX_KEYBOARD_INSERT_LINES,
     allowUntrustedDomClickFallback: false,
   },
   balanced: {
@@ -39,6 +47,8 @@ export const HUMAN_INTERACTION_PROFILES: Record<
     typingCharDelayMs: [18, 45],
     punctuationPauseMs: [25, 65],
     shortTypeThreshold: 60,
+    maxKeyboardInsertChars: DEFAULT_MAX_KEYBOARD_INSERT_CHARS,
+    maxKeyboardInsertLines: DEFAULT_MAX_KEYBOARD_INSERT_LINES,
     allowUntrustedDomClickFallback: false,
   },
   instant: {
@@ -49,6 +59,8 @@ export const HUMAN_INTERACTION_PROFILES: Record<
     typingCharDelayMs: [0, 0],
     punctuationPauseMs: [0, 0],
     shortTypeThreshold: 0,
+    maxKeyboardInsertChars: DEFAULT_MAX_KEYBOARD_INSERT_CHARS,
+    maxKeyboardInsertLines: DEFAULT_MAX_KEYBOARD_INSERT_LINES,
     allowUntrustedDomClickFallback: false,
   },
 };
@@ -70,6 +82,19 @@ export interface HumanInputTextOptions {
   readonly signal?: AbortSignal;
   readonly clearStrategy?: "shortcut" | "none";
   readonly mode?: "auto" | "type-only" | "paste-hybrid";
+  readonly maxChars?: number;
+  readonly maxLines?: number;
+}
+
+function countNewlinesUpTo(text: string, limit: number): number {
+  let count = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    if (text.charCodeAt(i) === 10) {
+      count += 1;
+      if (count >= limit) return count;
+    }
+  }
+  return count;
 }
 
 function assertNotAborted(signal?: AbortSignal): void {
@@ -448,6 +473,17 @@ export class HumanInteractionDriver {
       return false;
     }
 
+    const mode = options?.mode ?? "auto";
+    const maxChars = options?.maxChars ?? this.profile.maxKeyboardInsertChars;
+    const maxLines = options?.maxLines ?? this.profile.maxKeyboardInsertLines;
+    if (
+      mode !== "type-only" &&
+      ((maxChars > 0 && text.length > maxChars) ||
+        (maxLines > 0 && countNewlinesUpTo(text, maxLines) >= maxLines))
+    ) {
+      return false;
+    }
+
     if ((options?.clearStrategy ?? "shortcut") === "shortcut") {
       const existingValue =
         typeof locator.inputValue === "function"
@@ -466,18 +502,22 @@ export class HumanInteractionDriver {
       return true;
     }
 
-    const mode = options?.mode ?? "auto";
     if (
       mode === "type-only" ||
-      (mode !== "paste-hybrid" && text.length <= this.profile.shortTypeThreshold)
+      (mode !== "paste-hybrid" &&
+        text.length <= this.profile.shortTypeThreshold &&
+        countNewlinesUpTo(text, DEFAULT_SHORT_TYPE_MAX_NEWLINES + 1) <=
+          DEFAULT_SHORT_TYPE_MAX_NEWLINES)
     ) {
       await this.typeChunkedWithJitter(page, text, options?.signal);
       return true;
     }
 
-    const head = text.slice(0, 6);
-    const middle = text.length > 10 ? text.slice(6, -4) : "";
-    const tail = text.length > 6 ? text.slice(Math.max(6, text.length - 4)) : "";
+    const codePoints = Array.from(text);
+    const head = codePoints.slice(0, 6).join("");
+    const middle = codePoints.length > 10 ? codePoints.slice(6, -4).join("") : "";
+    const tail =
+      codePoints.length > 6 ? codePoints.slice(Math.max(6, codePoints.length - 4)).join("") : "";
 
     await this.typeChunkedWithJitter(page, head, options?.signal);
     if (middle.length > 0) {

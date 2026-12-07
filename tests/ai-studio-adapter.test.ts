@@ -20,6 +20,7 @@ import {
   parseAiStudioConversationId,
   resolveAiStudioSubmitShortcut,
   selectPreferredAiStudioResponse,
+  shouldUseFastAiStudioDomInsert,
   waitForAiStudioConversationId,
 } from "../src/adapters/ai-studio";
 import {
@@ -1984,5 +1985,239 @@ describe("Google AI Studio Web Adapter (Playwright CDP)", () => {
     expect(events).toContain("hover:modelOption");
     expect(events).toContain("hover:thinkingSelect");
     expect(events).toContain("hover:thinkingOption");
+  });
+
+  test("shouldUseFastAiStudioDomInsert nhận diện đúng prompt ngắn vs prompt dài/nhiều dòng", () => {
+    expect(shouldUseFastAiStudioDomInsert("Xin chào AI Studio")).toBe(false);
+    expect(shouldUseFastAiStudioDomInsert("x".repeat(2_000))).toBe(false);
+    expect(shouldUseFastAiStudioDomInsert("x".repeat(2_001))).toBe(true);
+    expect(
+      shouldUseFastAiStudioDomInsert(Array.from({ length: 40 }, (_, i) => `L${i}`).join("\n")),
+    ).toBe(false);
+    expect(
+      shouldUseFastAiStudioDomInsert(Array.from({ length: 41 }, (_, i) => `L${i}`).join("\n")),
+    ).toBe(true);
+  });
+
+  test("AiStudioBrowserWorker.insertPrompt dùng Fast DOM Insert cho tool_result 300 dòng (không gọi keyboard.insertText hay composer.fill)", async () => {
+    const worker = new AiStudioBrowserWorker();
+    const events: string[] = [];
+    let composerText = "";
+    let fillCalled = false;
+    let insertTextCalled = false;
+
+    const fakePage = {
+      waitForTimeout: async () => {},
+      mouse: {
+        move: async (x: number, y: number) => {
+          events.push(`mouse:${Math.round(x)},${Math.round(y)}`);
+        },
+      },
+      keyboard: {
+        press: async (key: string) => {
+          events.push(`press:${key}`);
+        },
+        type: async (text: string) => {
+          events.push(`type:${text.length}`);
+          composerText += text;
+        },
+        insertText: async () => {
+          insertTextCalled = true;
+        },
+      },
+      locator: () => {
+        const loc = {
+          page: () => fakePage,
+          locator: () => loc,
+          first: () => loc,
+          waitFor: async () => {},
+          scrollIntoViewIfNeeded: async () => {},
+          boundingBox: async () => ({ x: 100, y: 200, width: 300, height: 60 }),
+          hover: async () => {
+            events.push("hover:composer");
+          },
+          click: async () => {
+            events.push("click:composer");
+          },
+          fill: async () => {
+            fillCalled = true;
+          },
+          inputValue: async () => composerText,
+          isVisible: async () => false,
+        };
+        return loc;
+      },
+      evaluate: async (_fn: unknown, arg?: { value?: string }) => {
+        if (typeof arg?.value === "string") {
+          composerText = arg.value;
+          events.push(`domSet:${arg.value.length}`);
+        }
+        return false;
+      },
+    } as never;
+
+    const toolResultPrompt =
+      "<tool_result>\n" +
+      Array.from({ length: 300 }, (_, idx) => `line ${idx + 1}: const value = ${idx};`).join("\n") +
+      "\n</tool_result>";
+
+    const helper = worker as unknown as {
+      insertPrompt: (p: unknown, text: string, o: Record<string, unknown>) => Promise<void>;
+    };
+    await helper.insertPrompt(fakePage, toolResultPrompt, {});
+
+    expect(composerText).toBe(toolResultPrompt);
+    expect(insertTextCalled).toBe(false);
+    expect(fillCalled).toBe(false);
+    expect(events.some((e) => e.startsWith("mouse:"))).toBe(true);
+    expect(events).toContain("hover:composer");
+    expect(events).toContain("click:composer");
+    expect(events.filter((e) => e.startsWith("type:"))).toEqual(["type:1"]);
+    expect(events).toContain(`domSet:${toolResultPrompt.length}`);
+  });
+
+  test("AiStudioCapabilityPicker tự mở Run settings panel trên /prompts/{id} khi bị thu gọn, xác nhận model và tự đóng lại", async () => {
+    const picker = new AiStudioCapabilityPicker();
+    let runSettingsOpen = false;
+    let modelMenuOpen = false;
+    let currentModel = "gemini-4-hydrogen";
+    const events: string[] = [];
+
+    const makeHiddenPanelPage = () => {
+      const fakePage = {
+        url: () => "https://aistudio.google.com/prompts/1uAAC8KBGMwijnr7RoxzXmROhIy-fG2Gb",
+        waitForTimeout: async () => {},
+        mouse: { move: async () => {} },
+        keyboard: { press: async () => {} },
+        evaluate: async (_fn: unknown, arg?: { targetId?: string }) => {
+          if (!runSettingsOpen) return false;
+          return arg?.targetId === currentModel;
+        },
+        locator: (selector: string) => {
+          const makeLoc = (name: string, opts?: {
+            visible?: () => boolean;
+            text?: () => string;
+            attr?: (k: string) => string | null;
+            count?: () => number;
+            onClick?: () => void;
+          }) => {
+            const loc: Record<string, unknown> = {
+              page: () => fakePage,
+              first: () => loc,
+              nth: () => loc,
+              filter: () => loc,
+              waitFor: async () => {},
+              count: async () => opts?.count?.() ?? 1,
+              isVisible: async () => opts?.visible?.() ?? false,
+              isDisabled: async () => false,
+              getAttribute: async (k: string) => opts?.attr?.(k) ?? null,
+              innerText: async () => opts?.text?.() ?? "",
+              boundingBox: async () => ({ x: 738, y: 16, width: 32, height: 32 }),
+              scrollIntoViewIfNeeded: async () => {},
+              hover: async () => {},
+              click: async () => {
+                events.push(`click:${name}`);
+                opts?.onClick?.();
+              },
+            };
+            return loc;
+          };
+
+          if (selector.includes("runsettings-toggle-button") || selector.includes("Toggle run settings panel")) {
+            return makeLoc("runSettingsToggle", {
+              visible: () => true,
+              onClick: () => {
+                runSettingsOpen = !runSettingsOpen;
+              },
+            });
+          }
+          if (selector.includes("model-selector-card") || selector.includes("ms-model-selector button")) {
+            return makeLoc("modelTrigger", {
+              visible: () => runSettingsOpen,
+              onClick: () => {
+                modelMenuOpen = true;
+              },
+            });
+          }
+          if (selector.includes("Thinking Level")) {
+            return makeLoc("thinkingSelect", {
+              visible: () => runSettingsOpen,
+              text: () => "High",
+            });
+          }
+          if (selector.includes("model-options-container") || selector.includes("ms-model-carousel")) {
+            return makeLoc("modelOption", {
+              visible: () => modelMenuOpen,
+              attr: (k) => (k === "data-model-id" ? "gemini-4-neon" : null),
+              text: () => "Gemini 4 Neon",
+              onClick: () => {
+                currentModel = "gemini-4-neon";
+                modelMenuOpen = false;
+              },
+            });
+          }
+          return makeLoc("other", { visible: () => false, count: () => 0 });
+        },
+      } as never;
+      return fakePage;
+    };
+
+    // Kịch bản 1: cùng model trên /prompts/{id} -> mở panel, xác nhận active (không mở carousel), đóng panel
+    const pageSameModel = makeHiddenPanelPage();
+    const res1 = await picker.ensureCapabilityDetailed(
+      pageSameModel,
+      picker.resolveTarget("ai-studio/gemini-4-hydrogen", "high"),
+    );
+    expect(res1.modelSelected).toBe(true);
+    expect(res1.thinkingSelected).toBe(true);
+    expect(runSettingsOpen).toBe(false);
+    expect(events).toEqual(["click:runSettingsToggle", "click:runSettingsToggle"]);
+
+    // Kịch bản 2: đổi sang model khác khi panel đóng -> mở panel, mở carousel chọn model mới, đóng panel
+    events.length = 0;
+    const pageSwitchModel = makeHiddenPanelPage();
+    const res2 = await picker.ensureCapabilityDetailed(
+      pageSwitchModel,
+      {
+        modelSlug: "ai-studio/gemini-4-neon",
+        remoteModelId: "gemini-4-neon",
+        displayName: "Gemini 4 Neon",
+        thinkingLevel: "High",
+      },
+    );
+    expect(res2.modelSelected).toBe(true);
+    expect(currentModel).toBe("gemini-4-neon");
+    expect(runSettingsOpen).toBe(false);
+    expect(events).toEqual([
+      "click:runSettingsToggle",
+      "click:modelTrigger",
+      "click:modelOption",
+      "click:runSettingsToggle",
+    ]);
+  });
+
+  test("AiStudioCapabilityPicker vẫn fail-closed nếu mở panel hoặc không có toggle mà vẫn thiếu ms-model-selector", async () => {
+    const picker = new AiStudioCapabilityPicker();
+    const fakePage = {
+      url: () => "https://aistudio.google.com/prompts/1uAAC8KBGMwijnr7RoxzXmROhIy-fG2Gb",
+      waitForTimeout: async () => {},
+      keyboard: { press: async () => {} },
+      evaluate: async () => false,
+      locator: () => {
+        const loc: Record<string, unknown> = {
+          first: () => loc,
+          waitFor: async () => {},
+          isVisible: async () => false,
+        };
+        return loc;
+      },
+    } as never;
+
+    const result = await picker.ensureCapabilityDetailed(
+      fakePage,
+      picker.resolveTarget("ai-studio/gemini-4-hydrogen", "high"),
+    );
+    expect(result.modelSelected).toBe(false);
+    expect(result.reason).toContain("ms-model-selector");
   });
 });

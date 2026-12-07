@@ -242,4 +242,63 @@ describe("HumanInteractionDriver & Common Browser Stealth Helpers", () => {
     expect(preClickWait).toBeGreaterThanOrEqual(HUMAN_INTERACTION_PROFILES.balanced.preClickPauseMs[0]);
     expect(preClickWait).toBeLessThanOrEqual(HUMAN_INTERACTION_PROFILES.balanced.preClickPauseMs[1]);
   });
+
+  test("HumanInteractionDriver.inputText từ chối sớm khi vượt quá ngưỡng ký tự hoặc số dòng", async () => {
+    const driver = new HumanInteractionDriver("strict", () => 0.5);
+    const events: string[] = [];
+
+    const fakePage = {
+      waitForTimeout: async () => {},
+      keyboard: {
+        press: async (key: string) => {
+          events.push(`press:${key}`);
+        },
+        type: async (chunk: string) => {
+          events.push(`type:${chunk}`);
+        },
+        insertText: async (chunk: string) => {
+          events.push(`insertText:${chunk.length}`);
+        },
+      },
+    } as unknown as Page;
+
+    const fakeLocator = {
+      inputValue: async () => "stale",
+    } as unknown as Locator;
+
+    expect(await driver.inputText(fakePage, fakeLocator, "a".repeat(2_001))).toBe(false);
+    expect(
+      await driver.inputText(fakePage, fakeLocator, Array.from({ length: 45 }, () => "line").join("\n")),
+    ).toBe(false);
+    expect(events).toEqual([]);
+  });
+
+  test("HumanInteractionDriver.inputText ở chế độ paste-hybrid không cắt đôi emoji/surrogate pair", async () => {
+    const driver = new HumanInteractionDriver("balanced", () => 0.5);
+    let result = "";
+    const emojiPrompt = "😀😁😂🤣😃😄" + "a".repeat(80) + "😎🥳🚀✨";
+
+    const fakePage = {
+      waitForTimeout: async () => {},
+      keyboard: {
+        press: async () => {},
+        type: async (chunk: string) => {
+          result += chunk;
+        },
+        insertText: async (chunk: string) => {
+          result += chunk;
+        },
+      },
+    } as unknown as Page;
+
+    const fakeLocator = {
+      inputValue: async () => "",
+    } as unknown as Locator;
+
+    const ok = await driver.inputText(fakePage, fakeLocator, emojiPrompt, {
+      mode: "paste-hybrid",
+    });
+    expect(ok).toBe(true);
+    expect(result).toBe(emojiPrompt);
+  });
 });

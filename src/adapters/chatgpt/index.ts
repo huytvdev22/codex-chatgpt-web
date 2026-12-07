@@ -24,7 +24,10 @@ import {
   type ChatGptResponseBaseline,
   type ChatGptResponseObservation,
 } from "./chatgpt-dom-observer";
-import { ChatGptCapabilityPicker } from "./capability-picker";
+import {
+  ChatGptCapabilityPicker,
+  type ChatGptSelectorReadiness,
+} from "./capability-picker";
 import {
   ChatGptAttachments,
   chatGptImageFilePayloads,
@@ -74,7 +77,10 @@ export {
   type ChatGptResponseBaseline,
   type ChatGptResponseObservation,
 };
-export { ChatGptCapabilityPicker };
+export {
+  ChatGptCapabilityPicker,
+  type ChatGptSelectorReadiness,
+};
 export {
   ChatGptAttachments,
   chatGptImageFilePayloads,
@@ -321,7 +327,8 @@ export class ChatGptAdapter extends WebProviderAdapter {
             images: attachments,
           });
         },
-        discoverModels: async ({ page }) => await modelDiscovery.discoverModels(page),
+        discoverModels: async ({ page, abortSignal }) =>
+          await modelDiscovery.discoverModels(page, abortSignal),
         usageLimitUrl: CHATGPT_USAGE_URL,
         checkUsageLimit: async ({ page, abortSignal }) =>
           await usageLimitChecker.check(page, abortSignal),

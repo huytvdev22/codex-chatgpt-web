@@ -36,6 +36,11 @@ export interface ChatGptCapabilityEnsureOptions {
   readonly cacheScope?: ChatGptCapabilityCacheScope;
 }
 
+export type ChatGptSelectorReadiness =
+  | { kind: "picker"; trigger: ReturnType<Page["locator"]>; disabled: boolean }
+  | { kind: "think-only" }
+  | { kind: "none" };
+
 interface CachedCapabilityState {
   readonly key: string;
 }
@@ -227,7 +232,7 @@ export class ChatGptCapabilityPicker {
     }
   }
 
-  private async openPicker(
+  public async openPicker(
     page: Page,
     trigger: ReturnType<Page["locator"]>,
     timeoutMs: number,
@@ -353,14 +358,10 @@ export class ChatGptCapabilityPicker {
     return Boolean(await this.findReadyThinkToggle(page));
   }
 
-  private async waitForSelectorReady(
+  public async waitForSelectorReady(
     page: Page,
-    options?: ChatGptCapabilityEnsureOptions,
-  ): Promise<
-    | { kind: "picker"; trigger: ReturnType<Page["locator"]>; disabled: boolean }
-    | { kind: "think-only" }
-    | { kind: "none" }
-  > {
+    options?: Pick<ChatGptCapabilityEnsureOptions, "readyTimeoutMs" | "signal">,
+  ): Promise<ChatGptSelectorReadiness> {
     const timeoutMs = options?.readyTimeoutMs ?? DEFAULT_SELECTOR_READY_TIMEOUT_MS;
     const deadline = Date.now() + Math.max(0, timeoutMs);
     let instantPolls = 0;
@@ -847,7 +848,7 @@ export class ChatGptCapabilityPicker {
     return await readSliderValue() === desired && await verifyEffort();
   }
 
-  private async closePickerMenuIfOpen(page: Page): Promise<void> {
+  public async closePickerMenuIfOpen(page: Page): Promise<void> {
     const menu = page.locator(CHATGPT_SELECTORS.openPickerMenu).first();
     if (await menu.isVisible().catch(() => false)) {
       await page.keyboard.press("Escape").catch(() => {});

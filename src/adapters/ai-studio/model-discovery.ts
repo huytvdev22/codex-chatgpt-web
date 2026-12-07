@@ -5,6 +5,10 @@ import {
   dismissAiStudioWelcomeDialogs,
   humanPause,
 } from "./ai-studio-human-timing";
+import {
+  AI_STUDIO_RUN_SETTINGS_CLOSE_SELECTORS,
+  AI_STUDIO_RUN_SETTINGS_TOGGLE_SELECTORS,
+} from "./capability-picker";
 import { AI_STUDIO_ORIGIN } from "./conversation-url";
 
 export interface RawAiStudioDomModelItem {
@@ -153,8 +157,26 @@ export class AiStudioModelDiscovery {
     await dismissAiStudioWelcomeDialogs(page);
 
     let openedPanel = false;
+    let openedRunSettingsPanel = false;
+    const trigger = page.locator(MODEL_SELECTOR_TRIGGERS).first();
     try {
-      const trigger = page.locator(MODEL_SELECTOR_TRIGGERS).first();
+      if (!(await trigger.isVisible().catch(() => false))) {
+        for (const toggleSel of AI_STUDIO_RUN_SETTINGS_TOGGLE_SELECTORS) {
+          const toggleBtn = page.locator(toggleSel).first();
+          if (await toggleBtn.isVisible().catch(() => false)) {
+            if (typeof (toggleBtn as { page?: unknown }).page === "function") {
+              await clickResilient(toggleBtn, 2_500, { allowDomClickFallback: false }).catch(() => {});
+            } else {
+              await toggleBtn.click({ timeout: 2_500 }).catch(() => {});
+            }
+            openedRunSettingsPanel = true;
+            await trigger.waitFor({ state: "visible", timeout: 4_000 }).catch(() => {});
+            await humanPause(page, 140, 240);
+            break;
+          }
+        }
+      }
+
       if (await trigger.isVisible().catch(() => false)) {
         if (typeof (trigger as { page?: unknown }).page === "function") {
           await clickResilient(trigger, 3_000, { allowDomClickFallback: false }).catch(() => {});
@@ -296,6 +318,35 @@ export class AiStudioModelDiscovery {
       if (openedPanel) {
         await page.keyboard.press("Escape").catch(() => {});
         await page.waitForTimeout(100);
+      }
+      if (openedRunSettingsPanel && (await trigger.isVisible().catch(() => false))) {
+        let closed = false;
+        for (const closeSel of AI_STUDIO_RUN_SETTINGS_CLOSE_SELECTORS) {
+          const closeBtn = page.locator(closeSel).first();
+          if (await closeBtn.isVisible().catch(() => false)) {
+            if (typeof (closeBtn as { page?: unknown }).page === "function") {
+              await clickResilient(closeBtn, 2_000, { allowDomClickFallback: false }).catch(() => {});
+            } else {
+              await closeBtn.click({ timeout: 2_000 }).catch(() => {});
+            }
+            closed = true;
+            break;
+          }
+        }
+        if (!closed && (await trigger.isVisible().catch(() => false))) {
+          for (const toggleSel of AI_STUDIO_RUN_SETTINGS_TOGGLE_SELECTORS) {
+            const toggleBtn = page.locator(toggleSel).first();
+            if (await toggleBtn.isVisible().catch(() => false)) {
+              if (typeof (toggleBtn as { page?: unknown }).page === "function") {
+                await clickResilient(toggleBtn, 2_000, { allowDomClickFallback: false }).catch(() => {});
+              } else {
+                await toggleBtn.click({ timeout: 2_000 }).catch(() => {});
+              }
+              break;
+            }
+          }
+        }
+        await page.waitForTimeout(120);
       }
     }
   }

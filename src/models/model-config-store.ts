@@ -89,6 +89,15 @@ function sanitizeReasoningEffort(value: unknown): ModelReasoningEffort | undefin
   return undefined;
 }
 
+/** Loại bỏ mã màu ANSI (CSI/OSC) và chuẩn hóa khoảng trắng trong thông báo lỗi discovery. */
+export function sanitizeDiscoveryErrorMessage(message: string): string {
+  return message
+    .replace(/\u001b\[[0-9;?]*[ -/]*[@-~]/g, "")
+    .replace(/\u001b\][^\u0007]*(?:\u0007|\u001b\\)/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
 function sanitizeM365CapabilityMeta(value: unknown): M365DiscoveredCapabilityMeta | undefined {
   if (!isPlainObject(value)) return undefined;
   const label = typeof value.label === "string" ? value.label.trim() : "";
@@ -950,7 +959,7 @@ export class ModelConfigStore {
         ...currentFile.providers,
         [providerId]: {
           lastRefreshedAt: prevCache?.lastRefreshedAt ?? null,
-          lastError: errorMessage.trim().slice(0, 500) || "Model discovery failed",
+          lastError: sanitizeDiscoveryErrorMessage(errorMessage).slice(0, 500) || "Model discovery failed",
           models: prevCache?.models ?? [],
         },
       },
