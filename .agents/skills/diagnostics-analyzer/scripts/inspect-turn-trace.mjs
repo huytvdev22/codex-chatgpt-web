@@ -161,9 +161,26 @@ function main() {
     return;
   }
 
+  const rawReq = data.rawCodexRequest && typeof data.rawCodexRequest === "object"
+    ? data.rawCodexRequest
+    : {};
+  const meta = data.meta && typeof data.meta === "object" ? data.meta : {};
+  const reasoningVal =
+    rawReq.reasoning && typeof rawReq.reasoning === "object"
+      ? rawReq.reasoning.effort
+      : rawReq.reasoning;
+  const requestMeta = {
+    endpoint: meta.endpoint ?? undefined,
+    operation: meta.operation ?? undefined,
+    reasoning: typeof reasoningVal === "string" ? reasoningVal : undefined,
+    stream: typeof rawReq.stream === "boolean" ? rawReq.stream : undefined,
+    launcherReused: typeof meta.launcherReused === "boolean" ? meta.launcherReused : undefined,
+  };
+
   const summary = {
     filePath: targetFile,
-    meta: data.meta || {},
+    meta,
+    requestMeta,
     normalizedSummary: data.normalizedSummary || {},
     attempts: summarizeAttempts(attempts),
   };
@@ -174,11 +191,13 @@ function main() {
   }
 
   const m = summary.meta;
+  const r = summary.requestMeta;
   const n = summary.normalizedSummary;
   console.log(`TraceFile:   ${targetFile}`);
   console.log(`CapturedAt:  ${m.capturedAt || "-"} | Status: ${m.finalStatus || "-"} | Duration: ${m.durationMs ?? "-"}ms`);
   console.log(`Provider:    ${m.providerId || "-"} (${m.modelId || "-"})`);
   console.log(`TraceId:     ${m.turnTraceId || "-"} | ConvId: ${m.activeConversationId || m.existingConversationId || "-"}`);
+  console.log(`Request:     endpoint=${r.endpoint || "-"} | operation=${r.operation || "-"} | reasoning=${r.reasoning || "-"} | stream=${r.stream ?? "-"} | reused=${r.launcherReused ?? "-"}`);
   console.log(`Scenario:    ${n.scenario || "-"} | Tools: ${n.toolsCount ?? 0} | History: ${n.priorHistoryCount ?? 0} | ToolResults: ${n.trailingToolResultsCount ?? 0}`);
   if (n.metrics) {
     console.log(`Metrics:     ${JSON.stringify(n.metrics)}`);
