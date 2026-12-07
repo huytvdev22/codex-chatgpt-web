@@ -1,6 +1,6 @@
 # 184: API tạo voice AI Studio chạy tuần tự khi gọi song song nhiều luồng (`SpeechSurfaceSlotPool`)
 
-> **Trạng thái:** ⏳ Chờ User Test & Confirm  
+> **Trạng thái:** ✅ Đã Confirm  
 > **Providers:** `ai-studio`, `speech`, `launcher`, `web`  
 > **Keywords:** `runSpeechTurn`, `SPEECH_TTS`, `SpeechSurfaceSlotPool`, `buildSpeechConversationKeySource`, `TurnTabManager`, `browser.turn_wait_same_key`, `x-codex-conversation-key`, `Daily Podcast Studio`
 

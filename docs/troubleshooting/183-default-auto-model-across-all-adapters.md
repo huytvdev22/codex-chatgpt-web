@@ -1,6 +1,6 @@
 # 183: Thêm model mặc định `<provider>/auto` (bỏ qua chọn model & thinking) cho toàn bộ 5 adapter
 
-> **Trạng thái:** ⏳ Chờ User Test & Confirm  
+> **Trạng thái:** ✅ Đã Confirm  
 > **Providers:** `all-providers`, `m365-copilot`, `ai-studio`, `gemini`, `chatgpt`, `duck-ai`, `models`, `launcher`  
 > **Keywords:** `auto`, `skipCapabilitySelection`, `ModelRouteDefinition`, `m365-copilot/auto`, `ai-studio/auto`, `gemini/auto`, `chatgpt/auto`, `duck-ai/auto`, `fresh-surface-readiness`
 
