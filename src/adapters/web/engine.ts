@@ -1866,15 +1866,33 @@ export class WebTurnEngine {
       launcherReused: boolean;
       signal: AbortSignal;
       heartbeat?: () => Promise<void>;
+      profileId?: string;
+      failoverAttempt: number;
     }) => Promise<T>,
     options?: {
-      initialUrl?: string;
+      initialUrl?:
+        | string
+        | ((context: {
+            profileId?: string;
+            failoverAttempt: number;
+          }) => string | undefined);
       profileId?: string;
-      conversationKeySource?: string;
+      conversationKeySource?:
+        | string
+        | ((context: {
+            profileId?: string;
+            failoverAttempt: number;
+          }) => string);
       retainOnCompleted?: boolean;
       omitConnectorIdentity?: boolean;
       suppressDownloads?: boolean;
       trace?: EphemeralTaskTraceOptions<T>;
+      failover?: {
+        modelId: string;
+        threadId?: string;
+        pinned?: boolean;
+        estimateTokens?: (result: T) => number | undefined;
+      };
     },
   ): Promise<T> {
     if (incoming.abortSignal?.aborted) {
@@ -1889,11 +1907,6 @@ export class WebTurnEngine {
       headers: incoming.headers,
       ...this.definition.policies?.traceIdOptions,
     });
-    const conversationKey = buildWebConversationKey({
-      provider: this.definition.id,
-      source: options?.conversationKeySource || `ephemeral:${turnTraceId}`,
-      modelId: options?.conversationKeySource ? "surface" : "ephemeral",
-    });
 
     const turnRegistration = activeWebTurnRegistry.register(
       turnTraceId,
@@ -1902,175 +1915,287 @@ export class WebTurnEngine {
     );
     const turnSignal = turnRegistration.signal;
     const traceSpec = options?.trace;
+    const failoverConfig = options?.failover;
+    const resolvedDescriptorPath = failoverConfig
+      ? ((this.lifecycleOps?.resolveDescriptorPath ?? resolveLauncherDescriptorPath)(
+          this.definition.browser.descriptorPath,
+          this.definition.browser.descriptorSubdirs,
+        ) ?? undefined)
+      : undefined;
+    const initialProfile = failoverConfig
+      ? this.failoverCoordinator.resolveInitialProfile({
+          providerId: this.definition.id,
+          modelId: failoverConfig.modelId,
+          threadId: failoverConfig.threadId,
+          explicitProfileId: options?.profileId,
+          descriptorPath: resolvedDescriptorPath,
+        })
+      : {
+          profileId: options?.profileId,
+          pinnedByCaller: Boolean(options?.profileId),
+          switchedFromStickyOrActive: false,
+          eligibleProfileIds: options?.profileId ? [options.profileId] : [],
+        };
+
+    let currentProfileId = initialProfile.profileId;
+    const attemptedProfileIds = new Set<string>();
+    if (currentProfileId) {
+      attemptedProfileIds.add(currentProfileId);
+    }
 
     try {
-      const acquireStartedAt = new Date();
-      let acquired: Awaited<ReturnType<typeof acquireWebTurnSurface>>;
-      try {
-        acquired = await acquireWebTurnSurface({
-          definition: this.definition,
-          localBrowser: this.localBrowser,
-          turnTraceId,
-          conversationKey,
-          omitConnectorIdentity: options?.omitConnectorIdentity,
-          initialUrl: options?.initialUrl,
-          profileId: options?.profileId,
-          suppressDownloads: options?.suppressDownloads,
-          abortSignal: turnSignal,
-          ops: this.lifecycleOps,
+      for (let failoverAttempt = 0; ; failoverAttempt += 1) {
+        const resolvedInitialUrl =
+          typeof options?.initialUrl === "function"
+            ? options.initialUrl({
+                profileId: currentProfileId,
+                failoverAttempt,
+              })
+            : options?.initialUrl;
+        const resolvedConvKeySource =
+          typeof options?.conversationKeySource === "function"
+            ? options.conversationKeySource({
+                profileId: currentProfileId,
+                failoverAttempt,
+              })
+            : options?.conversationKeySource;
+        const conversationKey = buildWebConversationKey({
+          provider: this.definition.id,
+          source: resolvedConvKeySource || `ephemeral:${turnTraceId}`,
+          modelId: resolvedConvKeySource ? "surface" : "ephemeral",
         });
-      } catch (acquireErr) {
-        if (traceSpec) {
-          if (this.traceRecorder.isEnabled()) {
-            this.traceRecorder.recordEarlyTermination({
+
+        const acquireStartedAt = new Date();
+        let acquired: Awaited<ReturnType<typeof acquireWebTurnSurface>>;
+        try {
+          acquired = await acquireWebTurnSurface({
+            definition: this.definition,
+            localBrowser: this.localBrowser,
+            turnTraceId,
+            conversationKey,
+            omitConnectorIdentity: options?.omitConnectorIdentity,
+            initialUrl: resolvedInitialUrl,
+            profileId: currentProfileId,
+            suppressDownloads: options?.suppressDownloads,
+            abortSignal: turnSignal,
+            ops: this.lifecycleOps,
+          });
+        } catch (acquireErr) {
+          if (traceSpec) {
+            if (this.traceRecorder.isEnabled()) {
+              this.traceRecorder.recordEarlyTermination({
+                providerId: this.definition.id,
+                assistantName: this.definition.assistantName,
+                modelId: traceSpec.modelId,
+                threadId: traceSpec.threadId,
+                turnTraceId,
+                conversationKey,
+                isNewConversation: true,
+                usedCustomCompilePrompt: false,
+                endpoint: traceSpec.endpoint,
+                operation: traceSpec.operation,
+                rawRequest: traceSpec.rawRequest ?? {
+                  endpoint: traceSpec.endpoint,
+                  operation: traceSpec.operation,
+                  modelId: traceSpec.modelId,
+                  prompt: traceSpec.promptText,
+                },
+                status: turnSignal.aborted ? "aborted" : "failed",
+                capturedAt: acquireStartedAt,
+                error: acquireErr,
+              });
+            }
+            if (!turnSignal.aborted) {
+              this.diagnostics.recordRuntimeError(acquireErr, {
+                providerId: this.definition.id,
+                traceId: turnTraceId,
+                conversationId: traceSpec.conversationId,
+                attempt: failoverAttempt + 1,
+                source: "web",
+              });
+            }
+          }
+          throw acquireErr;
+        }
+
+        if (!acquired.page) {
+          const noPageErr = new Error(
+            `[${this.definition.logPrefix}] Không có trình duyệt khả dụng để thực thi tác vụ.`,
+          );
+          if (traceSpec && !turnSignal.aborted) {
+            this.diagnostics.recordRuntimeError(noPageErr, {
+              providerId: this.definition.id,
+              traceId: turnTraceId,
+              conversationId: traceSpec.conversationId,
+              attempt: failoverAttempt + 1,
+              source: "web",
+            });
+          }
+          throw noPageErr;
+        }
+
+        const traceSession = traceSpec
+          ? this.traceRecorder.beginApiTurn({
               providerId: this.definition.id,
               assistantName: this.definition.assistantName,
               modelId: traceSpec.modelId,
+              endpoint: traceSpec.endpoint,
+              operation: traceSpec.operation,
               threadId: traceSpec.threadId,
               turnTraceId,
               conversationKey,
-              isNewConversation: true,
-              usedCustomCompilePrompt: false,
-              endpoint: traceSpec.endpoint,
-              operation: traceSpec.operation,
+              existingConversationId: traceSpec.conversationId,
+              launcherReused: acquired.launcherReused,
+              acquisitionKind: acquired.acquisitionKind,
+              isNewConversation: !traceSpec.conversationId && !acquired.launcherReused,
               rawRequest: traceSpec.rawRequest ?? {
                 endpoint: traceSpec.endpoint,
                 operation: traceSpec.operation,
                 modelId: traceSpec.modelId,
                 prompt: traceSpec.promptText,
               },
-              status: turnSignal.aborted ? "aborted" : "failed",
-              capturedAt: acquireStartedAt,
-              error: acquireErr,
-            });
-          }
-          if (!turnSignal.aborted) {
-            this.diagnostics.recordRuntimeError(acquireErr, {
-              providerId: this.definition.id,
-              traceId: turnTraceId,
-              conversationId: traceSpec.conversationId,
-              attempt: 1,
-              source: "web",
-            });
-          }
-        }
-        throw acquireErr;
-      }
+            })
+          : null;
 
-      if (!acquired.page) {
-        const noPageErr = new Error(
-          `[${this.definition.logPrefix}] Không có trình duyệt khả dụng để thực thi tác vụ.`,
-        );
-        if (traceSpec && !turnSignal.aborted) {
-          this.diagnostics.recordRuntimeError(noPageErr, {
-            providerId: this.definition.id,
-            traceId: turnTraceId,
-            conversationId: traceSpec.conversationId,
-            attempt: 1,
-            source: "web",
+        let finalStatus: WebTurnFinalStatus = "failed";
+        let resolvedConvId = traceSpec?.conversationId;
+        let traceError: unknown;
+        let retryNextProfileId: string | undefined;
+        try {
+          traceSession?.recordAttemptPrompt({
+            attempt: failoverAttempt + 1,
+            isRetry: failoverAttempt > 0,
+            prompt: traceSpec?.promptText ?? "",
           });
-        }
-        throw noPageErr;
-      }
-
-      const traceSession = traceSpec
-        ? this.traceRecorder.beginApiTurn({
-            providerId: this.definition.id,
-            assistantName: this.definition.assistantName,
-            modelId: traceSpec.modelId,
-            endpoint: traceSpec.endpoint,
-            operation: traceSpec.operation,
-            threadId: traceSpec.threadId,
-            turnTraceId,
-            conversationKey,
-            existingConversationId: traceSpec.conversationId,
+          const result = await task({
+            page: acquired.page,
             launcherReused: acquired.launcherReused,
-            acquisitionKind: acquired.acquisitionKind,
-            isNewConversation: !traceSpec.conversationId && !acquired.launcherReused,
-            rawRequest: traceSpec.rawRequest ?? {
-              endpoint: traceSpec.endpoint,
-              operation: traceSpec.operation,
-              modelId: traceSpec.modelId,
-              prompt: traceSpec.promptText,
-            },
-          })
-        : null;
-
-      let finalStatus: WebTurnFinalStatus = "failed";
-      let resolvedConvId = traceSpec?.conversationId;
-      let traceError: unknown;
-      try {
-        traceSession?.recordAttemptPrompt({
-          attempt: 1,
-          isRetry: false,
-          prompt: traceSpec?.promptText ?? "",
-        });
-        const result = await task({
-          page: acquired.page,
-          launcherReused: acquired.launcherReused,
-          signal: turnSignal,
-          heartbeat: acquired.heartbeat,
-        });
-        finalStatus = "completed";
-        if (traceSpec) {
-          const summary = traceSpec.summarizeResult?.(result);
-          const previewText =
-            summary?.preview || `[${traceSpec.operation}] completed`;
-          resolvedConvId = summary?.conversationId ?? resolvedConvId;
-          traceSession?.recordAttemptOutcome({
-            sanitizedWebResponse: previewText,
-            ...(summary?.outcomeMeta !== undefined
-              ? { parsedProtocolResult: summary.outcomeMeta }
-              : {}),
+            signal: turnSignal,
+            heartbeat: acquired.heartbeat,
+            profileId: currentProfileId,
+            failoverAttempt,
           });
-          this.diagnostics.record(
-            {
+          finalStatus = "completed";
+          if (failoverConfig) {
+            this.failoverCoordinator.recordTurnSuccess({
               providerId: this.definition.id,
-              category: "bridge",
-              severity: "info",
-              traceId: turnTraceId,
-              traceFilePath: traceSession?.getFilePath(),
-              conversationId: resolvedConvId,
-              attempt: 1,
-              source: "web",
-            },
-            {
-              kind: "final_answer",
-              content: previewText,
-              rawResponse: previewText,
-            },
-          );
-        }
-        return result;
-      } catch (error) {
-        traceError = error;
-        finalStatus = turnSignal.aborted ? "aborted" : "failed";
-        traceSession?.recordAttemptOutcome({ error });
-        if (traceSpec && !turnSignal.aborted) {
-          this.diagnostics.recordRuntimeError(error, {
-            providerId: this.definition.id,
-            traceId: turnTraceId,
-            traceFilePath: traceSession?.getFilePath(),
-            conversationId: resolvedConvId,
-            attempt: 1,
-            source: "web",
+              modelId: failoverConfig.modelId,
+              profileId: currentProfileId,
+              threadId: failoverConfig.threadId,
+              tokensUsed: failoverConfig.estimateTokens?.(result),
+            });
+          }
+          if (traceSpec) {
+            const summary = traceSpec.summarizeResult?.(result);
+            const previewText =
+              summary?.preview || `[${traceSpec.operation}] completed`;
+            resolvedConvId = summary?.conversationId ?? resolvedConvId;
+            traceSession?.recordAttemptOutcome({
+              sanitizedWebResponse: previewText,
+              ...(summary?.outcomeMeta !== undefined
+                ? { parsedProtocolResult: summary.outcomeMeta }
+                : {}),
+            });
+            this.diagnostics.record(
+              {
+                providerId: this.definition.id,
+                category: "bridge",
+                severity: "info",
+                traceId: turnTraceId,
+                traceFilePath: traceSession?.getFilePath(),
+                conversationId: resolvedConvId,
+                attempt: failoverAttempt + 1,
+                source: "web",
+              },
+              {
+                kind: "final_answer",
+                content: previewText,
+                rawResponse: previewText,
+              },
+            );
+          }
+          return result;
+        } catch (error) {
+          traceError = error;
+          finalStatus = turnSignal.aborted ? "aborted" : "failed";
+          traceSession?.recordAttemptOutcome({ error });
+          const rawMsg = error instanceof Error ? error.message : String(error);
+          const classified = adapterFailureFromMessage(rawMsg);
+          if (
+            failoverConfig &&
+            !turnSignal.aborted &&
+            classified.error.code === "insufficient_quota"
+          ) {
+            const failover = this.failoverCoordinator.handleQuotaFailure({
+              providerId: this.definition.id,
+              modelId: failoverConfig.modelId,
+              profileId: currentProfileId,
+              threadId: failoverConfig.threadId,
+              errorMessage: rawMsg,
+              pinnedByCaller:
+                initialProfile.pinnedByCaller || failoverConfig.pinned === true,
+              attemptedProfileIds,
+              hasEmittedOutput: false,
+              descriptorPath: resolvedDescriptorPath,
+            });
+            if (failover.shouldFailover && failover.nextProfileId) {
+              retryNextProfileId = failover.nextProfileId;
+              this.diagnostics.recordRuntimeEvent({
+                providerId: this.definition.id,
+                category: "quota",
+                severity: "warn",
+                errorCode: "QUOTA_PROFILE_FAILOVER",
+                errorMessage: `Profile '${currentProfileId || "default"}' hết hạn mức model '${failoverConfig.modelId}'; tự động chuyển sang profile '${failover.nextProfileId}'.`,
+                traceId: turnTraceId,
+                traceFilePath: traceSession?.getFilePath(),
+                conversationId: resolvedConvId,
+                attempt: failoverAttempt + 1,
+                source: "web",
+              });
+            }
+          }
+          if (!retryNextProfileId) {
+            if (traceSpec && !turnSignal.aborted) {
+              this.diagnostics.recordRuntimeError(error, {
+                providerId: this.definition.id,
+                traceId: turnTraceId,
+                traceFilePath: traceSession?.getFilePath(),
+                conversationId: resolvedConvId,
+                attempt: failoverAttempt + 1,
+                source: "web",
+              });
+            }
+            throw error;
+          }
+        } finally {
+          traceSession?.finalize(finalStatus, resolvedConvId, traceError);
+          await releaseWebTurnSurface({
+            definition: this.definition,
+            acquired,
+            turnTraceId,
+            finalStatus,
+            conversationKey,
+            retainOverride: retryNextProfileId
+              ? false
+              : Boolean(options?.retainOnCompleted && finalStatus === "completed"),
+            abortSignal: turnSignal,
+            ops: this.lifecycleOps,
           });
         }
-        throw error;
-      } finally {
-        traceSession?.finalize(finalStatus, resolvedConvId, traceError);
-        await releaseWebTurnSurface({
-          definition: this.definition,
-          acquired,
-          turnTraceId,
-          finalStatus,
-          conversationKey,
-          retainOverride:
-            options?.retainOnCompleted && finalStatus === "completed",
-          abortSignal: turnSignal,
-          ops: this.lifecycleOps,
-        });
+
+        if (retryNextProfileId) {
+          console.warn(
+            `[${this.definition.logPrefix}] Profile '${currentProfileId || "default"}' hết hạn mức model '${failoverConfig!.modelId}'; tự động chuyển sang profile '${retryNextProfileId}' (ephemeral attempt=${failoverAttempt + 1}).`,
+          );
+          currentProfileId = retryNextProfileId;
+          attemptedProfileIds.add(retryNextProfileId);
+          continue;
+        }
+        break;
       }
+      throw new Error(
+        `[${this.definition.logPrefix}] Ephemeral task exited unexpectedly without result`,
+      );
     } finally {
       turnRegistration.finish();
     }
