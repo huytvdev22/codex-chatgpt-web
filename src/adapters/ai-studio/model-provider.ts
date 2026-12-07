@@ -9,6 +9,8 @@ export type AiStudioThinkingLevel = "Low" | "Medium" | "High";
 
 export type AiStudioModelRouteDefinition = ModelRouteDefinition<AiStudioThinkingLevel>;
 
+export const AI_STUDIO_DEFAULT_MODEL_SLUG = "ai-studio/auto";
+
 const AI_STUDIO_REASONING_LEVELS: AiStudioModelRouteDefinition["reasoningLevels"] = [
   { effort: "low", description: "Low thinking", mode: "Low" },
   { effort: "medium", description: "Medium thinking", mode: "Medium" },
@@ -22,9 +24,27 @@ export class AiStudioModelProvider extends BaseModelProvider<AiStudioModelRouteD
   private static readonly instance = new AiStudioModelProvider();
 
   public readonly id = "ai-studio";
-  public readonly exactSlugs = ["ai-studio/gemini-4-hydrogen"] as const;
+  public readonly exactSlugs = [
+    "ai-studio",
+    "ai-studio/auto",
+    "ai-studio/gemini-4-hydrogen",
+  ] as const;
   public readonly slugPrefixes = ["ai-studio/"] as const;
   public readonly routes: readonly AiStudioModelRouteDefinition[] = [
+    {
+      slug: "ai-studio/auto",
+      displayName: "Google AI Studio - Auto",
+      description: "Auto — giữ nguyên model và thinking hiện tại trên Google AI Studio",
+      contextWindow: 1_000_000,
+      autoCompactTokenLimit: 900_000,
+      effectiveContextWindowPercent: 90,
+      inputModalities: ["text", "image"],
+      defaultReasoningLevel: "medium",
+      reasoningLevels: [
+        { effort: "medium", description: "Auto (giữ nguyên mặc định trên web)", mode: "Medium" },
+      ],
+      skipCapabilitySelection: true,
+    },
     {
       slug: "ai-studio/gemini-4-hydrogen",
       displayName: "Gemini 4 Hydrogen",
@@ -37,6 +57,17 @@ export class AiStudioModelProvider extends BaseModelProvider<AiStudioModelRouteD
       reasoningLevels: AI_STUDIO_REASONING_LEVELS,
     },
   ];
+
+  public override findRoute(
+    modelId: string,
+  ): AiStudioModelRouteDefinition | undefined {
+    const exact = super.findRoute(modelId);
+    if (exact) return exact;
+    if (modelId === "ai-studio") {
+      return this.routes[0];
+    }
+    return undefined;
+  }
 
   public static getInstance(): AiStudioModelProvider {
     return AiStudioModelProvider.instance;
@@ -67,7 +98,7 @@ export class AiStudioModelProvider extends BaseModelProvider<AiStudioModelRouteD
   }
 
   public resolveThinkingLevel(
-    modelId = "ai-studio/gemini-4-hydrogen",
+    modelId = AI_STUDIO_DEFAULT_MODEL_SLUG,
     requestedEffort?: string,
   ): AiStudioThinkingLevel {
     const resolved =

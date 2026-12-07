@@ -1,8 +1,7 @@
 import type { Page } from "playwright-core";
 
 export const AI_STUDIO_ORIGIN = "https://aistudio.google.com";
-export const AI_STUDIO_DEFAULT_MODEL_SLUG = "gemini-4-hydrogen";
-export const AI_STUDIO_NEW_CHAT_URL = `${AI_STUDIO_ORIGIN}/prompts/new_chat?model=${AI_STUDIO_DEFAULT_MODEL_SLUG}`;
+export const AI_STUDIO_NEW_CHAT_URL = `${AI_STUDIO_ORIGIN}/prompts/new_chat`;
 export const AI_STUDIO_CONVERSATION_ID_WAIT_TIMEOUT_MS = 20_000;
 
 const AI_STUDIO_ID_PATTERN = /^[A-Za-z0-9_-]{8,128}$/;
@@ -19,10 +18,14 @@ export function normalizeAiStudioConversationId(value: unknown): string | undefi
 }
 
 /**
- * Dựng URL tạo chat mới cho model cụ thể trên Google AI Studio.
+ * Dựng URL tạo chat mới cho Google AI Studio (bỏ `?model=` khi là `auto` hoặc để trống).
  */
-export function buildAiStudioNewChatUrl(model = AI_STUDIO_DEFAULT_MODEL_SLUG): string {
-  return `${AI_STUDIO_ORIGIN}/prompts/new_chat?model=${encodeURIComponent(model)}`;
+export function buildAiStudioNewChatUrl(model?: string): string {
+  const cleanModel = (model ?? "").replace(/^ai-studio\//i, "").trim();
+  if (!cleanModel || cleanModel.toLowerCase() === "auto") {
+    return AI_STUDIO_NEW_CHAT_URL;
+  }
+  return `${AI_STUDIO_ORIGIN}/prompts/new_chat?model=${encodeURIComponent(cleanModel)}`;
 }
 
 /**

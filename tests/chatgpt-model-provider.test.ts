@@ -13,12 +13,15 @@ describe("ChatGptModelProvider & Registry integration", () => {
     const modelProvider = ChatGptModelProvider.getInstance();
     expect(modelProvider.id).toBe("chatgpt");
     expect(modelProvider.routes.map((route) => route.slug)).toEqual([
+      "chatgpt/auto",
       "chatgpt/gpt-6.2",
       "chatgpt/gpt-6",
       "chatgpt/gpt-5.6-sol",
     ]);
+    expect(CHATGPT_DEFAULT_MODEL_SLUG).toBe("chatgpt/auto");
 
     expect(modelProvider.matchModelSlug("chatgpt")).toBe(true);
+    expect(modelProvider.matchModelSlug("chatgpt/auto")).toBe(true);
     expect(modelProvider.matchModelSlug("chatgpt/gpt-6.2")).toBe(true);
     expect(modelProvider.matchModelSlug("chatgpt/gpt-6")).toBe(true);
     expect(modelProvider.matchModelSlug("chatgpt/gpt-5.6-sol")).toBe(true);
@@ -46,6 +49,15 @@ describe("ChatGptModelProvider & Registry integration", () => {
     expect(provider.resolveThinkingEffort("chatgpt/gpt-6.2", "medium")).toBe("medium");
     expect(provider.resolveThinkingEffort("chatgpt/gpt-6.2", "high")).toBe("high");
     expect(provider.resolveThinkingEffort("chatgpt/gpt-6.2", undefined)).toBe("medium");
+
+    expect(provider.resolveCapabilityTarget("chatgpt/auto")).toEqual({
+      modelSlug: "chatgpt/auto",
+      modelLabel: "Auto",
+      shortUiVersion: undefined,
+      isAccountDefault: undefined,
+      skipCapabilitySelection: true,
+      thinkingEffort: "medium",
+    });
 
     expect(provider.resolveCapabilityTarget("chatgpt/gpt-6.2", "high")).toEqual({
       modelSlug: "chatgpt/gpt-6.2",

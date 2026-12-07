@@ -1335,4 +1335,29 @@ describe("GeminiBrowserWorker, DomObserver & ClipboardSalvage", () => {
       Date.now = realDateNow;
     }
   });
+
+  test("GeminiCapabilityPicker bỏ qua hoàn toàn mode picker & thinking khi target.skipCapabilitySelection=true", async () => {
+    const picker = new GeminiCapabilityPicker();
+    let touchedDom = false;
+    const fakePage = {
+      locator: () => {
+        touchedDom = true;
+        throw new Error("should not query Gemini picker DOM");
+      },
+      evaluate: async () => {
+        touchedDom = true;
+        throw new Error("should not evaluate Gemini picker DOM");
+      },
+    } as unknown as Page;
+
+    const result = await picker.ensureCapabilityDetailed(fakePage, {
+      modelSlug: "gemini/auto",
+      modelLabel: "Auto",
+      skipCapabilitySelection: true,
+      thinkingEffort: "medium",
+    });
+
+    expect(result).toEqual({ modelSelected: true, thinkingSelected: true });
+    expect(touchedDom).toBe(false);
+  });
 });

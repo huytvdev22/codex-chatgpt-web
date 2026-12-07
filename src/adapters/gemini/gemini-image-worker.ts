@@ -177,22 +177,24 @@ export class GeminiImageWorker {
       options.modelSlug || GEMINI_DEFAULT_MODEL_SLUG,
       options.reasoning,
     );
-    const capabilityResult = await this.capabilityPicker
-      .ensureCapabilityDetailed(page, target, {
-        signal: options.signal,
-      })
-      .catch((error) => {
-        if (options.signal?.aborted) throw error;
-        console.warn(
-          "[gemini-image-worker] Không thể đồng bộ Mode/Thinking level:",
-          error,
+    if (!target.skipCapabilitySelection) {
+      const capabilityResult = await this.capabilityPicker
+        .ensureCapabilityDetailed(page, target, {
+          signal: options.signal,
+        })
+        .catch((error) => {
+          if (options.signal?.aborted) throw error;
+          console.warn(
+            "[gemini-image-worker] Không thể đồng bộ Mode/Thinking level:",
+            error,
+          );
+          return null;
+        });
+      if (capabilityResult && !capabilityResult.modelSelected && capabilityResult.quotaLimited) {
+        throw new Error(
+          `[Gemini Web Error] ${capabilityResult.reason || `Limit reached for model '${target.modelLabel || target.modelSlug}'.`}`,
         );
-        return null;
-      });
-    if (capabilityResult && !capabilityResult.modelSelected && capabilityResult.quotaLimited) {
-      throw new Error(
-        `[Gemini Web Error] ${capabilityResult.reason || `Limit reached for model '${target.modelLabel || target.modelSlug}'.`}`,
-      );
+      }
     }
     await this.assertNotAtUsageLimit(page);
 

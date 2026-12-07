@@ -112,8 +112,12 @@ export class GeminiCapabilityPicker {
     target: GeminiCapabilityTarget,
     options?: GeminiCapabilityEnsureOptions,
   ): Promise<GeminiCapabilityResult> {
-    const scope = options?.cacheScope;
     const metrics = PerformanceTurnContext.get(page);
+    if (target.skipCapabilitySelection) {
+      metrics?.setCapabilityCacheOutcome("not-applicable");
+      return { modelSelected: true, thinkingSelected: true };
+    }
+    const scope = options?.cacheScope;
     const readiness = await this.waitForTriggerReady(page, options);
     if (!readiness.trigger) {
       metrics?.setCapabilityCacheOutcome(

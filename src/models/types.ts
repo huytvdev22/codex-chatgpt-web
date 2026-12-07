@@ -60,6 +60,7 @@ export interface ModelRouteDefinition<TMode extends string = string> {
   readonly uiLabel?: string;
   readonly shortUiVersion?: string;
   readonly isAccountDefault?: boolean;
+  readonly skipCapabilitySelection?: boolean;
   readonly capabilityMeta?: M365DiscoveredCapabilityMeta;
 }
 

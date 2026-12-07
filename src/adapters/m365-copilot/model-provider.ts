@@ -17,10 +17,13 @@ export type M365ModelRouteDefinition = ModelRouteDefinition<M365CapabilityMode>;
 
 export interface M365ResolvedCapabilityTarget {
   readonly mode: string;
+  readonly skipCapabilitySelection?: boolean;
   readonly spec?: M365DiscoveredCapabilityMeta & {
     readonly isQuickThink: "quick" | "think" | "single";
   };
 }
+
+export const M365_DEFAULT_MODEL_SLUG = "m365-copilot/auto";
 
 /**
  * Triển khai danh mục model và ánh xạ capability mode cho adapter Microsoft 365 Copilot Web.
@@ -29,9 +32,23 @@ export class M365ModelProvider extends BaseModelProvider<M365ModelRouteDefinitio
   private static readonly instance = new M365ModelProvider();
 
   public readonly id = "m365-copilot";
-  public readonly exactSlugs = ["m365-copilot"] as const;
+  public readonly exactSlugs = ["m365-copilot/auto", "m365-copilot"] as const;
   public readonly slugPrefixes = ["m365-copilot/", "m365-"] as const;
   public readonly routes: readonly M365ModelRouteDefinition[] = [
+    {
+      slug: "m365-copilot/auto",
+      displayName: "M365 Copilot - Auto",
+      description: "Auto — giữ nguyên model và chế độ hiện tại trên Microsoft 365 Copilot Web",
+      contextWindow: 1_000_000,
+      autoCompactTokenLimit: 900_000,
+      effectiveContextWindowPercent: 90,
+      inputModalities: ["text", "image"],
+      defaultReasoningLevel: "medium",
+      reasoningLevels: [
+        { effort: "medium", description: "Auto (giữ nguyên mặc định trên web)", mode: "auto" },
+      ],
+      skipCapabilitySelection: true,
+    },
     {
       slug: "m365-copilot/gpt-5.6",
       displayName: "M365 - GPT 5.6",
@@ -110,12 +127,15 @@ export class M365ModelProvider extends BaseModelProvider<M365ModelRouteDefinitio
     modelId?: string,
     requestedEffort?: string,
   ): M365ResolvedCapabilityTarget {
-    if (!modelId) return { mode: "auto" };
+    if (!modelId) return { mode: "auto", skipCapabilitySelection: true };
     const resolved = ModelConfigStore.getInstance().findResolvedRoute(this, modelId) as
       | M365ModelRouteDefinition
       | undefined;
     const route = resolved ?? this.findRoute(modelId);
     if (!route) return { mode: "auto" };
+    if (route.skipCapabilitySelection) {
+      return { mode: "auto", skipCapabilitySelection: true };
+    }
 
     const effort = this.resolveReasoning(route, requestedEffort);
     const isBuiltin = this.routes.some(builtin => builtin.slug === route.slug);

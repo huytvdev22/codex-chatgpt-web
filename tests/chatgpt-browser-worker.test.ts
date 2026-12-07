@@ -1355,4 +1355,29 @@ describe("ChatGptBrowserWorker, DomObserver, ClipboardSalvage & CapabilityPicker
     expect(evaluateCount).toBe(1);
     expect(composerText).toBe("x".repeat(1_501));
   });
+
+  test("ChatGptCapabilityPicker bỏ qua hoàn toàn model picker & thinking khi target.skipCapabilitySelection=true", async () => {
+    const picker = new ChatGptCapabilityPicker();
+    let touchedDom = false;
+    const fakePage = {
+      locator: () => {
+        touchedDom = true;
+        throw new Error("should not query picker DOM");
+      },
+      evaluate: async () => {
+        touchedDom = true;
+        throw new Error("should not evaluate picker DOM");
+      },
+    } as unknown as Page;
+
+    const result = await picker.ensureCapabilityDetailed(fakePage, {
+      modelSlug: "chatgpt/auto",
+      modelLabel: "Auto",
+      skipCapabilitySelection: true,
+      thinkingEffort: "medium",
+    });
+
+    expect(result).toEqual({ modelSelected: true, effortAdjusted: true });
+    expect(touchedDom).toBe(false);
+  });
 });

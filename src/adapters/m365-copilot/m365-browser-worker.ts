@@ -690,17 +690,19 @@ export class M365BrowserWorker extends BaseWebBrowserWorker<
         options.modelSlug,
         options.reasoning,
       );
-      const ok = await ensureM365CapabilityTarget(page, target).catch(error => {
-        console.warn(
-          `[m365-worker] Warning: Failed to ensure capability mode '${target.mode}':`,
-          error,
-        );
-        return false;
-      });
-      if (!ok && target.mode !== "auto") {
-        throw new Error(
-          `[M365 Copilot] Không thể chuyển sang model/chế độ '${target.spec?.label ?? target.mode}' cho '${options.modelSlug}' trên cuộc trò chuyện hiện tại.`,
-        );
+      if (!target.skipCapabilitySelection) {
+        const ok = await ensureM365CapabilityTarget(page, target).catch(error => {
+          console.warn(
+            `[m365-worker] Warning: Failed to ensure capability mode '${target.mode}':`,
+            error,
+          );
+          return false;
+        });
+        if (!ok && target.mode !== "auto") {
+          throw new Error(
+            `[M365 Copilot] Không thể chuyển sang model/chế độ '${target.spec?.label ?? target.mode}' cho '${options.modelSlug}' trên cuộc trò chuyện hiện tại.`,
+          );
+        }
       }
     }
 

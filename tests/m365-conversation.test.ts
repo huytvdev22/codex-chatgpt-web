@@ -1,9 +1,13 @@
 import { describe, expect, test } from "bun:test";
+import type { Page } from "playwright-core";
 import type { CodexParsedRequest } from "../src/types";
 import {
+  M365_DEFAULT_MODEL_SLUG,
+  M365ModelProvider,
   m365ConversationKey,
   parseM365ConversationId,
 } from "../src/adapters/m365-copilot";
+import { ensureM365CapabilityTarget } from "../src/adapters/m365-copilot/capability-picker";
 
 const CONVERSATION_ID = "8cbbbab7-10a3-4f92-950e-f0a1b18b8f89";
 
@@ -40,5 +44,31 @@ describe("M365 persistent conversation identity", () => {
     expect(parseM365ConversationId(
       "https://m365.cloud.microsoft/chat/conversation/not-a-uuid",
     )).toBeUndefined();
+  });
+
+  test("M365ModelProvider mặc định m365-copilot/auto và ensureM365CapabilityTarget bỏ qua chọn mode khi skipCapabilitySelection=true", async () => {
+    const provider = M365ModelProvider.getInstance();
+    expect(M365_DEFAULT_MODEL_SLUG).toBe("m365-copilot/auto");
+    expect(provider.routes[0]?.slug).toBe("m365-copilot/auto");
+    expect(provider.routes[0]?.skipCapabilitySelection).toBe(true);
+
+    const target = provider.resolveCapabilityTarget("m365-copilot/auto");
+    expect(target).toEqual({ mode: "auto", skipCapabilitySelection: true });
+
+    let touchedDom = false;
+    const fakePage = {
+      locator: () => {
+        touchedDom = true;
+        throw new Error("should not query M365 switcher DOM");
+      },
+      evaluate: async () => {
+        touchedDom = true;
+        throw new Error("should not evaluate M365 switcher DOM");
+      },
+    } as unknown as Page;
+
+    const ok = await ensureM365CapabilityTarget(fakePage, target);
+    expect(ok).toBe(true);
+    expect(touchedDom).toBe(false);
   });
 });

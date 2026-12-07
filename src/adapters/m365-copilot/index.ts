@@ -30,6 +30,7 @@ export {
   resolveM365CapabilityMode,
 } from "./capability-picker";
 export {
+  M365_DEFAULT_MODEL_SLUG,
   M365ModelProvider,
   type M365ModelRouteDefinition,
 } from "./model-provider";

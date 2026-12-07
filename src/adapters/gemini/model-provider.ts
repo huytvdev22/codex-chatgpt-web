@@ -18,10 +18,11 @@ export interface GeminiCapabilityTarget {
   readonly modelLabel: string;
   readonly remoteModelId?: string;
   readonly isAccountDefault?: boolean;
+  readonly skipCapabilitySelection?: boolean;
   readonly thinkingEffort: GeminiThinkingEffort;
 }
 
-export const GEMINI_DEFAULT_MODEL_SLUG = "gemini/4-hydrogen";
+export const GEMINI_DEFAULT_MODEL_SLUG = "gemini/auto";
 
 const GEMINI_REASONING_LEVELS: GeminiModelRouteDefinition["reasoningLevels"] = [
   { effort: "low", description: "Low thinking (Fast and efficient)", mode: "low" },
@@ -38,11 +39,27 @@ export class GeminiModelProvider extends BaseModelProvider<GeminiModelRouteDefin
   public readonly id = "gemini";
   public readonly exactSlugs = [
     "gemini",
+    "gemini/auto",
     "gemini/4-hydrogen",
     "gemini/4-neon",
   ] as const;
   public readonly slugPrefixes = ["gemini/"] as const;
   public readonly routes: readonly GeminiModelRouteDefinition[] = [
+    {
+      slug: "gemini/auto",
+      uiLabel: "Auto",
+      displayName: "Gemini Web - Auto",
+      description: "Auto — giữ nguyên model và thinking hiện tại trên Gemini Web",
+      contextWindow: 1_000_000,
+      autoCompactTokenLimit: 900_000,
+      effectiveContextWindowPercent: 90,
+      inputModalities: ["text", "image"],
+      defaultReasoningLevel: "medium",
+      reasoningLevels: [
+        { effort: "medium", description: "Auto (giữ nguyên mặc định trên web)", mode: "medium" },
+      ],
+      skipCapabilitySelection: true,
+    },
     {
       slug: "gemini/4-hydrogen",
       uiLabel: "4 Hydrogen",
@@ -159,6 +176,7 @@ export class GeminiModelProvider extends BaseModelProvider<GeminiModelRouteDefin
       ...(route.isAccountDefault !== undefined
         ? { isAccountDefault: route.isAccountDefault }
         : {}),
+      ...(route.skipCapabilitySelection ? { skipCapabilitySelection: true } : {}),
       thinkingEffort,
     };
   }

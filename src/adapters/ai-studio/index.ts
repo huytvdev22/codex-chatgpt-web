@@ -21,10 +21,10 @@ import {
 } from "./ai-studio-speech-worker";
 import { aiStudioConversationKey } from "./conversation-key";
 import {
-  AI_STUDIO_DEFAULT_MODEL_SLUG,
   buildAiStudioConversationUrl,
   buildAiStudioNewChatUrl,
 } from "./conversation-url";
+import { AI_STUDIO_DEFAULT_MODEL_SLUG } from "./model-provider";
 
 export {
   AI_STUDIO_FAST_INSERT_CHAR_THRESHOLD,
@@ -58,6 +58,7 @@ export {
   type AiStudioToolsDisableResult,
 } from "./capability-picker";
 export {
+  AI_STUDIO_DEFAULT_MODEL_SLUG,
   AiStudioModelProvider,
   type AiStudioModelRouteDefinition,
   type AiStudioThinkingLevel,
@@ -65,7 +66,6 @@ export {
 export { aiStudioConversationKey } from "./conversation-key";
 export {
   AI_STUDIO_CONVERSATION_ID_WAIT_TIMEOUT_MS,
-  AI_STUDIO_DEFAULT_MODEL_SLUG,
   AI_STUDIO_NEW_CHAT_URL,
   AI_STUDIO_ORIGIN,
   buildAiStudioConversationUrl,
@@ -187,10 +187,7 @@ export class AiStudioAdapter extends WebProviderAdapter {
           if (existingConversationId) {
             return buildAiStudioConversationUrl(existingConversationId);
           }
-          const cleanModel =
-            modelId.replace(/^ai-studio\//i, "").trim() ||
-            AI_STUDIO_DEFAULT_MODEL_SLUG;
-          return buildAiStudioNewChatUrl(cleanModel);
+          return buildAiStudioNewChatUrl(modelId);
         },
         executeTurn: async ({
           page,

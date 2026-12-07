@@ -43,14 +43,19 @@ test("returns only registered adapter models locally without native fallback", a
   };
   const slugs = body.models.map(model => model.slug);
   expect(slugs).toEqual([
+    "m365-copilot/auto",
     "m365-copilot/gpt-5.6",
     "m365-copilot",
+    "ai-studio/auto",
     "ai-studio/gemini-4-hydrogen",
+    "gemini/auto",
     "gemini/4-hydrogen",
     "gemini/4-neon",
+    "chatgpt/auto",
     "chatgpt/gpt-6.2",
     "chatgpt/gpt-6",
     "chatgpt/gpt-5.6-sol",
+    "duck-ai/auto",
     "duck-ai/gpt-6-luna",
     "duck-ai/gpt-5.4-mini",
     "duck-ai/claude-haiku-5.5",
