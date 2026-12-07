@@ -15,6 +15,7 @@ import type { VerifiedClickState } from "../web/browser/verified-cdp-click";
 import type { NormalizedImageAttachment } from "../web/normalization/canonical-types";
 import { GeminiAttachments } from "./attachments";
 import { GeminiCapabilityPicker } from "./capability-picker";
+import { GeminiDomObserver } from "./gemini-dom-observer";
 import {
   findVisibleGeminiLocator,
   geminiImageHumanDriver,
@@ -64,7 +65,7 @@ export class GeminiImageRefusalError extends Error {
 }
 
 const GEMINI_WEB_ERROR_REGEX =
-  /something went wrong|you['’]ve reached.*limit|rate limit|too many requests|try again later|network error|session has expired|couldn['’]t generate|unavailable/i;
+  /something went wrong|limit reached|limit resets|you['’]ve reached.*limit|rate limit|too many requests|try again later|network error|session has expired|couldn['’]t generate|unavailable|đạt đến giới hạn|đã đạt giới hạn|hết hạn mức/i;
 
 const GEMINI_IMAGE_REFUSAL_REGEX =
   /cannot\s+(?:generate|create|make)|can['’]t\s+(?:generate|create|make)|unable\s+to\s+(?:generate|create|make)|against\s+(?:my|our)\s+(?:policy|policies|guidelines)|safety\s+(?:policy|guidelines)|không\s+thể\s+(?:tạo|vẽ|sinh)\s+(?:hình|ảnh)|vi\s+phạm\s+chính\s+sách/i;
@@ -83,6 +84,7 @@ export class GeminiImageWorker {
   private readonly fullSizeDownloadTimeoutMs = 15_000;
   private readonly capabilityPicker = new GeminiCapabilityPicker();
   private readonly attachments = new GeminiAttachments();
+  private readonly domObserver = new GeminiDomObserver();
 
   private throwIfAborted(signal?: AbortSignal): void {
     if (signal?.aborted) {
@@ -96,6 +98,13 @@ export class GeminiImageWorker {
         "[Gemini] Phiên đăng nhập đã hết hạn hoặc bị chuyển sang trang đăng nhập Google. Vui lòng Sign in with Chrome lại trên Launcher.",
       );
     }
+  }
+
+  private async assertNotAtUsageLimit(page: Page): Promise<void> {
+    const limitError = await this.domObserver.detectVisibleLimitError(page);
+    if (!limitError) return;
+    await this.capabilityPicker.invalidateDocumentCache(page).catch(() => {});
+    throw new Error(`[Gemini Web Error] ${limitError}`);
   }
 
   private async findVisibleLocator(
@@ -168,14 +177,24 @@ export class GeminiImageWorker {
       options.modelSlug || GEMINI_DEFAULT_MODEL_SLUG,
       options.reasoning,
     );
-    await this.capabilityPicker
-      .ensureCapability(page, target)
+    const capabilityResult = await this.capabilityPicker
+      .ensureCapabilityDetailed(page, target, {
+        signal: options.signal,
+      })
       .catch((error) => {
+        if (options.signal?.aborted) throw error;
         console.warn(
           "[gemini-image-worker] Không thể đồng bộ Mode/Thinking level:",
           error,
         );
+        return null;
       });
+    if (capabilityResult && !capabilityResult.modelSelected && capabilityResult.quotaLimited) {
+      throw new Error(
+        `[Gemini Web Error] ${capabilityResult.reason || `Limit reached for model '${target.modelLabel || target.modelSlug}'.`}`,
+      );
+    }
+    await this.assertNotAtUsageLimit(page);
 
     await this.ensureImageCreationMode(page, options.signal);
     await this.ensureImageFormat(page, options.signal);
@@ -213,11 +232,18 @@ export class GeminiImageWorker {
       driver: geminiImageHumanDriver,
       postInsertPauseMs: [450, 820],
     });
-    await submitGeminiPrompt(page, {
-      logPrefix: this.logPrefix,
-      signal: options.signal,
-      driver: geminiImageHumanDriver,
-    });
+    try {
+      await submitGeminiPrompt(page, {
+        logPrefix: this.logPrefix,
+        signal: options.signal,
+        driver: geminiImageHumanDriver,
+      });
+    } catch (error) {
+      if (!options.signal?.aborted) {
+        await this.assertNotAtUsageLimit(page);
+      }
+      throw error;
+    }
 
     const imageResult = await this.waitForGeneratedImage(
       page,
@@ -548,6 +574,9 @@ export class GeminiImageWorker {
           responseSel,
           stopSel,
           errorSel,
+          usageLimitBannerSel,
+          usageLimitBannerSrSel,
+          usageLimitBannerTextSel,
           copyBtnSel,
           redoBtnSel,
           thinkingSel,
@@ -564,19 +593,49 @@ export class GeminiImageWorker {
             document.querySelectorAll(stopSel),
           ).some(isVisible);
 
+          const readUsageBannerText = (banner: HTMLElement): string => {
+            const sr = banner
+              .querySelector<HTMLElement>(usageLimitBannerSrSel)
+              ?.textContent?.trim();
+            if (sr) return sr;
+            const visual = banner
+              .querySelector<HTMLElement>(usageLimitBannerTextSel)
+              ?.textContent?.trim();
+            if (visual) return visual;
+            return (banner.innerText || banner.textContent || "").trim();
+          };
+
           let detectedWebError = "";
-          for (const banner of document.querySelectorAll<HTMLElement>(errorSel)) {
-            if (banner.closest(responseSel)) continue;
+          for (const banner of document.querySelectorAll<HTMLElement>(
+            usageLimitBannerSel,
+          )) {
             if (!isVisible(banner)) continue;
-            const txt = (banner.innerText || banner.textContent || "").trim();
+            const txt = readUsageBannerText(banner).replace(/\s+/g, " ").trim();
             if (
               txt &&
-              /something went wrong|limit|error|expired|too many|try again|unavailable/i.test(
+              /\blimit\s+reached\b|\blimit\s+resets\b|you['’]ve\s+reached.*limit|đạt\s+đến\s+giới\s+hạn|đã\s+đạt\s+giới\s+hạn|hết\s+hạn\s+mức/i.test(
                 txt,
               )
             ) {
-              detectedWebError = txt.replace(/\s+/g, " ").slice(0, 300);
+              detectedWebError = txt.slice(0, 300);
               break;
+            }
+          }
+
+          if (!detectedWebError) {
+            for (const banner of document.querySelectorAll<HTMLElement>(errorSel)) {
+              if (banner.closest(responseSel)) continue;
+              if (!isVisible(banner)) continue;
+              const txt = (banner.innerText || banner.textContent || "").trim();
+              if (
+                txt &&
+                /something went wrong|limit|error|expired|too many|try again|unavailable|đạt đến giới hạn|đã đạt giới hạn|hết hạn mức/i.test(
+                  txt,
+                )
+              ) {
+                detectedWebError = txt.replace(/\s+/g, " ").slice(0, 300);
+                break;
+              }
             }
           }
 
@@ -665,6 +724,9 @@ export class GeminiImageWorker {
           responseSel: GEMINI_SELECTORS.assistantResponse,
           stopSel: GEMINI_SELECTORS.stopButton,
           errorSel: GEMINI_SELECTORS.errorBanner,
+          usageLimitBannerSel: GEMINI_SELECTORS.usageLimitBanner,
+          usageLimitBannerSrSel: GEMINI_SELECTORS.usageLimitBannerSrText,
+          usageLimitBannerTextSel: GEMINI_SELECTORS.usageLimitBannerText,
           copyBtnSel: GEMINI_SELECTORS.copyAssistantResponseButton,
           redoBtnSel: GEMINI_SELECTORS.redoButton,
           thinkingSel: GEMINI_SELECTORS.thinkingContainers,

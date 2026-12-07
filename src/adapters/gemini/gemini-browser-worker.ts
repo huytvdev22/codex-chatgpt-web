@@ -58,6 +58,11 @@ export interface GeminiTurnResult extends BaseBrowserTurnResult {
   conversationId?: string;
 }
 
+const GEMINI_STALL_NO_ACTIVITY_MS = 120_000;
+const GEMINI_STALL_ACTIVE_MS = 180_000;
+const GEMINI_STALL_DEEP_THINKING_MS = 300_000;
+const GEMINI_LONG_PROMPT_THRESHOLD_CHARS = 8_000;
+
 /**
  * Worker Playwright điều khiển giao diện Gemini Web (`gemini.google.com`)
  * kế thừa khung Template Method từ `BaseWebBrowserWorker`.
@@ -111,6 +116,13 @@ export class GeminiBrowserWorker extends BaseWebBrowserWorker<
         "[Gemini] Phiên đăng nhập đã hết hạn hoặc bị chuyển sang trang đăng nhập Google. Vui lòng Sign in with Chrome lại trên Launcher.",
       );
     }
+  }
+
+  private async assertNotAtUsageLimit(page: Page): Promise<void> {
+    const limitError = await this.domObserver.detectVisibleLimitError(page);
+    if (!limitError) return;
+    await this.capabilityPicker.invalidateDocumentCache(page).catch(() => {});
+    throw new Error(`[Gemini Web Error] ${limitError}`);
   }
 
   protected override async navigate(
@@ -226,6 +238,11 @@ export class GeminiBrowserWorker extends BaseWebBrowserWorker<
       ),
     );
     if (!capabilityResult.modelSelected) {
+      if (capabilityResult.quotaLimited) {
+        throw new Error(
+          `[Gemini Web Error] ${capabilityResult.reason || `Limit reached for model '${target.modelLabel || target.modelSlug}'.`}`,
+        );
+      }
       throw new Error(
         `[Gemini] Không thể chuyển sang model '${target.modelLabel || target.modelSlug}' trên cuộc trò chuyện hiện tại: ${capabilityResult.reason || "không tìm thấy hoặc model bị giới hạn trên tài khoản này."}`,
       );
@@ -235,6 +252,7 @@ export class GeminiBrowserWorker extends BaseWebBrowserWorker<
         `[gemini-worker] Không thể đồng bộ Thinking level '${target.thinkingEffort}' cho model '${target.modelSlug}' (giữ best-effort).`,
       );
     }
+    await this.assertNotAtUsageLimit(page);
   }
 
   protected override async captureResponseBaseline(
@@ -266,10 +284,17 @@ export class GeminiBrowserWorker extends BaseWebBrowserWorker<
     page: Page,
     options: GeminiBrowserRunOptions,
   ): Promise<void> {
-    await submitGeminiPrompt(page, {
-      logPrefix: this.logPrefix,
-      signal: options.signal,
-    });
+    try {
+      await submitGeminiPrompt(page, {
+        logPrefix: this.logPrefix,
+        signal: options.signal,
+      });
+    } catch (error) {
+      if (!options.signal?.aborted) {
+        await this.assertNotAtUsageLimit(page);
+      }
+      throw error;
+    }
   }
 
   protected override shouldDelayFirstObservation(): boolean {
@@ -302,11 +327,33 @@ export class GeminiBrowserWorker extends BaseWebBrowserWorker<
 
   protected override resolveGeneratingStallTimeoutMs(
     observation: GeminiResponseObservation,
+    options?: GeminiBrowserRunOptions,
   ): number | undefined {
     if (!observation.isGenerating) return undefined;
-    // Khi nút Stop kẹt nhưng hoàn toàn chưa có ký tự nào -> ngắt sớm sau 60s thay vì treo 300s.
-    // Nếu đã có nội dung nhưng đứng im hoàn toàn quá 120s -> ngắt và cứu phần text đã có.
-    return observation.text.trim().length === 0 ? 60_000 : 120_000;
+    const hasAnswerText =
+      observation.text.trim().length > 0 ||
+      (observation.observedTextLength ?? 0) > 0;
+    const isHighReasoning =
+      (options?.reasoning || "").trim().toLowerCase() === "high";
+    const isLongPrompt =
+      (options?.prompt?.length ?? 0) >= GEMINI_LONG_PROMPT_THRESHOLD_CHARS;
+    const isThinking = observation.isThinking === true;
+
+    let stallTimeoutMs = GEMINI_STALL_NO_ACTIVITY_MS;
+    if (!hasAnswerText && (isHighReasoning || (isThinking && isLongPrompt))) {
+      stallTimeoutMs = GEMINI_STALL_DEEP_THINKING_MS;
+    } else if (hasAnswerText || isThinking || isLongPrompt) {
+      stallTimeoutMs = GEMINI_STALL_ACTIVE_MS;
+    }
+
+    if (
+      typeof options?.idleTimeoutMs === "number" &&
+      Number.isFinite(options.idleTimeoutMs) &&
+      options.idleTimeoutMs > stallTimeoutMs
+    ) {
+      return options.idleTimeoutMs;
+    }
+    return stallTimeoutMs;
   }
 
   protected override onWaitTimeout(

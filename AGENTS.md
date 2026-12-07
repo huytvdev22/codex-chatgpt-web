@@ -17,6 +17,10 @@
     - Các provider web (ChatGPT Web, Gemini Web, AI Studio, M365) **không phải API thuần** — chúng luôn có system prompt gốc của nền tảng bọc ngoài và ý thức rất rõ mình là chatbot trên web (thậm chí có sẵn MCP/Connectors nội bộ như `Automations`, `Plugin_Management`).
     - Vì vậy khi sửa `assistant-prompt-templates.ts` hoặc `prompt/templates.ts`, **KHÔNG viết theo giọng system prompt API áp đặt vai trò** (kiểu *"Bạn là Trợ lý chạy trên máy..."* dễ gây xung đột danh tính, phòng thủ hoặc tự bịa giới hạn số bước tool).
     - Luôn viết như **người dùng đang nhắn trực tiếp với chatbot web** (ngôi **mình – bạn**): chấp nhận vai trò chatbot web của nó, nhờ nó xuất `<webResponse><tool_call>` để ứng dụng cục bộ trên máy của mình chạy hộ rồi gửi `<tool_result>` lại cho nó làm tiếp các bước kế tiếp (và nói rõ không giới hạn số bước để tránh model tự dừng giữa chừng).
+12. **Tiến hóa Skills qua Friction Log (`.agents/skills/IMPROVEMENTS.md`):**
+    - Chỉ ghi 1 dòng trạng thái `pending` vào `.agents/skills/IMPROVEMENTS.md` khi gặp **ma sát thực tế có khả năng lặp lại** lúc dùng skill (thiếu nhánh hướng dẫn phổ biến, script thiếu dữ liệu phải tự viết lệnh tay, selector lỗi thời, hoặc quy trình nhiều bước mới lặp lại chưa có skill).
+    - **Không ghi** khi skill chạy mượt và **không ghi** bug đặc thù đơn lẻ (đã có `docs/troubleshooting/`).
+    - Khi cùng 1 skill có `>= 2` dòng `pending` hoặc tổng bảng `>= 5` dòng `pending`, chủ động nhắc user ở cuối phản hồi để gom lại nâng cấp `SKILL.md`/script (chỉ sửa skill sau khi user đồng ý, trừ khi user yêu cầu sửa ngay).
 
 
 # release note

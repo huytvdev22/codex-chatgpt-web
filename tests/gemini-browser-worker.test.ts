@@ -5,6 +5,7 @@ import {
   GeminiBrowserWorker,
   GeminiCapabilityPicker,
   GeminiDomObserver,
+  detectGeminiLimitReachedError,
   normalizeCopiedGeminiSnippet,
   selectPreferredGeminiResponse,
   type GeminiResponseBaseline,
@@ -23,8 +24,9 @@ class TestableGeminiWorker extends GeminiBrowserWorker {
 
   public callResolveGeneratingStallTimeoutMs(
     observation: Parameters<GeminiBrowserWorker["resolveGeneratingStallTimeoutMs"]>[0],
+    options?: Parameters<GeminiBrowserWorker["resolveGeneratingStallTimeoutMs"]>[1],
   ): number | undefined {
-    return this.resolveGeneratingStallTimeoutMs(observation);
+    return this.resolveGeneratingStallTimeoutMs(observation, options);
   }
 
   public async callWaitForCompletion(
@@ -241,18 +243,36 @@ describe("GeminiBrowserWorker, DomObserver & ClipboardSalvage", () => {
     expect(evaluateCalled).toBe(true);
   });
 
-  test("resolveGeneratingStallTimeoutMs áp giới hạn 60s khi kẹt không có text và 120s khi đang có text", () => {
+  test("resolveGeneratingStallTimeoutMs phân tầng ngưỡng theo ngữ cảnh text, thinking, reasoning và độ dài prompt", () => {
     const worker = new TestableGeminiWorker();
 
     expect(
-      worker.callResolveGeneratingStallTimeoutMs({
-        isGenerating: true,
-        isCompleted: false,
-        text: "   \n",
-        hasCopyControl: false,
-        timedOut: false,
-      }),
-    ).toBe(60_000);
+      worker.callResolveGeneratingStallTimeoutMs(
+        {
+          isGenerating: true,
+          isCompleted: false,
+          text: "   \n",
+          hasCopyControl: false,
+          timedOut: false,
+        },
+        { prompt: "short prompt", onChunk: () => {} },
+      ),
+    ).toBe(120_000);
+
+    // Non-stream fast-path: text rỗng nhưng đã có observedTextLength > 0
+    expect(
+      worker.callResolveGeneratingStallTimeoutMs(
+        {
+          isGenerating: true,
+          isCompleted: false,
+          text: "",
+          observedTextLength: 150,
+          hasCopyControl: false,
+          timedOut: false,
+        },
+        { prompt: "short prompt", onChunk: () => {} },
+      ),
+    ).toBe(180_000);
 
     expect(
       worker.callResolveGeneratingStallTimeoutMs({
@@ -262,7 +282,62 @@ describe("GeminiBrowserWorker, DomObserver & ClipboardSalvage", () => {
         hasCopyControl: false,
         timedOut: false,
       }),
-    ).toBe(120_000);
+    ).toBe(180_000);
+
+    expect(
+      worker.callResolveGeneratingStallTimeoutMs(
+        {
+          isGenerating: true,
+          isCompleted: false,
+          text: "",
+          isThinking: true,
+          hasCopyControl: false,
+          timedOut: false,
+        },
+        { prompt: "short prompt", onChunk: () => {} },
+      ),
+    ).toBe(180_000);
+
+    expect(
+      worker.callResolveGeneratingStallTimeoutMs(
+        {
+          isGenerating: true,
+          isCompleted: false,
+          text: "",
+          hasCopyControl: false,
+          timedOut: false,
+        },
+        { prompt: "short prompt", reasoning: "high", onChunk: () => {} },
+      ),
+    ).toBe(300_000);
+
+    expect(
+      worker.callResolveGeneratingStallTimeoutMs(
+        {
+          isGenerating: true,
+          isCompleted: false,
+          text: "",
+          isThinking: true,
+          hasCopyControl: false,
+          timedOut: false,
+        },
+        { prompt: "x".repeat(8_000), onChunk: () => {} },
+      ),
+    ).toBe(300_000);
+
+    expect(
+      worker.callResolveGeneratingStallTimeoutMs(
+        {
+          isGenerating: true,
+          isCompleted: false,
+          text: "",
+          isThinking: true,
+          hasCopyControl: false,
+          timedOut: false,
+        },
+        { prompt: "short prompt", idleTimeoutMs: 420_000, onChunk: () => {} },
+      ),
+    ).toBe(420_000);
 
     expect(
       worker.callResolveGeneratingStallTimeoutMs({
@@ -275,7 +350,7 @@ describe("GeminiBrowserWorker, DomObserver & ClipboardSalvage", () => {
     ).toBeUndefined();
   });
 
-  test("waitForCompletion tự ngắt sớm sau 60s khi Gemini kẹt isGenerating=true mà không có text mới", async () => {
+  test("waitForCompletion tự ngắt sớm sau 120s khi Gemini kẹt isGenerating=true mà không có hoạt động mới", async () => {
     class StalledGeminiWorker extends TestableGeminiWorker {
       protected override async beforeObserveResponse(): Promise<void> {}
 
@@ -303,7 +378,7 @@ describe("GeminiBrowserWorker, DomObserver & ClipboardSalvage", () => {
 
     const fakePage = {
       waitForTimeout: async () => {
-        now += 35_000;
+        now += 65_000;
       },
     } as unknown as Page;
 
@@ -737,5 +812,527 @@ describe("GeminiBrowserWorker, DomObserver & ClipboardSalvage", () => {
     expect(submenuOpened).toBe(true);
     expect(mediumSelected).toBe(true);
     expect(result).toEqual({ modelSelected: true, thinkingSelected: true });
+  });
+
+  test("detectGeminiLimitReachedError nhận diện banner Gemini Limit reached và bỏ qua false-positive", () => {
+    expect(detectGeminiLimitReachedError("Limit reached. Resets at 14:36")).toBe(
+      "Limit reached. Resets at 14:36",
+    );
+    expect(detectGeminiLimitReachedError("Limit reached · Resets at 14:36 See usage")).toBe(
+      "Limit reached · Resets at 14:36",
+    );
+    expect(detectGeminiLimitReachedError("Everyday help Limit resets 7 Dec, 14:36")).toBe(
+      "Everyday help Limit resets 7 Dec, 14:36",
+    );
+    expect(detectGeminiLimitReachedError("Đã đạt đến giới hạn · Đặt lại lúc 14:36 Xem mức sử dụng")).toBe(
+      "Đã đạt đến giới hạn · Đặt lại lúc 14:36",
+    );
+    expect(detectGeminiLimitReachedError("Upgrade to Gemini Pro for higher limits")).toBe("");
+    expect(detectGeminiLimitReachedError("<webResponse><text>Limit reached</text></webResponse>")).toBe("");
+    expect(detectGeminiLimitReachedError("```text\nLimit reached\n```")).toBe("");
+    expect(detectGeminiLimitReachedError("Limit reached " + "a".repeat(400))).toBe("");
+  });
+
+  test("GeminiDomObserver.applyStatus phát hiện Limit reached. Resets at 14:36", () => {
+    const observer = new GeminiDomObserver();
+    const state = observer.createRuntimeState();
+    const baseline: GeminiResponseBaseline = {
+      responseIds: [],
+      responseCount: 0,
+      initialLatestText: "",
+      previousLatestText: "",
+      hasSeenGenerating: false,
+      stableCount: 0,
+    };
+
+    expect(() =>
+      observer.applyStatus(state, baseline, {
+        isGenerating: false,
+        isBusy: false,
+        hasNewResponse: false,
+        hasCopyControl: false,
+        rawHtml: "",
+        rawText: "",
+        singleCodeBlockText: null,
+        detectedWebError: "Limit reached. Resets at 14:36",
+      }),
+    ).toThrow(/Limit reached\. Resets at 14:36/);
+  });
+
+  test("GeminiCapabilityPicker phát hiện model đang aria-checked=true nhưng aria-disabled=true (Limit resets 7 Dec, 14:36)", async () => {
+    const picker = new GeminiCapabilityPicker();
+    let clickCount = 0;
+
+    const fakePage = {
+      waitForTimeout: async () => {},
+      keyboard: { press: async () => {} },
+      evaluate: async () => false,
+      locator: (selector: string) => {
+        if (selector.includes("bard-mode-menu-button")) {
+          return {
+            first: () => ({
+              isVisible: async () => true,
+              isDisabled: async () => false,
+              getAttribute: async (attr: string) =>
+                attr === "aria-label" ? "Open mode picker, currently Hydrogen" : null,
+              innerText: async () => "Hydrogen",
+              click: async () => {},
+            }),
+          };
+        }
+        if (selector.includes("gem-mode-menu")) {
+          return {
+            first: () => ({
+              isVisible: async () => true,
+              waitFor: async () => {},
+              locator: (inner: string) => {
+                if (inner.includes("thinking_level")) {
+                  return { first: () => ({ isVisible: async () => true }) };
+                }
+                if (inner.startsWith('gem-menu-item[data-mode-id="')) {
+                  return {
+                    first: () => ({
+                      isVisible: async () => true,
+                      isDisabled: async () => true,
+                      innerText: async () => "Everyday help Limit resets 7 Dec, 14:36",
+                      getAttribute: async (attr: string) => {
+                        if (attr === "aria-checked") return "true";
+                        if (attr === "aria-disabled") return "true";
+                        return null;
+                      },
+                      click: async () => {
+                        clickCount += 1;
+                      },
+                    }),
+                  };
+                }
+                return {
+                  count: async () => 2,
+                  nth: (idx: number) => ({
+                    isVisible: async () => true,
+                    isDisabled: async () => idx === 1,
+                    innerText: async () =>
+                      idx === 0 ? "Auto Adapts to your needs" : "Everyday help Limit resets 7 Dec, 14:36",
+                    getAttribute: async (attr: string) => {
+                      if (attr === "aria-checked") return idx === 1 ? "true" : "false";
+                      if (attr === "aria-disabled") return idx === 1 ? "true" : "false";
+                      return null;
+                    },
+                    click: async () => {
+                      clickCount += 1;
+                    },
+                  }),
+                };
+              },
+            }),
+          };
+        }
+        return { first: () => ({ isVisible: async () => false }) };
+      },
+    } as unknown as Page;
+
+    const result = await picker.ensureCapabilityDetailed(fakePage, {
+      modelSlug: "gemini/4-hydrogen",
+      modelLabel: "4 Hydrogen",
+      remoteModelId: "56fdd199312815e2",
+      thinkingEffort: "medium",
+      isAccountDefault: true,
+    });
+
+    expect(clickCount).toBe(0);
+    expect(result.modelSelected).toBe(false);
+    expect(result.quotaLimited).toBe(true);
+    expect(result.reason).toContain("Limit reached");
+    expect(result.reason).toContain("Limit resets 7 Dec, 14:36");
+  });
+
+  test("GeminiCapabilityPicker dùng trigger label + checked/disabled fallback khi sublabel model bị ghi đè thành Limit resets", async () => {
+    const picker = new GeminiCapabilityPicker();
+
+    const fakePage = {
+      waitForTimeout: async () => {},
+      keyboard: { press: async () => {} },
+      evaluate: async () => false,
+      locator: (selector: string) => {
+        if (selector.includes("bard-mode-menu-button")) {
+          return {
+            first: () => ({
+              isVisible: async () => true,
+              isDisabled: async () => false,
+              getAttribute: async (attr: string) =>
+                attr === "aria-label" ? "Open mode picker, currently Hydrogen" : null,
+              innerText: async () => "Hydrogen",
+              click: async () => {},
+            }),
+          };
+        }
+        if (selector.includes("gem-mode-menu")) {
+          return {
+            first: () => ({
+              isVisible: async () => true,
+              waitFor: async () => {},
+              locator: (inner: string) => {
+                if (inner.includes("thinking_level")) {
+                  return { first: () => ({ isVisible: async () => true }) };
+                }
+                return {
+                  count: async () => 2,
+                  nth: (idx: number) => ({
+                    isVisible: async () => true,
+                    isDisabled: async () => idx === 1,
+                    innerText: async () =>
+                      idx === 0 ? "Auto Adapts to your needs" : "Everyday help Limit resets 7 Dec, 14:36",
+                    getAttribute: async (attr: string) => {
+                      if (attr === "aria-checked") return idx === 1 ? "true" : "false";
+                      if (attr === "aria-disabled") return idx === 1 ? "true" : "false";
+                      return null;
+                    },
+                  }),
+                };
+              },
+            }),
+          };
+        }
+        return { first: () => ({ isVisible: async () => false }) };
+      },
+    } as unknown as Page;
+
+    // Không truyền remoteModelId, chỉ có modelLabel "4 Hydrogen" trong khi DOM item bị ghi đè sublabel
+    const result = await picker.ensureCapabilityDetailed(fakePage, {
+      modelSlug: "gemini/4-hydrogen",
+      modelLabel: "4 Hydrogen",
+      thinkingEffort: "medium",
+      isAccountDefault: false,
+    });
+
+    expect(result.modelSelected).toBe(false);
+    expect(result.quotaLimited).toBe(true);
+    expect(result.reason).toContain("Limit resets 7 Dec, 14:36");
+  });
+
+  test("GeminiCapabilityPicker vẫn chuyển sang Auto bình thường khi Hydrogen đang limit", async () => {
+    const picker = new GeminiCapabilityPicker();
+    let autoSelected = false;
+
+    const fakePage = {
+      waitForTimeout: async () => {},
+      keyboard: { press: async () => {} },
+      evaluate: async () => false,
+      locator: (selector: string) => {
+        if (selector.includes("bard-mode-menu-button")) {
+          return {
+            first: () => ({
+              isVisible: async () => true,
+              isDisabled: async () => false,
+              getAttribute: async () => null,
+              click: async () => {},
+            }),
+          };
+        }
+        if (selector.includes("gem-mode-menu")) {
+          return {
+            first: () => ({
+              isVisible: async () => true,
+              waitFor: async () => {},
+              locator: (inner: string) => {
+                if (inner.includes("thinking_level")) {
+                  return { first: () => ({ isVisible: async () => false }) };
+                }
+                return {
+                  count: async () => 2,
+                  nth: (idx: number) => ({
+                    isVisible: async () => true,
+                    isDisabled: async () => idx === 1,
+                    innerText: async () =>
+                      idx === 0 ? "Auto Adapts to your needs" : "Everyday help Limit resets 7 Dec, 14:36",
+                    getAttribute: async (attr: string) => {
+                      if (attr === "aria-checked") {
+                        return idx === 0 ? (autoSelected ? "true" : "false") : "true";
+                      }
+                      if (attr === "aria-disabled") return idx === 1 ? "true" : "false";
+                      return null;
+                    },
+                    click: async () => {
+                      if (idx === 0) autoSelected = true;
+                    },
+                  }),
+                };
+              },
+            }),
+          };
+        }
+        return { first: () => ({ isVisible: async () => false }) };
+      },
+    } as unknown as Page;
+
+    const result = await picker.ensureCapabilityDetailed(fakePage, {
+      modelSlug: "gemini/auto",
+      modelLabel: "Auto",
+      thinkingEffort: "medium",
+      isAccountDefault: false,
+    });
+
+    expect(autoSelected).toBe(true);
+    expect(result.modelSelected).toBe(true);
+  });
+
+  test("GeminiBrowserWorker chặn sớm với [Gemini Web Error] khi banner Limit reached hiện trên composer sau bước chọn capability", async () => {
+    const worker = new GeminiBrowserWorker();
+    let insertedPrompt = false;
+
+    const fakePage = {
+      url: () => "https://gemini.google.com/app",
+      goto: async () => {},
+      waitForTimeout: async () => {},
+      keyboard: { press: async () => {} },
+      context: () => ({
+        grantPermissions: async () => {},
+        newCDPSession: async () => ({
+          send: async () => ({}),
+          detach: async () => {},
+        }),
+      }),
+      evaluate: async (fn: (...args: any[]) => unknown) => {
+        const src = fn.toString();
+        if (src.includes("usageLimitBanner")) {
+          return "Limit reached. Resets at 14:36";
+        }
+        return false;
+      },
+      locator: (selector: string) => {
+        if (selector === GEMINI_SELECTORS.composer) {
+          const loc = {
+            count: async () => 1,
+            nth: () => loc,
+            first: () => loc,
+            isVisible: async () => true,
+            fill: async () => {
+              insertedPrompt = true;
+            },
+          };
+          return loc;
+        }
+        if (selector === GEMINI_SELECTORS.stopButton) {
+          return {
+            count: async () => 0,
+            first: () => ({ isVisible: async () => false }),
+          };
+        }
+        if (selector.includes("bard-mode-menu-button")) {
+          return {
+            first: () => ({
+              isVisible: async () => true,
+              isDisabled: async () => false,
+              getAttribute: async () => null,
+              click: async () => {},
+            }),
+            count: async () => 1,
+          };
+        }
+        if (selector.includes("gem-mode-menu")) {
+          return {
+            first: () => ({
+              isVisible: async () => true,
+              waitFor: async () => {},
+              locator: (inner: string) => {
+                if (inner.includes("thinking_level")) {
+                  return { first: () => ({ isVisible: async () => false }) };
+                }
+                const itemLoc = {
+                  isVisible: async () => true,
+                  isDisabled: async () => false,
+                  innerText: async () => "4 Hydrogen",
+                  getAttribute: async (attr: string) => (attr === "aria-checked" ? "true" : "false"),
+                };
+                return {
+                  first: () => itemLoc,
+                  count: async () => 1,
+                  nth: () => itemLoc,
+                };
+              },
+            }),
+          };
+        }
+        return {
+          count: async () => 0,
+          first: () => ({ isVisible: async () => false }),
+        };
+      },
+    } as unknown as Page;
+
+    await expect(
+      worker.executeTurn(fakePage, {
+        prompt: "Hello Gemini",
+        modelSlug: "gemini",
+        onChunk: () => {},
+      }),
+    ).rejects.toThrow(/\[Gemini Web Error\] Limit reached\. Resets at 14:36/);
+
+    expect(insertedPrompt).toBe(false);
+  });
+
+  test("GeminiDomObserver.applyStatus cập nhật activityKey theo thoughtActivitySignature và giữ observedTextLength khi non-stream", () => {
+    const observer = new GeminiDomObserver();
+    const state = observer.createRuntimeState();
+    const baseline: GeminiResponseBaseline = {
+      responseIds: [],
+      responseCount: 0,
+      initialLatestText: "",
+      previousLatestText: "",
+      hasSeenGenerating: false,
+      stableCount: 0,
+    };
+
+    const step1 = observer.applyStatus(state, baseline, {
+      isGenerating: true,
+      isBusy: false,
+      hasNewResponse: true,
+      responseId: "resp-1",
+      hasCopyControl: false,
+      rawHtml: "",
+      rawText: "",
+      singleCodeBlockText: null,
+      lightweightLength: 0,
+      isThinking: true,
+      thoughtActivitySignature: "10:aaaa1111",
+    });
+    expect(step1.isThinking).toBe(true);
+    expect(step1.observedTextLength).toBe(0);
+    expect(step1.activityKey).toContain("thought:10:aaaa1111");
+
+    // 2 dòng thinking có cùng độ dài (10) nhưng hash nội dung khác nhau vẫn đổi activityKey
+    const step2 = observer.applyStatus(state, baseline, {
+      isGenerating: true,
+      isBusy: false,
+      hasNewResponse: true,
+      responseId: "resp-1",
+      hasCopyControl: false,
+      rawHtml: "",
+      rawText: "",
+      singleCodeBlockText: null,
+      lightweightLength: 0,
+      isThinking: true,
+      thoughtActivitySignature: "10:bbbb2222",
+    });
+    expect(step2.activityKey).not.toBe(step1.activityKey);
+
+    // Khi non-stream fast-path bắt đầu sinh answer text (rawHtml="", lightweightLength=240)
+    const step3 = observer.applyStatus(state, baseline, {
+      isGenerating: true,
+      isBusy: true,
+      hasNewResponse: true,
+      responseId: "resp-1",
+      hasCopyControl: false,
+      rawHtml: "",
+      rawText: "",
+      singleCodeBlockText: null,
+      lightweightLength: 240,
+      isThinking: false,
+      thoughtActivitySignature: "",
+    });
+    expect(step3.text).toBe("");
+    expect(step3.observedTextLength).toBe(240);
+    expect(step3.isThinking).toBe(false);
+    expect(step3.activityKey).not.toBe(step2.activityKey);
+  });
+
+  test("waitForCompletion không timeout khi Gemini đang thinking kéo dài hơn 120s nhưng cập nhật thoughtActivitySignature liên tục", async () => {
+    const observations: Array<Awaited<ReturnType<GeminiBrowserWorker["observeResponse"]>>> = [
+      {
+        isGenerating: true,
+        isCompleted: false,
+        text: "",
+        observedTextLength: 0,
+        isThinking: true,
+        hasCopyControl: false,
+        timedOut: false,
+        activityKey: "new-response:true:false:0:thought:30:1111",
+      },
+      {
+        isGenerating: true,
+        isCompleted: false,
+        text: "",
+        observedTextLength: 0,
+        isThinking: true,
+        hasCopyControl: false,
+        timedOut: false,
+        activityKey: "new-response:true:false:0:thought:34:2222",
+      },
+      {
+        isGenerating: true,
+        isCompleted: false,
+        text: "",
+        observedTextLength: 0,
+        isThinking: true,
+        hasCopyControl: false,
+        timedOut: false,
+        activityKey: "new-response:true:false:0:thought:41:3333",
+      },
+      {
+        isGenerating: true,
+        isCompleted: false,
+        text: "",
+        observedTextLength: 0,
+        isThinking: true,
+        hasCopyControl: false,
+        timedOut: false,
+        activityKey: "new-response:true:false:0:thought:48:4444",
+      },
+      {
+        isGenerating: false,
+        isCompleted: true,
+        text: "DONE_AFTER_THINKING",
+        observedTextLength: 19,
+        isThinking: false,
+        hasCopyControl: true,
+        timedOut: false,
+        activityKey: "resp-1:false:true:19",
+      },
+    ];
+
+    class ThinkingGeminiWorker extends TestableGeminiWorker {
+      private idx = 0;
+      protected override async beforeObserveResponse(): Promise<void> {}
+      protected override async observeResponse() {
+        const current = observations[Math.min(this.idx, observations.length - 1)]!;
+        this.idx += 1;
+        return current;
+      }
+    }
+
+    const worker = new ThinkingGeminiWorker();
+    let now = 1_000;
+    const realDateNow = Date.now;
+    Date.now = () => now;
+
+    const fakePage = {
+      waitForTimeout: async () => {
+        // Tổng thời gian thinking = 4 * 50s = 200s (> 120s), mỗi nhịp đổi thought signature
+        now += 50_000;
+      },
+    } as unknown as Page;
+
+    try {
+      const result = await worker.callWaitForCompletion(
+        fakePage,
+        {
+          responseIds: [],
+          responseCount: 0,
+          initialLatestText: "",
+          previousLatestText: "",
+          hasSeenGenerating: false,
+          stableCount: 0,
+        },
+        {
+          prompt: "long prompt",
+          reasoning: "high",
+          onChunk: () => {},
+        },
+      );
+      expect(result.isCompleted).toBe(true);
+      expect(result.text).toBe("DONE_AFTER_THINKING");
+    } finally {
+      Date.now = realDateNow;
+    }
   });
 });

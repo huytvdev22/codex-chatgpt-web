@@ -41,13 +41,145 @@ export function buildProfileCooldownKey(
   return `${cleanProvider}::${cleanProfile}::${cleanModel}`;
 }
 
+const MONTH_INDEX_BY_TOKEN: Record<string, number> = {
+  jan: 0,
+  january: 0,
+  feb: 1,
+  february: 1,
+  mar: 2,
+  march: 2,
+  apr: 3,
+  april: 3,
+  may: 4,
+  jun: 5,
+  june: 5,
+  jul: 6,
+  july: 6,
+  aug: 7,
+  august: 7,
+  sep: 8,
+  sept: 8,
+  september: 8,
+  oct: 9,
+  october: 9,
+  nov: 10,
+  november: 10,
+  dec: 11,
+  december: 11,
+};
+
+function clampCooldownDelayMs(delayMs: number): number {
+  return Math.min(
+    MAX_QUOTA_COOLDOWN_MS,
+    Math.max(MIN_QUOTA_COOLDOWN_MS, Math.ceil(delayMs)),
+  );
+}
+
+function parseClockTime(
+  hourRaw: string,
+  minuteRaw: string,
+  meridiemRaw?: string,
+): { hour: number; minute: number } | null {
+  let hour = Number.parseInt(hourRaw, 10);
+  const minute = Number.parseInt(minuteRaw, 10);
+  if (!Number.isFinite(hour) || !Number.isFinite(minute) || minute < 0 || minute > 59) {
+    return null;
+  }
+  if (meridiemRaw) {
+    const meridiem = meridiemRaw.toLowerCase();
+    if (hour < 1 || hour > 12) return null;
+    if (meridiem === "pm" && hour < 12) hour += 12;
+    if (meridiem === "am" && hour === 12) hour = 0;
+  } else if (hour < 0 || hour > 23) {
+    return null;
+  }
+  return { hour, minute };
+}
+
+function parseAbsoluteResetDelayMs(message: string, nowMs: number): number | null {
+  const dayMonthTimeMatch =
+    /(?:resets?|đặt\s+lại)\s+(?:on\s+|at\s+|vào\s+)?(\d{1,2})\s+([a-z]{3,9})[,\s]+(?:at\s+|lúc\s+)?(\d{1,2}):(\d{2})(?:\s*(am|pm))?/i.exec(
+      message,
+    );
+  const monthDayTimeMatch = !dayMonthTimeMatch
+    ? /(?:resets?|đặt\s+lại)\s+(?:on\s+|at\s+|vào\s+)?([a-z]{3,9})\s+(\d{1,2})[,\s]+(?:at\s+|lúc\s+)?(\d{1,2}):(\d{2})(?:\s*(am|pm))?/i.exec(
+        message,
+      )
+    : null;
+
+  if (dayMonthTimeMatch || monthDayTimeMatch) {
+    const dayRaw = dayMonthTimeMatch ? dayMonthTimeMatch[1]! : monthDayTimeMatch![2]!;
+    const monthRaw = dayMonthTimeMatch ? dayMonthTimeMatch[2]! : monthDayTimeMatch![1]!;
+    const hourRaw = dayMonthTimeMatch ? dayMonthTimeMatch[3]! : monthDayTimeMatch![3]!;
+    const minuteRaw = dayMonthTimeMatch ? dayMonthTimeMatch[4]! : monthDayTimeMatch![4]!;
+    const meridiemRaw = dayMonthTimeMatch ? dayMonthTimeMatch[5] : monthDayTimeMatch![5];
+
+    const monthIndex = MONTH_INDEX_BY_TOKEN[monthRaw.toLowerCase()];
+    const day = Number.parseInt(dayRaw, 10);
+    const clock = parseClockTime(hourRaw, minuteRaw, meridiemRaw);
+    if (
+      monthIndex !== undefined &&
+      Number.isFinite(day) &&
+      day >= 1 &&
+      day <= 31 &&
+      clock
+    ) {
+      const nowDate = new Date(nowMs);
+      const target = new Date(
+        nowDate.getFullYear(),
+        monthIndex,
+        day,
+        clock.hour,
+        clock.minute,
+        0,
+        0,
+      );
+      if (target.getMonth() === monthIndex && target.getDate() === day) {
+        if (target.getTime() < nowMs - 12 * 60 * 60 * 1000) {
+          target.setFullYear(nowDate.getFullYear() + 1);
+        }
+        const diffMs = target.getTime() - nowMs;
+        if (diffMs > 0) {
+          return clampCooldownDelayMs(diffMs);
+        }
+      }
+    }
+  }
+
+  const timeOnlyMatch =
+    /(?:resets?\s+at|đặt\s+lại\s+(?:vào\s+)?lúc)\s+(\d{1,2}):(\d{2})(?:\s*(am|pm))?/i.exec(
+      message,
+    );
+  if (timeOnlyMatch) {
+    const clock = parseClockTime(
+      timeOnlyMatch[1]!,
+      timeOnlyMatch[2]!,
+      timeOnlyMatch[3],
+    );
+    if (clock) {
+      const target = new Date(nowMs);
+      target.setHours(clock.hour, clock.minute, 0, 0);
+      if (target.getTime() <= nowMs) {
+        target.setDate(target.getDate() + 1);
+      }
+      const diffMs = target.getTime() - nowMs;
+      if (diffMs > 0) {
+        return clampCooldownDelayMs(diffMs);
+      }
+    }
+  }
+
+  return null;
+}
+
 /**
- * Trích xuất thời gian chờ mở lại quota từ thông báo lỗi của AI Studio / provider
- * (ví dụ: `resets in 15 hours, 24 minutes`, `resets in 45 minutes`).
+ * Trích xuất thời gian chờ mở lại quota từ thông báo lỗi của AI Studio / Gemini / provider
+ * (ví dụ: `resets in 15 hours, 24 minutes`, `Resets at 14:36`, `Limit resets 7 Dec, 14:36`).
  */
 export function parseQuotaResetDelayMs(
   message: string,
   fallbackMs = DEFAULT_QUOTA_COOLDOWN_MS,
+  nowMs = Date.now(),
 ): number {
   if (!message) return fallbackMs;
 
@@ -84,13 +216,16 @@ export function parseQuotaResetDelayMs(
     }
   }
 
-  if (!matchedUnit || totalMs <= 0) {
-    return fallbackMs;
+  if (matchedUnit && totalMs > 0) {
+    return clampCooldownDelayMs(totalMs);
   }
-  return Math.min(
-    MAX_QUOTA_COOLDOWN_MS,
-    Math.max(MIN_QUOTA_COOLDOWN_MS, Math.ceil(totalMs)),
-  );
+
+  const absoluteDelayMs = parseAbsoluteResetDelayMs(message, nowMs);
+  if (absoluteDelayMs !== null) {
+    return absoluteDelayMs;
+  }
+
+  return fallbackMs;
 }
 
 /**
@@ -268,7 +403,12 @@ export class ProfileCooldownStore {
   }): ProfileModelCooldownEntry {
     const nowMs = options.nowMs ?? Date.now();
     const delayMs =
-      options.resetDelayMs ?? parseQuotaResetDelayMs(options.message);
+      options.resetDelayMs ??
+      parseQuotaResetDelayMs(
+        options.message,
+        DEFAULT_QUOTA_COOLDOWN_MS,
+        nowMs,
+      );
     const cooldownUntilMs = nowMs + Math.max(1_000, delayMs);
     const providerId = options.providerId.trim().toLowerCase();
     const profileId = options.profileId.trim().toLowerCase() || "default";

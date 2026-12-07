@@ -46,6 +46,7 @@ import {
   selectPreferredGeminiResponse,
 } from "./gemini-clipboard-salvage";
 import {
+  detectGeminiLimitReachedError,
   GeminiDomObserver,
   type GeminiDomStatus,
   type GeminiObserverRuntimeState,
@@ -86,6 +87,7 @@ export {
   selectPreferredGeminiResponse,
 };
 export {
+  detectGeminiLimitReachedError,
   GeminiDomObserver,
   type GeminiDomStatus,
   type GeminiObserverRuntimeState,
@@ -348,12 +350,20 @@ export class GeminiAdapter extends WebProviderAdapter {
     const profileId =
       request.profileId?.trim().toLowerCase() ||
       resolveRequestedProfileId(incoming.headers);
-    const isEdit = Array.isArray(request.images) && request.images.length > 0;
+    const hasAttachedInputImages =
+      Array.isArray(request.images) && request.images.length > 0;
+    const requiresExistingConversation = Boolean(
+      (resolvedId || normalizedUrl) && !hasAttachedInputImages,
+    );
+    const isEdit = hasAttachedInputImages;
     const operation = isEdit ? "IMAGE_EDIT" : "IMAGE_GENERATE";
     const endpoint = isEdit ? "/v1/images/edits" : "/v1/images/generations";
+    const baseImageKey = request.conversationKey || `image:${randomUUID()}`;
+    const failoverModelId = request.modelId || GEMINI_DEFAULT_MODEL_SLUG;
     return await this.engine.runEphemeralSurfaceTask(
       incoming,
-      async ({ page, signal, heartbeat }) => {
+      async ({ page, signal, heartbeat, failoverAttempt }) => {
+        const useExistingConversation = failoverAttempt === 0;
         return await this.imageWorker.executeImageTurn(page, {
           modelSlug: request.modelId,
           reasoning: request.reasoning,
@@ -361,19 +371,29 @@ export class GeminiAdapter extends WebProviderAdapter {
           aspectRatio: request.aspectRatio,
           images: request.images,
           outputFormat: request.outputFormat,
-          existingConversationId: resolvedId,
-          conversationUrl: initialUrl !== GEMINI_HOME_URL ? initialUrl : undefined,
+          existingConversationId: useExistingConversation ? resolvedId : undefined,
+          conversationUrl:
+            useExistingConversation && initialUrl !== GEMINI_HOME_URL
+              ? initialUrl
+              : undefined,
           signal,
           heartbeat,
         });
       },
       {
-        initialUrl,
-        conversationKeySource: request.conversationKey || `image:${randomUUID()}`,
+        initialUrl: ({ failoverAttempt }) =>
+          failoverAttempt > 0 ? GEMINI_HOME_URL : initialUrl,
+        conversationKeySource: ({ profileId: activePid }) =>
+          activePid ? `${baseImageKey}:${activePid}` : baseImageKey,
         ...(profileId ? { profileId } : {}),
         retainOnCompleted: false,
         omitConnectorIdentity: true,
         suppressDownloads: true,
+        failover: {
+          modelId: failoverModelId,
+          ...(request.conversationKey ? { threadId: request.conversationKey } : {}),
+          pinned: requiresExistingConversation,
+        },
         trace: {
           endpoint,
           operation,

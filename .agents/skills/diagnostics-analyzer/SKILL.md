@@ -60,6 +60,10 @@ node .agents/skills/diagnostics-analyzer/scripts/inspect-turn-trace.mjs --trace 
    - So sánh `rawResponse` vs `extractedResponse` vs `normalizedResponse`:
      - Nếu `rawResponse` sạch nhưng vẫn `protocol_error` (`MISSING_RESPONSE_ENVELOPE`, `MULTIPLE_RESPONSE_ENVELOPES`, `INVALID_JSON_SCHEMA_OUTPUT`...) → lỗi nằm ở tầng parser (`src/adapters/web/protocol/strict-response-parser.ts` hoặc `json-schema-response.ts`).
      - Nếu `rawResponse` dính rác UI của web (nút bấm, `Conversation limit`, badge model, thinking block...) → lỗi nằm ở `<provider>-dom-observer.ts` hoặc `<provider>-clipboard-salvage.ts`.
+   - Nếu `category: browser` (`BROWSER_IDLE_TIMEOUT` / `BROWSER_HARD_TIMEOUT`):
+     - Đọc `durationMs`, `promptLen`, `endpoint`, `operation`, `reasoning`, `stream` từ `inspect-turn-trace.mjs`.
+     - Kiểm tra `BaseWebBrowserWorker.waitForCompletion` (`shouldEnforceIdleTimeout` vs `resolveGeneratingStallTimeoutMs`).
+     - Kiểm tra `<provider>-dom-observer.ts`: `activityKey` có theo dõi trạng thái thinking/reasoning không, và fast-path non-stream (`RAW_V2` / `stream=false`) có làm `observation.text` rỗng khiến nhánh timeout bị lệch không.
 2. **Xem bối cảnh cả lượt chạy:** Lấy `traceId` hoặc `traceFilePath` từ kết quả bước 1, chạy `inspect-diagnostics.mjs --trace <traceId> --full` và `inspect-turn-trace.mjs --trace <traceId>` để kiểm tra đủ các attempt, độ dài prompt (`metrics`) và `rawWebResponse` của từng attempt.
 3. **Tra tiền sử lỗi tương tự:** Kiểm tra [docs/troubleshooting/README.md](../../../docs/troubleshooting/README.md) trước khi sửa code.
 

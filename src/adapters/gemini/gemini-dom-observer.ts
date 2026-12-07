@@ -41,12 +41,16 @@ export interface GeminiDomStatus {
   rawText: string;
   singleCodeBlockText: string | null;
   lightweightLength?: number;
+  isThinking?: boolean;
+  thoughtActivitySignature?: string;
   detectedWebError?: string;
 }
 
 export interface GeminiResponseObservation extends BrowserObservation {
   responseId?: string;
   hasCopyControl: boolean;
+  observedTextLength?: number;
+  isThinking?: boolean;
   timedOut: boolean;
 }
 
@@ -59,8 +63,33 @@ export interface GeminiObserverRuntimeState {
   pendingStatus: GeminiDomStatus | null;
 }
 
+const GEMINI_LIMIT_REACHED_REGEX =
+  /\blimit\s+reached\b|\blimit\s+resets\b|you['’]ve\s+reached.*limit|đạt\s+đến\s+giới\s+hạn|đã\s+đạt\s+giới\s+hạn|hết\s+hạn\s+mức/i;
+
+/**
+ * Nhận diện thông báo hết hạn mức trên Gemini Web (`Limit reached. Resets at 14:36`,
+ * `Limit reached · Resets at 14:36`, `Limit resets 7 Dec, 14:36`...).
+ * Chỉ khớp văn bản ngắn không chứa code block hay `<webResponse>` / `<tool_call>`.
+ */
+export function detectGeminiLimitReachedError(rawText: string): string {
+  const normalized = rawText
+    .replace(/\s+/g, " ")
+    .replace(/\s+(?:See\s+usage|Xem\s+mức\s+sử\s+dụng)\.?$/i, "")
+    .trim();
+  if (
+    !normalized ||
+    normalized.length > 400 ||
+    normalized.includes("<webResponse") ||
+    normalized.includes("<tool_call") ||
+    normalized.includes("```")
+  ) {
+    return "";
+  }
+  return GEMINI_LIMIT_REACHED_REGEX.test(normalized) ? normalized : "";
+}
+
 const GEMINI_WEB_ERROR_REGEX =
-  /something went wrong|you['’]ve reached.*limit|rate limit|too many requests|try again later|network error|session has expired|couldn['’]t generate|unavailable|đã xảy ra lỗi|đạt đến giới hạn|quá nhiều yêu cầu|thử lại sau|lỗi mạng|phiên đã hết hạn|không thể tạo/i;
+  /something went wrong|limit reached|limit resets|you['’]ve reached.*limit|rate limit|too many requests|try again later|network error|session has expired|couldn['’]t generate|unavailable|đã xảy ra lỗi|đạt đến giới hạn|đã đạt giới hạn|hết hạn mức|quá nhiều yêu cầu|thử lại sau|lỗi mạng|phiên đã hết hạn|không thể tạo/i;
 
 /**
  * Quan sát DOM câu trả lời trên Gemini Web (`gemini.google.com`):
@@ -77,6 +106,114 @@ export class GeminiDomObserver {
       lastStreamSnapshotAt: 0,
       pendingStatus: null,
     };
+  }
+
+  public async detectVisibleLimitError(page: Page): Promise<string> {
+    const candidate = await page
+      .evaluate((selectors) => {
+        const isElementVisible = (el: Element): boolean => {
+          const rect = el.getBoundingClientRect();
+          if (rect.width <= 0 || rect.height <= 0) return false;
+          const style = window.getComputedStyle(el);
+          return style.display !== "none" && style.visibility !== "hidden";
+        };
+
+        const hashText = (input: string): string => {
+          let hash = 0x811c9dc5;
+          for (let i = 0; i < input.length; i += 1) {
+            hash ^= input.charCodeAt(i);
+            hash = Math.imul(hash, 0x01000193);
+          }
+          return (hash >>> 0).toString(16);
+        };
+
+        const collectThinkingMetrics = (
+          root: ParentNode,
+          excludedContainers?: Set<HTMLElement>,
+          answerRoot?: HTMLElement | null,
+        ): { combinedText: string; hasVisibleNode: boolean } => {
+          const seenTexts = new Set<string>();
+          const parts: string[] = [];
+          let hasVisibleNode = false;
+          for (const node of root.querySelectorAll<HTMLElement>(
+            selectors.thinkingActivity,
+          )) {
+            if (excludedContainers) {
+              const ownerResponse = node.closest<HTMLElement>(
+                selectors.assistantResponse,
+              );
+              if (ownerResponse && excludedContainers.has(ownerResponse)) {
+                continue;
+              }
+            }
+            if (
+              answerRoot &&
+              answerRoot.contains(node) &&
+              !node.matches(selectors.thinkingContainers) &&
+              !node.closest(selectors.thinkingContainers)
+            ) {
+              continue;
+            }
+            if (isElementVisible(node)) {
+              hasVisibleNode = true;
+            }
+            const normalized = (node.textContent || "")
+              .replace(/\s+/g, " ")
+              .trim();
+            if (normalized && !seenTexts.has(normalized)) {
+              seenTexts.add(normalized);
+              parts.push(normalized);
+            }
+          }
+          return {
+            combinedText: parts.join(" | "),
+            hasVisibleNode,
+          };
+        };
+
+        const readBannerText = (banner: HTMLElement): string => {
+          const sr = banner
+            .querySelector<HTMLElement>(selectors.usageLimitBannerSrText)
+            ?.textContent?.trim();
+          if (sr) return sr;
+          const visual = banner
+            .querySelector<HTMLElement>(selectors.usageLimitBannerText)
+            ?.textContent?.trim();
+          if (visual) return visual;
+          return (banner.innerText || banner.textContent || "").trim();
+        };
+
+        const limitPattern =
+          /\blimit\s+reached\b|\blimit\s+resets\b|you['’]ve\s+reached.*limit|đạt\s+đến\s+giới\s+hạn|đã\s+đạt\s+giới\s+hạn|hết\s+hạn\s+mức/i;
+
+        for (const banner of document.querySelectorAll<HTMLElement>(
+          selectors.usageLimitBanner,
+        )) {
+          if (!isElementVisible(banner)) continue;
+          const text = readBannerText(banner).replace(/\s+/g, " ").trim();
+          if (text && limitPattern.test(text)) {
+            return text.slice(0, 400);
+          }
+        }
+
+        for (const banner of document.querySelectorAll<HTMLElement>(
+          selectors.errorBanner,
+        )) {
+          if (banner.closest(selectors.assistantResponse)) continue;
+          if (!isElementVisible(banner)) continue;
+          const text = (banner.innerText || banner.textContent || "")
+            .replace(/\s+/g, " ")
+            .trim();
+          if (text && limitPattern.test(text)) {
+            return text.slice(0, 400);
+          }
+        }
+
+        return "";
+      }, GEMINI_SELECTORS)
+      .catch(() => "");
+
+    return detectGeminiLimitReachedError(candidate || "");
   }
 
   public async captureBaseline(page: Page): Promise<GeminiResponseBaseline> {
@@ -141,6 +278,59 @@ export class GeminiDomObserver {
           return style.display !== "none" && style.visibility !== "hidden";
         };
 
+        const hashText = (input: string): string => {
+          let hash = 0x811c9dc5;
+          for (let i = 0; i < input.length; i += 1) {
+            hash ^= input.charCodeAt(i);
+            hash = Math.imul(hash, 0x01000193);
+          }
+          return (hash >>> 0).toString(16);
+        };
+
+        const collectThinkingMetrics = (
+          root: ParentNode,
+          excludedContainers?: Set<HTMLElement>,
+          answerRoot?: HTMLElement | null,
+        ): { combinedText: string; hasVisibleNode: boolean } => {
+          const seenTexts = new Set<string>();
+          const parts: string[] = [];
+          let hasVisibleNode = false;
+          for (const node of root.querySelectorAll<HTMLElement>(
+            selectors.thinkingActivity,
+          )) {
+            if (excludedContainers) {
+              const ownerResponse = node.closest<HTMLElement>(
+                selectors.assistantResponse,
+              );
+              if (ownerResponse && excludedContainers.has(ownerResponse)) {
+                continue;
+              }
+            }
+            if (
+              answerRoot &&
+              answerRoot.contains(node) &&
+              !node.matches(selectors.thinkingContainers) &&
+              !node.closest(selectors.thinkingContainers)
+            ) {
+              continue;
+            }
+            if (isElementVisible(node)) {
+              hasVisibleNode = true;
+            }
+            const normalized = (node.textContent || "")
+              .replace(/\s+/g, " ")
+              .trim();
+            if (normalized && !seenTexts.has(normalized)) {
+              seenTexts.add(normalized);
+              parts.push(normalized);
+            }
+          }
+          return {
+            combinedText: parts.join(" | "),
+            hasVisibleNode,
+          };
+        };
+
         const stopVisible = Array.from(
           document.querySelectorAll(selectors.stopButton),
         ).some(isElementVisible);
@@ -170,25 +360,74 @@ export class GeminiDomObserver {
           }
         }
 
+        const readUsageBannerText = (banner: HTMLElement): string => {
+          const sr = banner
+            .querySelector<HTMLElement>(selectors.usageLimitBannerSrText)
+            ?.textContent?.trim();
+          if (sr) return sr;
+          const visual = banner
+            .querySelector<HTMLElement>(selectors.usageLimitBannerText)
+            ?.textContent?.trim();
+          if (visual) return visual;
+          return (banner.innerText || banner.textContent || "").trim();
+        };
+
         let detectedWebError = "";
         for (const banner of document.querySelectorAll<HTMLElement>(
-          selectors.errorBanner,
+          selectors.usageLimitBanner,
         )) {
-          if (banner.closest(selectors.assistantResponse)) continue;
           if (!isElementVisible(banner)) continue;
-          const text = (banner.innerText || banner.textContent || "").trim();
+          const text = readUsageBannerText(banner).replace(/\s+/g, " ").trim();
           if (
             text &&
-            /something went wrong|limit|error|expired|too many|try again|unavailable|đã xảy ra lỗi|giới hạn|quá nhiều|thử lại|hết hạn|không thể tạo/i.test(
+            /\blimit\s+reached\b|\blimit\s+resets\b|you['’]ve\s+reached.*limit|đạt\s+đến\s+giới\s+hạn|đã\s+đạt\s+giới\s+hạn|hết\s+hạn\s+mức/i.test(
               text,
             )
           ) {
-            detectedWebError = text.replace(/\s+/g, " ").slice(0, 300);
+            detectedWebError = text.slice(0, 300);
             break;
           }
         }
 
+        if (!detectedWebError) {
+          for (const banner of document.querySelectorAll<HTMLElement>(
+            selectors.errorBanner,
+          )) {
+            if (banner.closest(selectors.assistantResponse)) continue;
+            if (!isElementVisible(banner)) continue;
+            const text = (banner.innerText || banner.textContent || "").trim();
+            if (
+              text &&
+              /something went wrong|limit|error|expired|too many|try again|unavailable|đã xảy ra lỗi|giới hạn|quá nhiều|thử lại|hết hạn|không thể tạo/i.test(
+                text,
+              )
+            ) {
+              detectedWebError = text.replace(/\s+/g, " ").slice(0, 300);
+              break;
+            }
+          }
+        }
+
         if (!latestResponse) {
+          let isThinking = false;
+          let thoughtActivitySignature = "";
+          if (stopVisible) {
+            const knownResponses = new Set(
+              responses.filter((resp, index) => {
+                const respPanel = resp.querySelector<HTMLElement>(
+                  ".markdown-main-panel",
+                );
+                const respId = respPanel?.id;
+                return respId ? knownIds.has(respId) : index < baselineCount;
+              }),
+            );
+            const thinking = collectThinkingMetrics(document, knownResponses);
+            thoughtActivitySignature = thinking.combinedText
+              ? `${thinking.combinedText.length}:${hashText(thinking.combinedText)}`
+              : "";
+            isThinking =
+              thinking.hasVisibleNode || thinking.combinedText.length > 0;
+          }
           return {
             isGenerating: stopVisible,
             isBusy: false,
@@ -198,16 +437,17 @@ export class GeminiDomObserver {
             rawText: "",
             singleCodeBlockText: null,
             lightweightLength: 0,
+            isThinking,
+            thoughtActivitySignature,
             detectedWebError,
           };
         }
 
-        const panel =
+        const answerPanel =
           latestResponse.querySelector<HTMLElement>(
             "message-content .markdown-main-panel",
-          ) ||
-          latestResponse.querySelector<HTMLElement>("message-content") ||
-          latestResponse;
+          ) || latestResponse.querySelector<HTMLElement>("message-content");
+        const panel = answerPanel || latestResponse;
         const responseId = panel.id || undefined;
         const isBusy = panel.getAttribute("aria-busy") === "true";
         const isGenerating = stopVisible || isBusy;
@@ -218,7 +458,32 @@ export class GeminiDomObserver {
             latestResponse.querySelector(selectors.copyCodeButton),
         );
 
-        const lightweightLength = (panel.textContent || "").trim().length;
+        const lightweightLength = answerPanel
+          ? (answerPanel.textContent || "").trim().length
+          : isGenerating
+            ? 0
+            : (panel.textContent || "").trim().length;
+
+        const thinking = collectThinkingMetrics(
+          latestResponse,
+          undefined,
+          answerPanel,
+        );
+        let combinedThinkingText = thinking.combinedText;
+        if (isGenerating && lightweightLength === 0 && !combinedThinkingText) {
+          combinedThinkingText = (latestResponse.textContent || "")
+            .replace(/\s+/g, " ")
+            .trim();
+        }
+        const thoughtActivitySignature = combinedThinkingText
+          ? `${combinedThinkingText.length}:${hashText(combinedThinkingText)}`
+          : "";
+        const isThinking = Boolean(
+          isGenerating &&
+            (thinking.hasVisibleNode ||
+              (lightweightLength === 0 && combinedThinkingText.length > 0)),
+        );
+
         if (isGenerating && !captureFullWhileGenerating) {
           return {
             isGenerating: true,
@@ -230,6 +495,8 @@ export class GeminiDomObserver {
             rawText: "",
             singleCodeBlockText: null,
             lightweightLength,
+            isThinking,
+            thoughtActivitySignature,
             detectedWebError,
           };
         }
@@ -291,6 +558,8 @@ export class GeminiDomObserver {
           rawText,
           singleCodeBlockText,
           lightweightLength,
+          isThinking,
+          thoughtActivitySignature,
           detectedWebError,
         };
       },
@@ -373,6 +642,8 @@ export class GeminiDomObserver {
       baseline.stableCount >= (baseline.hasSeenGenerating ? 4 : 8);
 
     const observedLen = normalizedText.length || status.lightweightLength || 0;
+    const isThinking = Boolean(effectiveGenerating && status.isThinking);
+    const thoughtSignature = status.thoughtActivitySignature || "";
 
     return {
       text: normalizedText,
@@ -380,6 +651,8 @@ export class GeminiDomObserver {
       isCompleted: completedWithCopy || completedByStability,
       responseId: status.responseId,
       hasCopyControl: status.hasCopyControl,
+      observedTextLength: observedLen,
+      isThinking,
       timedOut: false,
       activityKey: [
         status.responseId ||
@@ -389,6 +662,7 @@ export class GeminiDomObserver {
         effectiveGenerating,
         status.hasCopyControl,
         observedLen,
+        ...(thoughtSignature ? [`thought:${thoughtSignature}`] : []),
       ].join(":"),
     };
   }

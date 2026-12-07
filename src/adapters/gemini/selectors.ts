@@ -85,6 +85,16 @@ export const GEMINI_SELECTORS = {
   assistantMessage:
     "model-response message-content .markdown-main-panel, model-response message-content, message-content .markdown-main-panel",
   thinkingContainers: "thinking-overlay, model-thoughts, .thoughts-container",
+  thinkingActivity: [
+    "thinking-overlay",
+    "model-thoughts",
+    ".thoughts-container",
+    ".thoughts-header",
+    '[data-test-id="thoughts-header"]',
+    '[data-test-id*="thought" i]',
+    "pending-response",
+    "processing-state",
+  ].join(", "),
 
   /** Khối code block & các nút Copy */
   codeBlock: "code-block, pre",
@@ -113,6 +123,10 @@ export const GEMINI_SELECTORS = {
     "mat-snack-bar-container",
     "simple-snack-bar",
   ].join(", "),
+  usageLimitBanner:
+    ".inline-upgrade-banner-row.ai-credits-input-plate-indicator, .inline-upgrade-banner-row",
+  usageLimitBannerSrText: ".inline-upgrade-banner-sr-text",
+  usageLimitBannerText: ".inline-upgrade-banner-text",
 
   /** Điều khiển chế độ tạo ảnh (Upload & tools -> Create image, Aspect ratio, Format) */
   createImageMenuItem:

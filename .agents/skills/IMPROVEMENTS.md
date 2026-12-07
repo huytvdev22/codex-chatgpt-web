@@ -1,0 +1,10 @@
+# Nhật Ký Điểm Hụt & Cải Tiến Skills (Skills Friction Log)
+
+> **Nguyên tắc:**
+> 1. **Chỉ ghi ma sát thật:** Dùng skill mượt → không ghi. Bug đơn lẻ dùng 1 lần → ghi vào `docs/troubleshooting/`.
+> 2. **Ngưỡng nhắc nâng cấp:** Khi cùng 1 skill có `>= 2` mục `pending` hoặc tổng bảng có `>= 5` mục `pending`, agent tự nhắc user ở cuối phản hồi để gom lại nâng cấp skill.
+> 3. **Giữ gọn:** Mỗi mục chỉ 1 dòng ngắn, không chép nội dung nhạy cảm hay log dài.
+
+| Ngày | Skill / Đề xuất mới | Điểm hụt / Ma sát thực tế | Hướng cải thiện | Trạng thái |
+| :--- | :--- | :--- | :--- | :--- |
+| 2026-12-07 | `diagnostics-analyzer` | Mục 4 chưa có nhánh `category: browser` (`BROWSER_IDLE_TIMEOUT`); `inspect-turn-trace.mjs` chưa in `endpoint`, `operation`, `reasoning`, `stream` | Thêm checklist `BROWSER_IDLE_TIMEOUT` vào `SKILL.md` và in `Request:` metadata trong `inspect-turn-trace.mjs` | `✅ applied` |

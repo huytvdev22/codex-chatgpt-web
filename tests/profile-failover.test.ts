@@ -25,6 +25,8 @@ import {
 import type { LauncherBrowserHostDescriptor } from "../src/launcher-browser-host";
 import { ModelRegistry } from "../src/models/model-registry";
 import { LimitManagementService } from "../src/services/limit-management-service";
+import { adapterFailureFromMessage } from "../src/lib/errors";
+import { classifyRuntimeDiagnosticError } from "../src/adapters/web/diagnostics/runtime-error-classifier";
 import type { AdapterEvent, CodexParsedRequest } from "../src/types";
 
 const require = createRequire(import.meta.url);
@@ -887,6 +889,675 @@ describe("Profile Failover & Passive Quota Cooldown", () => {
         tokensUsed: 42_500,
         turnsUsed: 1,
       });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("parseQuotaResetDelayMs & ProfileCooldownStore hỗ trợ định dạng Gemini 'Resets at 14:36' và 'Limit resets 7 Dec, 14:36'", () => {
+    const dir = mkdtempSync(join(tmpdir(), "codex-gemini-cooldown-"));
+    try {
+      const store = new ProfileCooldownStore(join(dir, "profile-cooldowns.json"));
+      // 2026-12-07 11:05:00 local time
+      const nowMorning = new Date(2026, 11, 7, 11, 5, 0, 0).getTime();
+      const targetSameDay = new Date(2026, 11, 7, 14, 36, 0, 0).getTime();
+      expect(
+        parseQuotaResetDelayMs(
+          "[Gemini Web Error] Limit reached. Resets at 14:36",
+          6 * 60 * 60_000,
+          nowMorning,
+        ),
+      ).toBe(targetSameDay - nowMorning);
+
+      // Khi đã qua 14:36 -> Resets at 14:36 hiểu là 14:36 ngày hôm sau
+      const nowEvening = new Date(2026, 11, 7, 16, 0, 0, 0).getTime();
+      const targetNextDay = new Date(2026, 11, 8, 14, 36, 0, 0).getTime();
+      expect(
+        parseQuotaResetDelayMs(
+          "Limit reached · Resets at 2:36 PM",
+          6 * 60 * 60_000,
+          nowEvening,
+        ),
+      ).toBe(targetNextDay - nowEvening);
+
+      // Định dạng Mode Picker: "Limit resets 7 Dec, 14:36" và "Limit resets Dec 7, 2:36 PM"
+      expect(
+        parseQuotaResetDelayMs(
+          "Limit reached for Gemini model '4 Hydrogen' (Limit resets 7 Dec, 14:36).",
+          6 * 60 * 60_000,
+          nowMorning,
+        ),
+      ).toBe(targetSameDay - nowMorning);
+      expect(
+        parseQuotaResetDelayMs(
+          "Limit resets Dec 7, 2:36 PM",
+          6 * 60 * 60_000,
+          nowMorning,
+        ),
+      ).toBe(targetSameDay - nowMorning);
+
+      const entry = store.markExhausted({
+        providerId: "gemini",
+        profileId: "p3",
+        modelSlug: "4-hydrogen",
+        message: "[Gemini Web Error] Limit reached. Resets at 14:36",
+        nowMs: nowMorning,
+      });
+      expect(entry.cooldownUntilMs).toBe(targetSameDay);
+      expect(store.isCoolingDown("gemini", "p3", "4-hydrogen", targetSameDay - 1_000)).toBe(true);
+      expect(store.isCoolingDown("gemini", "p3", "4-hydrogen", targetSameDay + 1_000)).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("adapterFailureFromMessage, classifyRuntimeDiagnosticError & WebTurnEngine failover khi Gemini báo Limit reached", async () => {
+    const geminiMsg = "[Gemini Web Error] Limit reached. Resets at 14:36";
+    const classified = adapterFailureFromMessage(geminiMsg);
+    expect(classified.httpStatus).toBe(429);
+    expect(classified.error.code).toBe("insufficient_quota");
+    expect(classified.error.type).toBe("insufficient_quota");
+
+    const diag = classifyRuntimeDiagnosticError(new Error(geminiMsg));
+    expect(diag?.category).toBe("quota");
+    expect(diag?.errorCode).toBe("INSUFFICIENT_QUOTA");
+
+    const dir = mkdtempSync(join(tmpdir(), "codex-gemini-failover-"));
+    try {
+      const settingsStore = new ProfileFailoverSettingsStore(
+        join(dir, "profile-failover-settings.json"),
+      );
+      settingsStore.save({ autoSwitchProfileOnQuotaLimit: true });
+      const cooldownStore = new ProfileCooldownStore(join(dir, "profile-cooldowns.json"));
+      const threadStore = new ThreadProfileBindingStore({
+        filePath: join(dir, "thread-profile-bindings.json"),
+        debounceMs: 0,
+      });
+      const limitStore = new LimitStore(join(dir, "provider-limits.json"));
+      const cycleStore = new ProfileQuotaCycleStore(join(dir, "profile-quota-cycles.json"));
+      const coordinator = new ProfileFailoverCoordinator(
+        settingsStore,
+        cooldownStore,
+        threadStore,
+        limitStore,
+        () => ({
+          activeProfileId: "p3",
+          profiles: [
+            { id: "p3", name: "Account 3", authenticated: true },
+            { id: "p2", name: "Account 2", authenticated: true },
+          ],
+        }),
+        cycleStore,
+      );
+
+      const usedProfiles: string[] = [];
+      const definition: WebProviderDefinition = {
+        id: "gemini",
+        assistantName: "Gemini",
+        logPrefix: "gemini-test",
+        abortMessage: "Gemini aborted",
+        policies: {
+          emitErrorEventOnFailure: true,
+          errorMessagePrefix: "[Gemini]",
+          rethrowError: false,
+        },
+        conversation: {
+          resolveConversationKey: () => "gemini:test",
+          resolveState: ({ leaseConversationId, launcherReused }) => ({
+            existingConversationId: leaseConversationId,
+            isNewConversation: !launcherReused && !leaseConversationId,
+          }),
+        },
+        browser: {
+          launcherProviderId: "gemini",
+          connectorIdentity: "gemini",
+          executeTurn: async ({ onChunk }) => {
+            const current = usedProfiles[usedProfiles.length - 1];
+            if (current === "p3") {
+              throw new Error(geminiMsg);
+            }
+            const reply =
+              "````markdown\n<webResponse><final_answer>Recovered on Account 2</final_answer></webResponse>\n````";
+            onChunk?.(reply);
+            return { rawResponse: reply, conversationId: "conv-p2" };
+          },
+        },
+        response: {
+          createCallId: () => "call_gemini_1",
+        },
+      };
+
+      const ops: Partial<WebRuntimeLifecycleOps> = {
+        resolveDescriptorPath: () => "/tmp/fake-gemini-descriptor.json",
+        startTurn: async ({ activity }) => {
+          const pid = activity.profileId || "p3";
+          usedProfiles.push(pid);
+          return {
+            surfaceId: `surface-${pid}`,
+            conversationId: undefined,
+            connectorBound: false,
+            reused: false,
+            connection: {
+              descriptor: {} as never,
+              context: {} as never,
+              page: { url: () => "https://gemini.google.com/app" } as never,
+              browser: { close: async () => {} } as never,
+            },
+          };
+        },
+        heartbeatTurn: async () => {},
+        endTurn: async () => {},
+        closeTurn: async () => {},
+      };
+
+      const engine = new WebTurnEngine(
+        definition,
+        undefined,
+        ops,
+        undefined,
+        undefined,
+        coordinator,
+      );
+
+      const events: AdapterEvent[] = [];
+      await engine.runTurn(
+        createParsedRequest([{ role: "user", content: "hi" }], "thread-gemini-limit"),
+        { headers: new Headers() },
+        (ev) => events.push(ev),
+      );
+
+      expect(usedProfiles).toEqual(["p3", "p2"]);
+      expect(events.some((e) => e.type === "error")).toBe(false);
+      expect(events.some((e) => e.type === "done")).toBe(true);
+      expect(cooldownStore.isCoolingDown("gemini", "p3", "gemini-4-hydrogen")).toBe(true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("Active LimitStore (exhausted) giúp resolveInitialProfile & pickNextAvailableProfile né profile hết hạn mức, vẫn giữ an toàn passive cooldown & scopeNote", () => {
+    const dir = mkdtempSync(join(tmpdir(), "codex-active-limit-failover-"));
+    try {
+      const settingsStore = new ProfileFailoverSettingsStore(
+        join(dir, "profile-failover-settings.json"),
+      );
+      settingsStore.save({ autoSwitchProfileOnQuotaLimit: true });
+      const cooldownStore = new ProfileCooldownStore(join(dir, "profile-cooldowns.json"));
+      const threadStore = new ThreadProfileBindingStore({
+        filePath: join(dir, "thread-profile-bindings.json"),
+        debounceMs: 0,
+      });
+      const limitStore = new LimitStore(join(dir, "provider-limits.json"));
+      const cycleStore = new ProfileQuotaCycleStore(join(dir, "profile-quota-cycles.json"));
+      const coordinator = new ProfileFailoverCoordinator(
+        settingsStore,
+        cooldownStore,
+        threadStore,
+        limitStore,
+        () => ({
+          activeProfileId: "p3",
+          profiles: [
+            { id: "p3", name: "Account 3", authenticated: true },
+            { id: "p1", name: "Account 1", authenticated: true },
+            { id: "p2", name: "Account 2", authenticated: true },
+          ],
+        }),
+        cycleStore,
+      );
+
+      const nowMs = new Date(2026, 11, 7, 11, 5, 0, 0).getTime();
+      const resetAtSameDay = new Date(2026, 11, 7, 14, 36, 0, 0).toISOString();
+
+      // 1. Active Usage Check báo p3 đạt 100% exhausted (resetText 'Resets at 14:36') -> né sang p1 ngay đầu lượt
+      limitStore.saveCheckResult({
+        providerId: "gemini",
+        profileId: "p3",
+        profileName: "Account 3",
+        checkedAt: new Date(nowMs).toISOString(),
+        result: {
+          status: "exhausted",
+          sourceUrl: "https://gemini.google.com/usage",
+          sourceKind: "dom",
+          buckets: [
+            {
+              id: "current-usage",
+              label: "Current usage",
+              percentUsed: 100,
+              resetText: "Resets at 14:36",
+              severity: "exhausted",
+            },
+          ],
+        },
+      });
+
+      const resolved = coordinator.resolveInitialProfile({
+        providerId: "gemini",
+        modelId: "gemini/4-hydrogen",
+        threadId: "thread-active-1",
+        nowMs,
+      });
+      expect(resolved.profileId).toBe("p1");
+
+      // 2. Khi đã qua mốc reset (15:00) -> không còn coi p3 là actively exhausted
+      const afterResetMs = new Date(2026, 11, 7, 15, 0, 0, 0).getTime();
+      const resolvedAfterReset = coordinator.resolveInitialProfile({
+        providerId: "gemini",
+        modelId: "gemini/4-hydrogen",
+        threadId: "thread-active-2",
+        nowMs: afterResetMs,
+      });
+      expect(resolvedAfterReset.profileId).toBe("p3");
+
+      // 3. Nếu record trong LimitStore chỉ là passive cooldown ('cooldown:4-hydrogen') trên p3,
+      //    model khác ('gemini/auto') trên p3 KHÔNG bị chặn nhầm
+      limitStore.savePassiveCooldownResult({
+        providerId: "gemini",
+        profileId: "p3",
+        checkedAt: new Date(nowMs).toISOString(),
+        rawSummary: "4-hydrogen: limit reached",
+        lastError: "Limit reached. Resets at 14:36",
+        buckets: [
+          {
+            id: "cooldown:4-hydrogen",
+            label: "4-hydrogen",
+            percentUsed: 100,
+            resetAt: resetAtSameDay,
+            resetText: "Resets in 3h 31m",
+            severity: "exhausted",
+          },
+        ],
+      });
+      const resolvedOtherModel = coordinator.resolveInitialProfile({
+        providerId: "gemini",
+        modelId: "gemini/auto",
+        threadId: "thread-other-model",
+        nowMs,
+      });
+      expect(resolvedOtherModel.profileId).toBe("p3");
+
+      // 4. Record ChatGPT WHAM với scopeNote loại trừ web chat KHÔNG chặn chatgpt-web
+      const chatGptCoord = new ProfileFailoverCoordinator(
+        settingsStore,
+        cooldownStore,
+        threadStore,
+        limitStore,
+        () => ({
+          activeProfileId: "p3",
+          profiles: [
+            { id: "p3", name: "Account 3", authenticated: true },
+            { id: "p2", name: "Account 2", authenticated: true },
+          ],
+        }),
+        cycleStore,
+      );
+      limitStore.saveCheckResult({
+        providerId: "chatgpt",
+        profileId: "p3",
+        checkedAt: new Date(nowMs).toISOString(),
+        result: {
+          status: "exhausted",
+          sourceUrl: "https://chatgpt.com/settings/usage?tab=overview",
+          sourceKind: "network-json",
+          scopeNote: "Plan limits apply across Codex, Work, and Workspace Agents (web chat conversations are not included).",
+          buckets: [
+            {
+              id: "primary_window",
+              label: "5-hour limit",
+              percentUsed: 100,
+              resetAt: resetAtSameDay,
+              severity: "exhausted",
+            },
+          ],
+        },
+      });
+      const chatGptResolved = chatGptCoord.resolveInitialProfile({
+        providerId: "chatgpt",
+        modelId: "chatgpt/gpt-5",
+        threadId: "thread-wham-scope",
+        nowMs,
+      });
+      expect(chatGptResolved.profileId).toBe("p3");
+
+      // 5. Khi p3 fail quota và p1 đang active exhausted trong LimitStore -> pickNextAvailableProfile nhảy thẳng sang p2
+      limitStore.saveCheckResult({
+        providerId: "gemini",
+        profileId: "p1",
+        checkedAt: new Date(nowMs).toISOString(),
+        result: {
+          status: "exhausted",
+          sourceUrl: "https://gemini.google.com/usage",
+          sourceKind: "dom",
+          buckets: [
+            {
+              id: "current-usage",
+              label: "Current usage",
+              percentUsed: 100,
+              resetAt: resetAtSameDay,
+              severity: "exhausted",
+            },
+          ],
+        },
+      });
+      const failoverResult = coordinator.handleQuotaFailure({
+        providerId: "gemini",
+        modelId: "gemini/4-hydrogen",
+        profileId: "p3",
+        threadId: "thread-skip-active-p1",
+        errorMessage: "Limit reached. Resets at 14:36",
+        pinnedByCaller: false,
+        attemptedProfileIds: new Set(["p3"]),
+        hasEmittedOutput: false,
+        nowMs,
+      });
+      expect(failoverResult.shouldFailover).toBe(true);
+      expect(failoverResult.nextProfileId).toBe("p2");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("WebTurnEngine.runEphemeralSurfaceTask tự failover cho Gemini Image (IMAGE_GENERATE) và khóa failover khi pinned", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "codex-ephemeral-image-failover-"));
+    try {
+      const settingsStore = new ProfileFailoverSettingsStore(
+        join(dir, "profile-failover-settings.json"),
+      );
+      settingsStore.save({ autoSwitchProfileOnQuotaLimit: true });
+      const cooldownStore = new ProfileCooldownStore(join(dir, "profile-cooldowns.json"));
+      const threadStore = new ThreadProfileBindingStore({
+        filePath: join(dir, "thread-profile-bindings.json"),
+        debounceMs: 0,
+      });
+      const limitStore = new LimitStore(join(dir, "provider-limits.json"));
+      const cycleStore = new ProfileQuotaCycleStore(join(dir, "profile-quota-cycles.json"));
+      const coordinator = new ProfileFailoverCoordinator(
+        settingsStore,
+        cooldownStore,
+        threadStore,
+        limitStore,
+        () => ({
+          activeProfileId: "p3",
+          profiles: [
+            { id: "p3", name: "Account 3", authenticated: true },
+            { id: "p2", name: "Account 2", authenticated: true },
+          ],
+        }),
+        cycleStore,
+      );
+
+      const startCalls: Array<{ profileId?: string; initialUrl?: string }> = [];
+      const endCalls: Array<{ status: string; retain: boolean }> = [];
+      const taskAttempts: Array<{ profileId?: string; failoverAttempt: number }> = [];
+
+      const definition: WebProviderDefinition = {
+        id: "gemini",
+        assistantName: "Gemini",
+        logPrefix: "gemini-img-test",
+        conversation: {
+          resolveConversationKey: () => "unused",
+        },
+        browser: {
+          launcherProviderId: "gemini",
+          connectorIdentity: "gemini",
+          executeTurn: async () => ({ rawResponse: "" }),
+        },
+      };
+      const ops: Partial<WebRuntimeLifecycleOps> = {
+        resolveDescriptorPath: () => "/tmp/fake-descriptor.json",
+        startTurn: async ({ activity }) => {
+          startCalls.push({
+            profileId: activity.profileId,
+            initialUrl: activity.initialUrl,
+          });
+          return {
+            surfaceId: `surface-${activity.profileId}`,
+            conversationId: undefined,
+            connectorBound: false,
+            reused: false,
+            connection: {
+              descriptor: {} as never,
+              context: {} as never,
+              page: { url: () => activity.initialUrl || "https://gemini.google.com/app" } as never,
+              browser: { close: async () => {} } as never,
+            },
+          };
+        },
+        heartbeatTurn: async () => {},
+        endTurn: async ({ activity }) => {
+          endCalls.push({ status: activity.status, retain: activity.retain ?? false });
+        },
+        closeTurn: async () => {},
+      };
+
+      const engine = new WebTurnEngine(
+        definition,
+        undefined,
+        ops,
+        undefined,
+        undefined,
+        coordinator,
+      );
+
+      const result = await engine.runEphemeralSurfaceTask(
+        { headers: new Headers() },
+        async ({ profileId, failoverAttempt }) => {
+          taskAttempts.push({ profileId, failoverAttempt });
+          if (profileId === "p3") {
+            throw new Error("[Gemini Web Error] Limit reached. Resets at 14:36");
+          }
+          return { ok: true, profileId };
+        },
+        {
+          initialUrl: ({ failoverAttempt }) =>
+            failoverAttempt > 0
+              ? "https://gemini.google.com/app"
+              : "https://gemini.google.com/app/old-conv",
+          conversationKeySource: ({ profileId }) => `img-thread:${profileId ?? "default"}`,
+          retainOnCompleted: false,
+          omitConnectorIdentity: true,
+          failover: {
+            modelId: "gemini/4-hydrogen",
+            threadId: "img-thread",
+            pinned: false,
+          },
+        },
+      );
+
+      expect(result).toEqual({ ok: true, profileId: "p2" });
+      expect(taskAttempts).toEqual([
+        { profileId: "p3", failoverAttempt: 0 },
+        { profileId: "p2", failoverAttempt: 1 },
+      ]);
+      expect(startCalls).toEqual([
+        { profileId: "p3", initialUrl: "https://gemini.google.com/app/old-conv" },
+        { profileId: "p2", initialUrl: "https://gemini.google.com/app" },
+      ]);
+      expect(endCalls).toEqual([
+        { status: "failed", retain: false },
+        { status: "completed", retain: false },
+      ]);
+      expect(cooldownStore.isCoolingDown("gemini", "p3", "4-hydrogen")).toBe(true);
+
+      // Khi pinned=true (sửa ảnh nối tiếp conversation cũ không đính kèm ảnh): không nhảy profile
+      cooldownStore.clearProfileCooldowns("gemini", "p3");
+      const pinnedAttempts: string[] = [];
+      await expect(
+        engine.runEphemeralSurfaceTask(
+          { headers: new Headers() },
+          async ({ profileId }) => {
+            pinnedAttempts.push(profileId || "none");
+            throw new Error("[Gemini Web Error] Limit reached. Resets at 14:36");
+          },
+          {
+            initialUrl: "https://gemini.google.com/app/existing-conv",
+            profileId: "p3",
+            failover: {
+              modelId: "gemini/4-hydrogen",
+              threadId: "img-thread-pinned",
+              pinned: true,
+            },
+          },
+        ),
+      ).rejects.toThrow(/Limit reached/);
+      expect(pinnedAttempts).toEqual(["p3"]);
+      expect(cooldownStore.isCoolingDown("gemini", "p3", "4-hydrogen")).toBe(true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("WebTurnEngine.runEphemeralSurfaceTask tự failover cho AI Studio TTS (SPEECH_TTS) và bỏ qua failover khi không truyền options.failover", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "codex-ephemeral-tts-failover-"));
+    try {
+      const settingsStore = new ProfileFailoverSettingsStore(
+        join(dir, "profile-failover-settings.json"),
+      );
+      settingsStore.save({ autoSwitchProfileOnQuotaLimit: true });
+      const cooldownStore = new ProfileCooldownStore(join(dir, "profile-cooldowns.json"));
+      const threadStore = new ThreadProfileBindingStore({
+        filePath: join(dir, "thread-profile-bindings.json"),
+        debounceMs: 0,
+      });
+      const limitStore = new LimitStore(join(dir, "provider-limits.json"));
+      const cycleStore = new ProfileQuotaCycleStore(join(dir, "profile-quota-cycles.json"));
+      const coordinator = new ProfileFailoverCoordinator(
+        settingsStore,
+        cooldownStore,
+        threadStore,
+        limitStore,
+        () => ({
+          activeProfileId: "default",
+          profiles: [
+            { id: "default", name: "Default", authenticated: true },
+            { id: "p2", name: "Account 2", authenticated: true },
+          ],
+        }),
+        cycleStore,
+      );
+
+      const startCalls: Array<{ profileId?: string; conversationKey?: string }> = [];
+      const endCalls: Array<{ status: string; retain: boolean }> = [];
+
+      const definition: WebProviderDefinition = {
+        id: "ai-studio",
+        assistantName: "AI Studio",
+        logPrefix: "aistudio-tts-test",
+        conversation: {
+          resolveConversationKey: () => "unused",
+        },
+        browser: {
+          launcherProviderId: "ai-studio",
+          connectorIdentity: "ai-studio",
+          executeTurn: async () => ({ rawResponse: "" }),
+        },
+      };
+      const ops: Partial<WebRuntimeLifecycleOps> = {
+        resolveDescriptorPath: () => "/tmp/fake-descriptor.json",
+        startTurn: async ({ activity }) => {
+          startCalls.push({
+            profileId: activity.profileId,
+            conversationKey: activity.conversationKey,
+          });
+          return {
+            surfaceId: `surface-${activity.profileId}`,
+            conversationId: undefined,
+            connectorBound: false,
+            reused: false,
+            connection: {
+              descriptor: {} as never,
+              context: {} as never,
+              page: { url: () => "https://aistudio.google.com/generate-speech" } as never,
+              browser: { close: async () => {} } as never,
+            },
+          };
+        },
+        heartbeatTurn: async () => {},
+        endTurn: async ({ activity }) => {
+          endCalls.push({ status: activity.status, retain: activity.retain ?? false });
+        },
+        closeTurn: async () => {},
+      };
+
+      const engine = new WebTurnEngine(
+        definition,
+        undefined,
+        ops,
+        undefined,
+        undefined,
+        coordinator,
+      );
+
+      const res = await engine.runEphemeralSurfaceTask(
+        { headers: new Headers() },
+        async ({ profileId }) => {
+          if (profileId === "default") {
+            throw new Error(
+              "Quota exceeded: you have reached the daily limit of requests for this model (resets in 12 hours).",
+            );
+          }
+          return { mimeType: "audio/wav", audioBase64: "AAAA", profileId };
+        },
+        {
+          initialUrl: "https://aistudio.google.com/generate-speech?model=gemini-2.5-flash-preview-tts",
+          conversationKeySource: ({ profileId }) =>
+            `speech:${profileId ?? "default"}:gemini-2.5-flash-preview-tts`,
+          retainOnCompleted: true,
+          omitConnectorIdentity: true,
+          failover: {
+            modelId: "gemini-2.5-flash-preview-tts",
+            threadId: "speech:gemini-2.5-flash-preview-tts",
+            pinned: false,
+          },
+        },
+      );
+
+      expect(res.profileId).toBe("p2");
+      expect(startCalls.map((c) => c.profileId)).toEqual(["default", "p2"]);
+      expect(startCalls[0]!.conversationKey).not.toBe(startCalls[1]!.conversationKey);
+      expect(endCalls).toEqual([
+        { status: "failed", retain: false },
+        { status: "completed", retain: true },
+      ]);
+      expect(cooldownStore.isCoolingDown("ai-studio", "default", "gemini-2.5-flash-preview-tts")).toBe(true);
+
+      // Lượt kế tiếp không cần chờ fail lại trên default vì sticky + cooldown đã chuyển sang p2
+      startCalls.length = 0;
+      await engine.runEphemeralSurfaceTask(
+        { headers: new Headers() },
+        async ({ profileId }) => ({ mimeType: "audio/wav", audioBase64: "BBBB", profileId }),
+        {
+          initialUrl: "https://aistudio.google.com/generate-speech?model=gemini-2.5-flash-preview-tts",
+          conversationKeySource: ({ profileId }) =>
+            `speech:${profileId ?? "default"}:gemini-2.5-flash-preview-tts`,
+          retainOnCompleted: true,
+          omitConnectorIdentity: true,
+          failover: {
+            modelId: "gemini-2.5-flash-preview-tts",
+            threadId: "speech:gemini-2.5-flash-preview-tts",
+            pinned: false,
+          },
+        },
+      );
+      expect(startCalls.map((c) => c.profileId)).toEqual(["p2"]);
+
+      // Tác vụ quản trị (discoverModels / checkUsageLimit) không truyền options.failover -> không nhảy profile
+      const adminCalls: string[] = [];
+      await expect(
+        engine.runEphemeralSurfaceTask(
+          { headers: new Headers() },
+          async ({ profileId }) => {
+            adminCalls.push(profileId || "none");
+            throw new Error("Quota exceeded: you have reached the daily limit.");
+          },
+          {
+            initialUrl: "https://aistudio.google.com/",
+            profileId: "default",
+            retainOnCompleted: false,
+            omitConnectorIdentity: true,
+          },
+        ),
+      ).rejects.toThrow(/Quota exceeded/);
+      expect(adminCalls).toEqual(["default"]);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

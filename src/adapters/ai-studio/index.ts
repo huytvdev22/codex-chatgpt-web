@@ -270,9 +270,10 @@ export class AiStudioAdapter extends WebProviderAdapter {
     const profileId =
       request.profileId?.trim().toLowerCase() ||
       resolveRequestedProfileId(incoming.headers);
+    const baseSpeechThreadId = `speech:${cleanModel}`;
     const speechThreadKey = profileId
       ? `speech:${profileId}:${cleanModel}`
-      : `speech:${cleanModel}`;
+      : baseSpeechThreadId;
     return await this.engine.runEphemeralSurfaceTask(
       incoming,
       async ({ page, launcherReused, signal, heartbeat }) => {
@@ -293,10 +294,16 @@ export class AiStudioAdapter extends WebProviderAdapter {
       },
       {
         initialUrl: buildAiStudioSpeechUrl(cleanModel),
-        conversationKeySource: speechThreadKey,
+        conversationKeySource: ({ profileId: activePid }) =>
+          activePid ? `speech:${activePid}:${cleanModel}` : baseSpeechThreadId,
         ...(profileId ? { profileId } : {}),
         retainOnCompleted: true,
         omitConnectorIdentity: true,
+        failover: {
+          modelId: cleanModel,
+          ...(!profileId ? { threadId: baseSpeechThreadId } : {}),
+          pinned: false,
+        },
         trace: {
           endpoint: "/v1beta/models/:model:generateContent",
           operation: "SPEECH_TTS",

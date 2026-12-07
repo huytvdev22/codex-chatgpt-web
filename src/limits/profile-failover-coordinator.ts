@@ -9,12 +9,21 @@ import {
 import { LimitStore } from "./limit-store";
 import {
   formatResetRemainingText,
+  parseQuotaResetDelayMs,
   ProfileCooldownStore,
 } from "./profile-cooldown-store";
 import { ProfileQuotaCycleStore } from "./profile-quota-cycle-store";
 import { ProfileFailoverSettingsStore } from "./profile-failover-settings-store";
 import { ThreadProfileBindingStore } from "./thread-profile-binding-store";
-import { toLauncherProviderId, type ProviderLimitBucket } from "./types";
+import {
+  buildLimitEntryKey,
+  toLauncherProviderId,
+  toRuntimeProviderId,
+  type ProviderLimitBucket,
+  type StoredProfileLimitRecord,
+} from "./types";
+
+const DEFAULT_ACTIVE_LIMIT_STALE_MS = 6 * 60 * 60 * 1000;
 
 export interface InitialProfileResolution {
   profileId: string | undefined;
@@ -166,7 +175,7 @@ export class ProfileFailoverCoordinator {
 
     if (
       this.settingsStore.isAutoSwitchEnabled() &&
-      this.cooldownStore.isCoolingDown(
+      this.isProfileUnavailable(
         params.providerId,
         candidateProfileId,
         modelSlug,
@@ -347,6 +356,93 @@ export class ProfileFailoverCoordinator {
     }
   }
 
+  private findActiveLimitRecord(
+    providerId: string,
+    profileId: string,
+  ): StoredProfileLimitRecord | undefined {
+    const file = this.limitStore.readFile();
+    const cleanProfile = profileId.trim().toLowerCase() || "default";
+    const candidateProviders = [
+      providerId.trim().toLowerCase(),
+      toRuntimeProviderId(providerId),
+      toLauncherProviderId(providerId),
+    ];
+    for (const candidateProvider of candidateProviders) {
+      if (!candidateProvider) continue;
+      const record = file.entries[buildLimitEntryKey(candidateProvider, cleanProfile)];
+      if (record) return record;
+    }
+    return undefined;
+  }
+
+  private isProfileActivelyExhausted(
+    providerId: string,
+    profileId: string,
+    nowMs: number,
+  ): boolean {
+    const record = this.findActiveLimitRecord(providerId, profileId);
+    if (!record || record.status !== "exhausted") return false;
+
+    const activeBuckets = record.buckets.filter((b) => !b.id.startsWith("cooldown:"));
+    if (record.buckets.length > 0 && activeBuckets.length === 0) {
+      return false;
+    }
+    if (record.buckets.length === 0 && record.sourceKind === "dom-fallback") {
+      return false;
+    }
+    if (record.scopeNote?.toLowerCase().includes("web chat conversations are not included")) {
+      return false;
+    }
+
+    const checkedAtMs = record.checkedAt ? Date.parse(record.checkedAt) : Number.NaN;
+    const exhaustedBuckets = activeBuckets.filter(
+      (b) =>
+        b.severity === "exhausted" ||
+        (typeof b.percentUsed === "number" && b.percentUsed >= 100),
+    );
+    if (exhaustedBuckets.length > 0) {
+      for (const bucket of exhaustedBuckets) {
+        let resetAtMs = Number.NaN;
+        if (bucket.resetAt) {
+          const parsedResetAt = Date.parse(bucket.resetAt);
+          if (Number.isFinite(parsedResetAt)) {
+            resetAtMs = parsedResetAt;
+          }
+        }
+        if (!Number.isFinite(resetAtMs) && bucket.resetText && Number.isFinite(checkedAtMs)) {
+          const delay = parseQuotaResetDelayMs(bucket.resetText, -1, checkedAtMs);
+          if (delay > 0) {
+            resetAtMs = checkedAtMs + delay;
+          }
+        }
+        if (!Number.isFinite(resetAtMs) && Number.isFinite(checkedAtMs)) {
+          resetAtMs = checkedAtMs + DEFAULT_ACTIVE_LIMIT_STALE_MS;
+        }
+        if (Number.isFinite(resetAtMs) && resetAtMs > nowMs) {
+          return true;
+        }
+      }
+      return false;
+    }
+
+    return (
+      Number.isFinite(checkedAtMs) &&
+      checkedAtMs + DEFAULT_ACTIVE_LIMIT_STALE_MS > nowMs
+    );
+  }
+
+  private isProfileUnavailable(
+    providerId: string,
+    profileId: string,
+    modelSlug: string,
+    nowMs: number,
+  ): boolean {
+    return (
+      this.cooldownStore.isCoolingDown(providerId, profileId, modelSlug, nowMs) ||
+      this.isProfileActivelyExhausted(providerId, profileId, nowMs)
+    );
+  }
+
   private pickNextAvailableProfile(
     providerId: string,
     modelSlug: string,
@@ -364,7 +460,7 @@ export class ProfileFailoverCoordinator {
         eligibleProfileIds[(startIdx + offset) % eligibleProfileIds.length];
       if (!candidate || excluded.has(candidate)) continue;
       if (
-        this.cooldownStore.isCoolingDown(
+        this.isProfileUnavailable(
           providerId,
           candidate,
           modelSlug,
