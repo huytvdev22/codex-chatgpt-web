@@ -5,6 +5,8 @@
 
 | ID | Vấn đề / Lỗi | Providers | Trạng thái | File chi tiết |
 | :--- | :--- | :--- | :--- | :--- |
+| **179** | Không tìm thấy `ms-model-selector` trên AI Studio ở Turn 2+ khi `ms-right-side-panel` bị đóng (`Toggle run settings panel`) | `ai-studio`, `web`, `playwright`, `launcher` | ⏳ Chờ User Test & Confirm | [179-ai-studio-model-selector-hidden-in-collapsed-run-settings.md](./179-ai-studio-model-selector-hidden-in-collapsed-run-settings.md) |
+| **178** | Treo Launcher khi điền prompt / `<tool_result>` dài nhiều dòng trên Google AI Studio (`keyboard.insertText` / `cdkTextareaAutosize`) | `ai-studio`, `web`, `playwright`, `launcher` | ⏳ Chờ User Test & Confirm | [178-ai-studio-long-prompt-insert-text-freeze.md](./178-ai-studio-long-prompt-insert-text-freeze.md) |
 | **177** | Lỗi Refresh model ChatGPT trên Windows (`<button disabled ...> element is not stable`) & dính mã ANSI trong banner lỗi | `chatgpt`, `web`, `models`, `cdp`, `windows` | ✅ Đã Confirm | [177-chatgpt-model-refresh-disabled-picker-timeout.md](./177-chatgpt-model-refresh-disabled-picker-timeout.md) |
 | **176** | AI Studio `403 Permission denied` dù đã có `Sec-CH-UA` (#175) do `window.chrome` rỗng (`[]`, thiếu `loadTimes`/`csi`/`app`) trên Electron | `ai-studio`, `launcher`, `electron` | ✅ Đã Confirm | [176-aistudio-403-empty-window-chrome-object.md](./176-aistudio-403-empty-window-chrome-object.md) |
 | **176** | Tắt âm thanh toàn bộ app 100% (kể cả tab chính) qua `AudioMuteController` & thêm nút bật/tắt trong Settings (`muteAllAudio`) | `launcher`, `electron`, `ui`, `speech` | ⏳ Chờ User Test & Confirm | [176-launcher-global-audio-mute-setting.md](./176-launcher-global-audio-mute-setting.md) |

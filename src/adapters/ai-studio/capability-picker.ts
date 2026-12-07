@@ -87,10 +87,20 @@ export const AI_STUDIO_DEFAULT_DISABLED_TOOLS: readonly AiStudioToolToggleSpec[]
 const TOOLS_EXPAND_BUTTON_SELECTOR = 'button[aria-label="Expand or collapse tools"]';
 const TOOLS_GROUP_HEADER_SELECTOR =
   '.settings-group-header:has(button[aria-label="Expand or collapse tools"]), .settings-group-header:has(.group-title:text-is("Tools"))';
-const RUN_SETTINGS_TOGGLE_SELECTORS = [
+
+export const AI_STUDIO_RUN_SETTINGS_TOGGLE_SELECTORS = [
+  "button.runsettings-toggle-button",
+  'button[aria-label="Toggle run settings panel"]',
   'button[aria-label="Toggle run settings"]',
+  'button[aria-label="Open run settings panel"]',
   'button[aria-label="Open run settings"]',
   'button[aria-label="Run settings"]',
+] as const;
+
+export const AI_STUDIO_RUN_SETTINGS_CLOSE_SELECTORS = [
+  'ms-right-side-panel button[aria-label="Close run settings panel"]',
+  'button[aria-label="Close run settings panel"]',
+  'ms-right-side-panel button[aria-label="Close"]',
 ] as const;
 
 const MODEL_SELECTOR_TRIGGERS = [
@@ -166,62 +176,92 @@ export class AiStudioCapabilityPicker {
     target: AiStudioCapabilityTarget,
   ): Promise<AiStudioCapabilityResult> {
     const cacheKey = `${target.remoteModelId}:${target.thinkingLevel}`;
-    const alreadyActiveModel = await this.isModelAlreadyActive(page, target);
-    if (this.appliedByPage.get(page) === cacheKey && alreadyActiveModel) {
-      if (this.toolsDisabledPages.has(page)) {
-        return { modelSelected: true, thinkingSelected: true, toolsDisabled: true };
+    let alreadyActiveModel = await this.isModelAlreadyActive(page, target);
+    if (
+      this.appliedByPage.get(page) === cacheKey &&
+      alreadyActiveModel &&
+      this.toolsDisabledPages.has(page)
+    ) {
+      return { modelSelected: true, thinkingSelected: true, toolsDisabled: true };
+    }
+
+    let openedRunSettingsPanel = false;
+    try {
+      if (!alreadyActiveModel) {
+        openedRunSettingsPanel = await this.ensureRunSettingsPanelOpen(page);
+        alreadyActiveModel = await this.isModelAlreadyActive(page, target);
       }
-      const toolsOutcome = await this.ensureToolsDisabled(page).catch(() => undefined);
+
+      if (this.appliedByPage.get(page) === cacheKey && alreadyActiveModel) {
+        if (
+          !openedRunSettingsPanel &&
+          !(await this.findVisibleTrigger(page)) &&
+          !(await this.hasAnyVisibleToolSwitch(page))
+        ) {
+          openedRunSettingsPanel = await this.ensureRunSettingsPanelOpen(page);
+        }
+        const toolsOutcome = await this.ensureToolsDisabled(page).catch(() => undefined);
+        return {
+          modelSelected: true,
+          thinkingSelected: true,
+          toolsDisabled: Boolean(toolsOutcome && toolsOutcome.failedTools.length === 0),
+          ...(toolsOutcome && toolsOutcome.disabledTools.length > 0
+            ? { disabledTools: toolsOutcome.disabledTools }
+            : {}),
+        };
+      }
+
+      const modelOutcome = alreadyActiveModel
+        ? { selected: true }
+        : await this.ensureModelSelected(page, target);
+
+      if (!modelOutcome.selected) {
+        return {
+          modelSelected: false,
+          thinkingSelected: false,
+          reason: modelOutcome.reason,
+        };
+      }
+
+      if (!alreadyActiveModel) {
+        // Đổi model trên AI Studio có thể reset các tool toggles mặc định về trạng thái bật.
+        this.toolsDisabledPages.delete(page);
+      } else if (
+        !openedRunSettingsPanel &&
+        !(await this.findVisibleTrigger(page)) &&
+        !this.toolsDisabledPages.has(page)
+      ) {
+        openedRunSettingsPanel = await this.ensureRunSettingsPanelOpen(page);
+      }
+
+      const thinkingSelected = await this.ensureThinkingLevel(
+        page,
+        target.thinkingLevel,
+      ).catch(() => false);
+
+      const toolsOutcome = this.toolsDisabledPages.has(page)
+        ? undefined
+        : await this.ensureToolsDisabled(page).catch(() => undefined);
+
+      if (thinkingSelected) {
+        this.appliedByPage.set(page, cacheKey);
+      }
       return {
         modelSelected: true,
-        thinkingSelected: true,
-        toolsDisabled: Boolean(toolsOutcome && toolsOutcome.failedTools.length === 0),
+        thinkingSelected,
+        toolsDisabled: Boolean(
+          this.toolsDisabledPages.has(page) ||
+            (toolsOutcome && toolsOutcome.failedTools.length === 0),
+        ),
         ...(toolsOutcome && toolsOutcome.disabledTools.length > 0
           ? { disabledTools: toolsOutcome.disabledTools }
           : {}),
       };
+    } finally {
+      if (openedRunSettingsPanel) {
+        await this.closeRunSettingsPanelIfOpened(page);
+      }
     }
-
-    const modelOutcome = alreadyActiveModel
-      ? { selected: true }
-      : await this.ensureModelSelected(page, target);
-
-    if (!modelOutcome.selected) {
-      return {
-        modelSelected: false,
-        thinkingSelected: false,
-        reason: modelOutcome.reason,
-      };
-    }
-
-    if (!alreadyActiveModel) {
-      // Đổi model trên AI Studio có thể reset các tool toggles mặc định về trạng thái bật.
-      this.toolsDisabledPages.delete(page);
-    }
-
-    const thinkingSelected = await this.ensureThinkingLevel(
-      page,
-      target.thinkingLevel,
-    ).catch(() => false);
-
-    const toolsOutcome = this.toolsDisabledPages.has(page)
-      ? undefined
-      : await this.ensureToolsDisabled(page).catch(() => undefined);
-
-    if (thinkingSelected) {
-      this.appliedByPage.set(page, cacheKey);
-    }
-    return {
-      modelSelected: true,
-      thinkingSelected,
-      toolsDisabled: Boolean(
-        this.toolsDisabledPages.has(page) ||
-          (toolsOutcome && toolsOutcome.failedTools.length === 0),
-      ),
-      ...(toolsOutcome && toolsOutcome.disabledTools.length > 0
-        ? { disabledTools: toolsOutcome.disabledTools }
-        : {}),
-    };
   }
 
   private async isModelAlreadyActive(
@@ -278,6 +318,56 @@ export class AiStudioCapabilityPicker {
         },
       )
       .catch(() => false);
+  }
+
+  private async ensureRunSettingsPanelOpen(page: Page): Promise<boolean> {
+    if (typeof page.locator !== "function") return false;
+    if (await this.findVisibleTrigger(page)) return false;
+
+    for (const toggleSel of AI_STUDIO_RUN_SETTINGS_TOGGLE_SELECTORS) {
+      const panelToggle = page.locator(toggleSel).first();
+      if (await panelToggle.isVisible().catch(() => false)) {
+        await this.clickLocatorSafely(panelToggle, 2_500);
+        await page
+          .locator(MODEL_SELECTOR_TRIGGERS.join(", "))
+          .first()
+          .waitFor({ state: "visible", timeout: 4_000 })
+          .catch(() => {});
+        await page.waitForTimeout?.(180);
+        return true;
+      }
+    }
+
+    await page
+      .locator(MODEL_SELECTOR_TRIGGERS.join(", "))
+      .first()
+      .waitFor({ state: "visible", timeout: 2_000 })
+      .catch(() => {});
+    return false;
+  }
+
+  private async closeRunSettingsPanelIfOpened(page: Page): Promise<void> {
+    if (typeof page.locator !== "function") return;
+    if (!(await this.findVisibleTrigger(page))) return;
+
+    for (const closeSel of AI_STUDIO_RUN_SETTINGS_CLOSE_SELECTORS) {
+      const closeBtn = page.locator(closeSel).first();
+      if (await closeBtn.isVisible().catch(() => false)) {
+        await this.clickLocatorSafely(closeBtn, 2_000);
+        await page.waitForTimeout?.(160);
+        return;
+      }
+    }
+
+    if (!(await this.findVisibleTrigger(page))) return;
+    for (const toggleSel of AI_STUDIO_RUN_SETTINGS_TOGGLE_SELECTORS) {
+      const panelToggle = page.locator(toggleSel).first();
+      if (await panelToggle.isVisible().catch(() => false)) {
+        await this.clickLocatorSafely(panelToggle, 2_000);
+        await page.waitForTimeout?.(160);
+        return;
+      }
+    }
   }
 
   private async findVisibleTrigger(page: Page) {
@@ -461,70 +551,71 @@ export class AiStudioCapabilityPicker {
       };
     }
 
-    await this.ensureToolsSectionVisible(page);
+    let openedByTools = false;
+    try {
+      openedByTools = await this.ensureToolsSectionVisible(page);
 
-    let checkedCount = 0;
-    const disabledTools: string[] = [];
-    const skippedDisabledTools: string[] = [];
-    const failedTools: string[] = [];
+      let checkedCount = 0;
+      const disabledTools: string[] = [];
+      const skippedDisabledTools: string[] = [];
+      const failedTools: string[] = [];
 
-    for (const tool of tools) {
-      const switchLoc = await this.findVisibleSwitch(page, tool.selectors);
-      if (!switchLoc) continue;
-      checkedCount += 1;
+      for (const tool of tools) {
+        const switchLoc = await this.findVisibleSwitch(page, tool.selectors);
+        if (!switchLoc) continue;
+        checkedCount += 1;
 
-      const isDisabled = await this.isSwitchControlDisabled(switchLoc);
-      if (isDisabled) {
-        skippedDisabledTools.push(tool.label);
-        continue;
+        const isDisabled = await this.isSwitchControlDisabled(switchLoc);
+        if (isDisabled) {
+          skippedDisabledTools.push(tool.label);
+          continue;
+        }
+
+        const checkedBefore = await this.isSwitchChecked(switchLoc);
+        if (!checkedBefore) continue;
+
+        let turnedOff = await this.clickToolSwitchOff(page, switchLoc);
+        if (!turnedOff) {
+          // Thử lại 1 lần nếu Angular Material vừa kịp nhận focus nhưng chưa đổi trạng thái
+          turnedOff = await this.clickToolSwitchOff(page, switchLoc);
+        }
+        if (turnedOff) {
+          disabledTools.push(tool.label);
+        } else {
+          failedTools.push(tool.label);
+        }
       }
 
-      const checkedBefore = await this.isSwitchChecked(switchLoc);
-      if (!checkedBefore) continue;
-
-      let turnedOff = await this.clickToolSwitchOff(page, switchLoc);
-      if (!turnedOff) {
-        // Thử lại 1 lần nếu Angular Material vừa kịp nhận focus nhưng chưa đổi trạng thái
-        turnedOff = await this.clickToolSwitchOff(page, switchLoc);
+      const toolsPanelFound = checkedCount > 0;
+      if (toolsPanelFound && failedTools.length === 0) {
+        this.toolsDisabledPages.add(page);
       }
-      if (turnedOff) {
-        disabledTools.push(tool.label);
-      } else {
-        failedTools.push(tool.label);
+
+      return {
+        toolsPanelFound,
+        checkedCount,
+        disabledTools,
+        skippedDisabledTools,
+        failedTools,
+      };
+    } finally {
+      if (openedByTools) {
+        await this.closeRunSettingsPanelIfOpened(page);
       }
     }
-
-    const toolsPanelFound = checkedCount > 0;
-    if (toolsPanelFound && failedTools.length === 0) {
-      this.toolsDisabledPages.add(page);
-    }
-
-    return {
-      toolsPanelFound,
-      checkedCount,
-      disabledTools,
-      skippedDisabledTools,
-      failedTools,
-    };
   }
 
-  private async ensureToolsSectionVisible(page: Page): Promise<void> {
+  private async ensureToolsSectionVisible(page: Page): Promise<boolean> {
     const hasAnyVisibleSwitch = await this.hasAnyVisibleToolSwitch(page);
-    if (hasAnyVisibleSwitch) return;
+    if (hasAnyVisibleSwitch) return false;
 
+    let openedPanel = false;
     const expandBtn = page.locator(TOOLS_EXPAND_BUTTON_SELECTOR).first();
     const headerLoc = page.locator(TOOLS_GROUP_HEADER_SELECTOR).first();
     const expandVisible = await expandBtn.isVisible().catch(() => false);
     if (!expandVisible) {
       // Trên viewport hẹp, sidebar Run settings có thể đang đóng trong drawer
-      for (const toggleSel of RUN_SETTINGS_TOGGLE_SELECTORS) {
-        const panelToggle = page.locator(toggleSel).first();
-        if (await panelToggle.isVisible().catch(() => false)) {
-          await this.clickLocatorSafely(panelToggle);
-          await page.waitForTimeout?.(220);
-          break;
-        }
-      }
+      openedPanel = await this.ensureRunSettingsPanelOpen(page);
     }
 
     if (await expandBtn.isVisible().catch(() => false)) {
@@ -537,6 +628,7 @@ export class AiStudioCapabilityPicker {
         await page.waitForTimeout?.(180);
       }
     }
+    return openedPanel;
   }
 
   private async hasAnyVisibleToolSwitch(page: Page): Promise<boolean> {

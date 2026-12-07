@@ -27,10 +27,13 @@ import {
 } from "./conversation-url";
 
 export {
+  AI_STUDIO_FAST_INSERT_CHAR_THRESHOLD,
+  AI_STUDIO_FAST_INSERT_LINE_THRESHOLD,
   AiStudioBrowserWorker,
   isAiStudioGenerationRequest,
   resolveAiStudioSubmitShortcut,
   selectPreferredAiStudioResponse,
+  shouldUseFastAiStudioDomInsert,
   type AiStudioBrowserRunOptions,
   type AiStudioTurnResult,
 } from "./ai-studio-browser-worker";

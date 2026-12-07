@@ -83,6 +83,34 @@ const URL_CONTEXT_NUDGE_DISMISS_SELECTOR =
   '.urlcontext-nudge button[mattooltip="Dismiss"], .urlcontext-nudge button:has-text("close")';
 const ANSWER_TURN_SELECTOR = `${AI_STUDIO_DOM_SELECTORS.modelTurnContainer}:not(:has(${AI_STUDIO_DOM_SELECTORS.thoughtPanel}))`;
 
+export const AI_STUDIO_FAST_INSERT_CHAR_THRESHOLD = 2_000;
+export const AI_STUDIO_FAST_INSERT_LINE_THRESHOLD = 40;
+
+/**
+ * Quyết định bỏ qua gõ/insertText qua CDP keyboard để bơm nguyên tử vào DOM `<textarea>`
+ * khi prompt dài hoặc có nhiều dòng (tránh treo Blink Editor & Angular `cdkTextareaAutosize`).
+ */
+export function shouldUseFastAiStudioDomInsert(promptText: string): boolean {
+  if (promptText.length > AI_STUDIO_FAST_INSERT_CHAR_THRESHOLD) return true;
+  let newlines = 0;
+  for (let i = 0; i < promptText.length; i += 1) {
+    if (promptText.charCodeAt(i) === 10) {
+      newlines += 1;
+      if (newlines >= AI_STUDIO_FAST_INSERT_LINE_THRESHOLD) return true;
+    }
+  }
+  return false;
+}
+
+function pickBotGuardPrimerChar(promptText: string): string {
+  for (const ch of promptText) {
+    if (ch !== "\r" && ch !== "\n") {
+      return ch;
+    }
+  }
+  return " ";
+}
+
 export function selectPreferredAiStudioResponse(
   copiedMarkdown: string | null,
   domMarkdown: string,
@@ -558,6 +586,54 @@ export class AiStudioBrowserWorker extends BaseWebBrowserWorker<
     return await this.domObserver.captureBaseline(page);
   }
 
+  private async setComposerValueViaDom(
+    page: Page,
+    promptText: string,
+  ): Promise<void> {
+    await page.evaluate(
+      ({ selector, value }) => {
+        const candidates = Array.from(
+          document.querySelectorAll<HTMLTextAreaElement>(selector),
+        );
+        const el =
+          candidates.find((node) => {
+            const rect = node.getBoundingClientRect();
+            const style = window.getComputedStyle(node);
+            return (
+              rect.width > 0 &&
+              rect.height > 0 &&
+              style.display !== "none" &&
+              style.visibility !== "hidden"
+            );
+          }) ?? candidates[0];
+        if (!el) return;
+        el.scrollIntoView({ block: "center" });
+        el.focus();
+        const setter = Object.getOwnPropertyDescriptor(
+          HTMLTextAreaElement.prototype,
+          "value",
+        )?.set;
+        if (setter) setter.call(el, value);
+        else el.value = value;
+        try {
+          el.setSelectionRange?.(value.length, value.length);
+        } catch {
+          // Bỏ qua nếu trình duyệt không cho đặt selection range
+        }
+        const inputEvent =
+          typeof InputEvent === "function"
+            ? new InputEvent("input", {
+                bubbles: true,
+                inputType: "insertFromPaste",
+              })
+            : new Event("input", { bubbles: true });
+        el.dispatchEvent(inputEvent);
+        el.dispatchEvent(new Event("change", { bubbles: true }));
+      },
+      { selector: AI_STUDIO_DOM_SELECTORS.composer, value: promptText },
+    );
+  }
+
   protected override async insertPrompt(
     page: Page,
     promptText: string,
@@ -591,64 +667,57 @@ export class AiStudioBrowserWorker extends BaseWebBrowserWorker<
     // Nhịp nghỉ tự nhiên sau khi focus trước khi điền prompt
     await humanPause(page, 260, 460, options.signal);
 
-    const typedNaturally = await typeHumanPrompt(
-      page,
-      composer,
-      promptText,
-      options.signal,
-    ).catch(() => false);
-    if (!typedNaturally) {
-      const fillTimeoutMs = promptText.length > 8_000 ? 4_000 : 8_000;
-      await composer.fill(promptText, { force: true, timeout: fillTimeoutMs }).catch(() => { });
-    }
-    const currentValue = await composer.inputValue().catch(() => "");
     const minAcceptableLen =
       promptText.length > 0 ? Math.max(1, Math.floor(promptText.length * 0.9)) : 0;
-    if (
-      promptText.length > 0 &&
-      (!currentValue || currentValue.length < minAcceptableLen)
-    ) {
-      if (typedNaturally) {
+
+    if (shouldUseFastAiStudioDomInsert(promptText)) {
+      if (typeof page.keyboard?.type === "function") {
+        const primerChar = pickBotGuardPrimerChar(promptText);
+        await page.keyboard.type(primerChar, { delay: 0 }).catch(() => {});
+        await humanPause(page, 50, 110, options.signal);
+      }
+
+      await this.setComposerValueViaDom(page, promptText);
+      const verifiedValue = await composer.inputValue().catch(() => "");
+      if (
+        promptText.trim().length > 0 &&
+        verifiedValue.length < minAcceptableLen
+      ) {
+        await this.setComposerValueViaDom(page, promptText);
+        const retryValue = await composer.inputValue().catch(() => "");
+        if (retryValue.trim().length === 0) {
+          throw new Error("[ai-studio-worker] Không thể điền nội dung vào ô nhập liệu AI Studio.");
+        }
+      }
+    } else {
+      const typedNaturally = await typeHumanPrompt(
+        page,
+        composer,
+        promptText,
+        options.signal,
+      ).catch(() => false);
+      if (!typedNaturally) {
         const fillTimeoutMs = promptText.length > 8_000 ? 4_000 : 8_000;
         await composer.fill(promptText, { force: true, timeout: fillTimeoutMs }).catch(() => { });
       }
-      const afterFill = typedNaturally ? await composer.inputValue().catch(() => "") : currentValue;
-      if (!afterFill || afterFill.length < minAcceptableLen) {
-        await page.evaluate(
-        ({ selector, value }) => {
-          const candidates = Array.from(
-            document.querySelectorAll<HTMLTextAreaElement>(selector),
-          );
-          const el =
-            candidates.find((node) => {
-              const rect = node.getBoundingClientRect();
-              const style = window.getComputedStyle(node);
-              return (
-                rect.width > 0 &&
-                rect.height > 0 &&
-                style.display !== "none" &&
-                style.visibility !== "hidden"
-              );
-            }) ?? candidates[0];
-          if (!el) return;
-          el.scrollIntoView({ block: "center" });
-          el.focus();
-          const setter = Object.getOwnPropertyDescriptor(
-            HTMLTextAreaElement.prototype,
-            "value",
-          )?.set;
-          if (setter) setter.call(el, value);
-          else el.value = value;
-          el.dispatchEvent(new Event("input", { bubbles: true }));
-          el.dispatchEvent(new Event("change", { bubbles: true }));
-        },
-        { selector: AI_STUDIO_DOM_SELECTORS.composer, value: promptText },
-      );
-      }
+      const currentValue = await composer.inputValue().catch(() => "");
+      if (
+        promptText.length > 0 &&
+        (!currentValue || currentValue.length < minAcceptableLen)
+      ) {
+        if (typedNaturally) {
+          const fillTimeoutMs = promptText.length > 8_000 ? 4_000 : 8_000;
+          await composer.fill(promptText, { force: true, timeout: fillTimeoutMs }).catch(() => { });
+        }
+        const afterFill = typedNaturally ? await composer.inputValue().catch(() => "") : currentValue;
+        if (!afterFill || afterFill.length < minAcceptableLen) {
+          await this.setComposerValueViaDom(page, promptText);
+        }
 
-      const verifiedValue = await composer.inputValue().catch(() => "");
-      if (promptText.trim().length > 0 && verifiedValue.trim().length === 0) {
-        throw new Error("[ai-studio-worker] Không thể điền nội dung vào ô nhập liệu AI Studio.");
+        const verifiedValue = await composer.inputValue().catch(() => "");
+        if (promptText.trim().length > 0 && verifiedValue.trim().length === 0) {
+          throw new Error("[ai-studio-worker] Không thể điền nội dung vào ô nhập liệu AI Studio.");
+        }
       }
     }
 
