@@ -1,0 +1,17 @@
+# 182: Lỗi `Browser turn had no observable activity for 60000ms` khi Gemini đang Thinking / Prompt dài (`rp_112a5f44`)
+
+> **Trạng thái:** ⏳ Chờ User Test & Confirm  
+> **Providers:** `gemini`, `web`, `browser`, `diagnostics`  
+> **Keywords:** `BROWSER_IDLE_TIMEOUT`, `BrowserIdleTimeoutError`, `60000ms`, `resolveGeneratingStallTimeoutMs`, `thoughtActivitySignature`, `thinkingActivity`, `Hydrogen High`, `RAW_V2`, `rp_112a5f44`
+
+## ⚡ TL;DR
+1. **Triệu chứng:** Khi gửi prompt dài (~17.8k ký tự) qua `gemini` (`gemini/4-hydrogen`, `reasoning: "high"`, `/v2/responses` `RAW_V2`), Gemini đang suy nghĩ trên UI nhưng worker vẫn bị ngắt sau 60 giây với lỗi `Browser turn had no observable activity for 60000ms` (`BROWSER_IDLE_TIMEOUT`, `rp_112a5f44-8b77-4fe7-a76f-54f1867d9678`).
+2. **Nguyên nhân gốc rễ:** (a) `GeminiDomObserver.captureStatus()` chỉ đo `lightweightLength` của `.markdown-main-panel`, không theo dõi tiến trình thinking nằm ngoài panel nên `activityKey` đóng băng ở `0`; (b) chế độ non-streaming (`RAW_V2`) đi fast-path trả `observation.text = ""` khiến nhánh `120_000ms` trong `resolveGeneratingStallTimeoutMs()` trở thành dead code; (c) ngưỡng cứng `60_000ms` bỏ qua `reasoning: "high"`, `prompt.length` và trạng thái thinking.
+3. **Cách sửa:** Tách `GEMINI_SELECTORS.thinkingActivity`, bổ sung `isThinking` + `thoughtActivitySignature` (hash FNV-1a) + `observedTextLength` vào `GeminiDomObserver` để cập nhật `activityKey` khi thinking đổi, và nâng cấp `GeminiBrowserWorker.resolveGeneratingStallTimeoutMs(observation, options)` phân tầng `120s / 180s / 300s` (tôn trọng `options.idleTimeoutMs` nếu lớn hơn).
+
+## Thay đổi chính
+- [src/adapters/gemini/selectors.ts](../../src/adapters/gemini/selectors.ts): Thêm `thinkingActivity` tách biệt khỏi `thinkingContainers` (giữ nguyên selector strip khỏi câu trả lời cuối).
+- [src/adapters/gemini/gemini-dom-observer.ts](../../src/adapters/gemini/gemini-dom-observer.ts): Tách `answerPanel` để không tính nhầm text thinking vào `lightweightLength`; đo `isThinking` và `thoughtActivitySignature` (kèm fallback khi `answerPanel` chưa mount) trên cả nhánh `!latestResponse`, fast-path và full capture; xuất `observedTextLength`, `isThinking` và gắn `thought:${thoughtSignature}` vào `activityKey`.
+- [src/adapters/gemini/gemini-browser-worker.ts](../../src/adapters/gemini/gemini-browser-worker.ts): `resolveGeneratingStallTimeoutMs(observation, options)` kiểm tra `text` hoặc `observedTextLength`, `isThinking`, `reasoning === "high"` và `prompt.length >= 8_000` để chọn ngưỡng `120_000ms` (không hoạt động), `180_000ms` (đã có text / đang thinking / prompt dài), hoặc `300_000ms` (`reasoning: "high"` hoặc thinking với prompt dài khi chưa ra chữ).
+- [tests/gemini-browser-worker.test.ts](../../tests/gemini-browser-worker.test.ts): Cập nhật và bổ sung unit tests cho `resolveGeneratingStallTimeoutMs`, `thoughtActivitySignature` cùng độ dài khác nội dung, `observedTextLength` fast-path và chu kỳ thinking > 120s không bị timeout.
+- **Kiểm chứng:** `bun test tests/gemini-browser-worker.test.ts` (`21 pass, 0 fail`); `bun run check:architecture` (`0 cycles`, `4 pass, 0 fail`); `bun run verify` (`exit code 0`, toàn bộ isolated test suites + `launcher:typecheck` + `launcher:build` + `build-runtime-bundle` pass); `bun run typecheck` (`0` lỗi ở `src/` và `tests/gemini-browser-worker.test.ts`, còn 1 lỗi pre-existing tại `tests/release-runner-recovery.test.ts:6`).

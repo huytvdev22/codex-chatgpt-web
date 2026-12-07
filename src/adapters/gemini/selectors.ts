@@ -85,6 +85,16 @@ export const GEMINI_SELECTORS = {
   assistantMessage:
     "model-response message-content .markdown-main-panel, model-response message-content, message-content .markdown-main-panel",
   thinkingContainers: "thinking-overlay, model-thoughts, .thoughts-container",
+  thinkingActivity: [
+    "thinking-overlay",
+    "model-thoughts",
+    ".thoughts-container",
+    ".thoughts-header",
+    '[data-test-id="thoughts-header"]',
+    '[data-test-id*="thought" i]',
+    "pending-response",
+    "processing-state",
+  ].join(", "),
 
   /** Khối code block & các nút Copy */
   codeBlock: "code-block, pre",

@@ -58,6 +58,11 @@ export interface GeminiTurnResult extends BaseBrowserTurnResult {
   conversationId?: string;
 }
 
+const GEMINI_STALL_NO_ACTIVITY_MS = 120_000;
+const GEMINI_STALL_ACTIVE_MS = 180_000;
+const GEMINI_STALL_DEEP_THINKING_MS = 300_000;
+const GEMINI_LONG_PROMPT_THRESHOLD_CHARS = 8_000;
+
 /**
  * Worker Playwright điều khiển giao diện Gemini Web (`gemini.google.com`)
  * kế thừa khung Template Method từ `BaseWebBrowserWorker`.
@@ -322,11 +327,33 @@ export class GeminiBrowserWorker extends BaseWebBrowserWorker<
 
   protected override resolveGeneratingStallTimeoutMs(
     observation: GeminiResponseObservation,
+    options?: GeminiBrowserRunOptions,
   ): number | undefined {
     if (!observation.isGenerating) return undefined;
-    // Khi nút Stop kẹt nhưng hoàn toàn chưa có ký tự nào -> ngắt sớm sau 60s thay vì treo 300s.
-    // Nếu đã có nội dung nhưng đứng im hoàn toàn quá 120s -> ngắt và cứu phần text đã có.
-    return observation.text.trim().length === 0 ? 60_000 : 120_000;
+    const hasAnswerText =
+      observation.text.trim().length > 0 ||
+      (observation.observedTextLength ?? 0) > 0;
+    const isHighReasoning =
+      (options?.reasoning || "").trim().toLowerCase() === "high";
+    const isLongPrompt =
+      (options?.prompt?.length ?? 0) >= GEMINI_LONG_PROMPT_THRESHOLD_CHARS;
+    const isThinking = observation.isThinking === true;
+
+    let stallTimeoutMs = GEMINI_STALL_NO_ACTIVITY_MS;
+    if (!hasAnswerText && (isHighReasoning || (isThinking && isLongPrompt))) {
+      stallTimeoutMs = GEMINI_STALL_DEEP_THINKING_MS;
+    } else if (hasAnswerText || isThinking || isLongPrompt) {
+      stallTimeoutMs = GEMINI_STALL_ACTIVE_MS;
+    }
+
+    if (
+      typeof options?.idleTimeoutMs === "number" &&
+      Number.isFinite(options.idleTimeoutMs) &&
+      options.idleTimeoutMs > stallTimeoutMs
+    ) {
+      return options.idleTimeoutMs;
+    }
+    return stallTimeoutMs;
   }
 
   protected override onWaitTimeout(

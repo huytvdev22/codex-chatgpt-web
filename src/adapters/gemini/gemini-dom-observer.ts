@@ -41,12 +41,16 @@ export interface GeminiDomStatus {
   rawText: string;
   singleCodeBlockText: string | null;
   lightweightLength?: number;
+  isThinking?: boolean;
+  thoughtActivitySignature?: string;
   detectedWebError?: string;
 }
 
 export interface GeminiResponseObservation extends BrowserObservation {
   responseId?: string;
   hasCopyControl: boolean;
+  observedTextLength?: number;
+  isThinking?: boolean;
   timedOut: boolean;
 }
 
@@ -112,6 +116,59 @@ export class GeminiDomObserver {
           if (rect.width <= 0 || rect.height <= 0) return false;
           const style = window.getComputedStyle(el);
           return style.display !== "none" && style.visibility !== "hidden";
+        };
+
+        const hashText = (input: string): string => {
+          let hash = 0x811c9dc5;
+          for (let i = 0; i < input.length; i += 1) {
+            hash ^= input.charCodeAt(i);
+            hash = Math.imul(hash, 0x01000193);
+          }
+          return (hash >>> 0).toString(16);
+        };
+
+        const collectThinkingMetrics = (
+          root: ParentNode,
+          excludedContainers?: Set<HTMLElement>,
+          answerRoot?: HTMLElement | null,
+        ): { combinedText: string; hasVisibleNode: boolean } => {
+          const seenTexts = new Set<string>();
+          const parts: string[] = [];
+          let hasVisibleNode = false;
+          for (const node of root.querySelectorAll<HTMLElement>(
+            selectors.thinkingActivity,
+          )) {
+            if (excludedContainers) {
+              const ownerResponse = node.closest<HTMLElement>(
+                selectors.assistantResponse,
+              );
+              if (ownerResponse && excludedContainers.has(ownerResponse)) {
+                continue;
+              }
+            }
+            if (
+              answerRoot &&
+              answerRoot.contains(node) &&
+              !node.matches(selectors.thinkingContainers) &&
+              !node.closest(selectors.thinkingContainers)
+            ) {
+              continue;
+            }
+            if (isElementVisible(node)) {
+              hasVisibleNode = true;
+            }
+            const normalized = (node.textContent || "")
+              .replace(/\s+/g, " ")
+              .trim();
+            if (normalized && !seenTexts.has(normalized)) {
+              seenTexts.add(normalized);
+              parts.push(normalized);
+            }
+          }
+          return {
+            combinedText: parts.join(" | "),
+            hasVisibleNode,
+          };
         };
 
         const readBannerText = (banner: HTMLElement): string => {
@@ -221,6 +278,59 @@ export class GeminiDomObserver {
           return style.display !== "none" && style.visibility !== "hidden";
         };
 
+        const hashText = (input: string): string => {
+          let hash = 0x811c9dc5;
+          for (let i = 0; i < input.length; i += 1) {
+            hash ^= input.charCodeAt(i);
+            hash = Math.imul(hash, 0x01000193);
+          }
+          return (hash >>> 0).toString(16);
+        };
+
+        const collectThinkingMetrics = (
+          root: ParentNode,
+          excludedContainers?: Set<HTMLElement>,
+          answerRoot?: HTMLElement | null,
+        ): { combinedText: string; hasVisibleNode: boolean } => {
+          const seenTexts = new Set<string>();
+          const parts: string[] = [];
+          let hasVisibleNode = false;
+          for (const node of root.querySelectorAll<HTMLElement>(
+            selectors.thinkingActivity,
+          )) {
+            if (excludedContainers) {
+              const ownerResponse = node.closest<HTMLElement>(
+                selectors.assistantResponse,
+              );
+              if (ownerResponse && excludedContainers.has(ownerResponse)) {
+                continue;
+              }
+            }
+            if (
+              answerRoot &&
+              answerRoot.contains(node) &&
+              !node.matches(selectors.thinkingContainers) &&
+              !node.closest(selectors.thinkingContainers)
+            ) {
+              continue;
+            }
+            if (isElementVisible(node)) {
+              hasVisibleNode = true;
+            }
+            const normalized = (node.textContent || "")
+              .replace(/\s+/g, " ")
+              .trim();
+            if (normalized && !seenTexts.has(normalized)) {
+              seenTexts.add(normalized);
+              parts.push(normalized);
+            }
+          }
+          return {
+            combinedText: parts.join(" | "),
+            hasVisibleNode,
+          };
+        };
+
         const stopVisible = Array.from(
           document.querySelectorAll(selectors.stopButton),
         ).some(isElementVisible);
@@ -299,6 +409,25 @@ export class GeminiDomObserver {
         }
 
         if (!latestResponse) {
+          let isThinking = false;
+          let thoughtActivitySignature = "";
+          if (stopVisible) {
+            const knownResponses = new Set(
+              responses.filter((resp, index) => {
+                const respPanel = resp.querySelector<HTMLElement>(
+                  ".markdown-main-panel",
+                );
+                const respId = respPanel?.id;
+                return respId ? knownIds.has(respId) : index < baselineCount;
+              }),
+            );
+            const thinking = collectThinkingMetrics(document, knownResponses);
+            thoughtActivitySignature = thinking.combinedText
+              ? `${thinking.combinedText.length}:${hashText(thinking.combinedText)}`
+              : "";
+            isThinking =
+              thinking.hasVisibleNode || thinking.combinedText.length > 0;
+          }
           return {
             isGenerating: stopVisible,
             isBusy: false,
@@ -308,16 +437,17 @@ export class GeminiDomObserver {
             rawText: "",
             singleCodeBlockText: null,
             lightweightLength: 0,
+            isThinking,
+            thoughtActivitySignature,
             detectedWebError,
           };
         }
 
-        const panel =
+        const answerPanel =
           latestResponse.querySelector<HTMLElement>(
             "message-content .markdown-main-panel",
-          ) ||
-          latestResponse.querySelector<HTMLElement>("message-content") ||
-          latestResponse;
+          ) || latestResponse.querySelector<HTMLElement>("message-content");
+        const panel = answerPanel || latestResponse;
         const responseId = panel.id || undefined;
         const isBusy = panel.getAttribute("aria-busy") === "true";
         const isGenerating = stopVisible || isBusy;
@@ -328,7 +458,32 @@ export class GeminiDomObserver {
             latestResponse.querySelector(selectors.copyCodeButton),
         );
 
-        const lightweightLength = (panel.textContent || "").trim().length;
+        const lightweightLength = answerPanel
+          ? (answerPanel.textContent || "").trim().length
+          : isGenerating
+            ? 0
+            : (panel.textContent || "").trim().length;
+
+        const thinking = collectThinkingMetrics(
+          latestResponse,
+          undefined,
+          answerPanel,
+        );
+        let combinedThinkingText = thinking.combinedText;
+        if (isGenerating && lightweightLength === 0 && !combinedThinkingText) {
+          combinedThinkingText = (latestResponse.textContent || "")
+            .replace(/\s+/g, " ")
+            .trim();
+        }
+        const thoughtActivitySignature = combinedThinkingText
+          ? `${combinedThinkingText.length}:${hashText(combinedThinkingText)}`
+          : "";
+        const isThinking = Boolean(
+          isGenerating &&
+            (thinking.hasVisibleNode ||
+              (lightweightLength === 0 && combinedThinkingText.length > 0)),
+        );
+
         if (isGenerating && !captureFullWhileGenerating) {
           return {
             isGenerating: true,
@@ -340,6 +495,8 @@ export class GeminiDomObserver {
             rawText: "",
             singleCodeBlockText: null,
             lightweightLength,
+            isThinking,
+            thoughtActivitySignature,
             detectedWebError,
           };
         }
@@ -401,6 +558,8 @@ export class GeminiDomObserver {
           rawText,
           singleCodeBlockText,
           lightweightLength,
+          isThinking,
+          thoughtActivitySignature,
           detectedWebError,
         };
       },
@@ -483,6 +642,8 @@ export class GeminiDomObserver {
       baseline.stableCount >= (baseline.hasSeenGenerating ? 4 : 8);
 
     const observedLen = normalizedText.length || status.lightweightLength || 0;
+    const isThinking = Boolean(effectiveGenerating && status.isThinking);
+    const thoughtSignature = status.thoughtActivitySignature || "";
 
     return {
       text: normalizedText,
@@ -490,6 +651,8 @@ export class GeminiDomObserver {
       isCompleted: completedWithCopy || completedByStability,
       responseId: status.responseId,
       hasCopyControl: status.hasCopyControl,
+      observedTextLength: observedLen,
+      isThinking,
       timedOut: false,
       activityKey: [
         status.responseId ||
@@ -499,6 +662,7 @@ export class GeminiDomObserver {
         effectiveGenerating,
         status.hasCopyControl,
         observedLen,
+        ...(thoughtSignature ? [`thought:${thoughtSignature}`] : []),
       ].join(":"),
     };
   }

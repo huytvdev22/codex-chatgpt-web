@@ -24,8 +24,9 @@ class TestableGeminiWorker extends GeminiBrowserWorker {
 
   public callResolveGeneratingStallTimeoutMs(
     observation: Parameters<GeminiBrowserWorker["resolveGeneratingStallTimeoutMs"]>[0],
+    options?: Parameters<GeminiBrowserWorker["resolveGeneratingStallTimeoutMs"]>[1],
   ): number | undefined {
-    return this.resolveGeneratingStallTimeoutMs(observation);
+    return this.resolveGeneratingStallTimeoutMs(observation, options);
   }
 
   public async callWaitForCompletion(
@@ -242,18 +243,36 @@ describe("GeminiBrowserWorker, DomObserver & ClipboardSalvage", () => {
     expect(evaluateCalled).toBe(true);
   });
 
-  test("resolveGeneratingStallTimeoutMs áp giới hạn 60s khi kẹt không có text và 120s khi đang có text", () => {
+  test("resolveGeneratingStallTimeoutMs phân tầng ngưỡng theo ngữ cảnh text, thinking, reasoning và độ dài prompt", () => {
     const worker = new TestableGeminiWorker();
 
     expect(
-      worker.callResolveGeneratingStallTimeoutMs({
-        isGenerating: true,
-        isCompleted: false,
-        text: "   \n",
-        hasCopyControl: false,
-        timedOut: false,
-      }),
-    ).toBe(60_000);
+      worker.callResolveGeneratingStallTimeoutMs(
+        {
+          isGenerating: true,
+          isCompleted: false,
+          text: "   \n",
+          hasCopyControl: false,
+          timedOut: false,
+        },
+        { prompt: "short prompt", onChunk: () => {} },
+      ),
+    ).toBe(120_000);
+
+    // Non-stream fast-path: text rỗng nhưng đã có observedTextLength > 0
+    expect(
+      worker.callResolveGeneratingStallTimeoutMs(
+        {
+          isGenerating: true,
+          isCompleted: false,
+          text: "",
+          observedTextLength: 150,
+          hasCopyControl: false,
+          timedOut: false,
+        },
+        { prompt: "short prompt", onChunk: () => {} },
+      ),
+    ).toBe(180_000);
 
     expect(
       worker.callResolveGeneratingStallTimeoutMs({
@@ -263,7 +282,62 @@ describe("GeminiBrowserWorker, DomObserver & ClipboardSalvage", () => {
         hasCopyControl: false,
         timedOut: false,
       }),
-    ).toBe(120_000);
+    ).toBe(180_000);
+
+    expect(
+      worker.callResolveGeneratingStallTimeoutMs(
+        {
+          isGenerating: true,
+          isCompleted: false,
+          text: "",
+          isThinking: true,
+          hasCopyControl: false,
+          timedOut: false,
+        },
+        { prompt: "short prompt", onChunk: () => {} },
+      ),
+    ).toBe(180_000);
+
+    expect(
+      worker.callResolveGeneratingStallTimeoutMs(
+        {
+          isGenerating: true,
+          isCompleted: false,
+          text: "",
+          hasCopyControl: false,
+          timedOut: false,
+        },
+        { prompt: "short prompt", reasoning: "high", onChunk: () => {} },
+      ),
+    ).toBe(300_000);
+
+    expect(
+      worker.callResolveGeneratingStallTimeoutMs(
+        {
+          isGenerating: true,
+          isCompleted: false,
+          text: "",
+          isThinking: true,
+          hasCopyControl: false,
+          timedOut: false,
+        },
+        { prompt: "x".repeat(8_000), onChunk: () => {} },
+      ),
+    ).toBe(300_000);
+
+    expect(
+      worker.callResolveGeneratingStallTimeoutMs(
+        {
+          isGenerating: true,
+          isCompleted: false,
+          text: "",
+          isThinking: true,
+          hasCopyControl: false,
+          timedOut: false,
+        },
+        { prompt: "short prompt", idleTimeoutMs: 420_000, onChunk: () => {} },
+      ),
+    ).toBe(420_000);
 
     expect(
       worker.callResolveGeneratingStallTimeoutMs({
@@ -276,7 +350,7 @@ describe("GeminiBrowserWorker, DomObserver & ClipboardSalvage", () => {
     ).toBeUndefined();
   });
 
-  test("waitForCompletion tự ngắt sớm sau 60s khi Gemini kẹt isGenerating=true mà không có text mới", async () => {
+  test("waitForCompletion tự ngắt sớm sau 120s khi Gemini kẹt isGenerating=true mà không có hoạt động mới", async () => {
     class StalledGeminiWorker extends TestableGeminiWorker {
       protected override async beforeObserveResponse(): Promise<void> {}
 
@@ -304,7 +378,7 @@ describe("GeminiBrowserWorker, DomObserver & ClipboardSalvage", () => {
 
     const fakePage = {
       waitForTimeout: async () => {
-        now += 35_000;
+        now += 65_000;
       },
     } as unknown as Page;
 
@@ -1095,5 +1169,170 @@ describe("GeminiBrowserWorker, DomObserver & ClipboardSalvage", () => {
     ).rejects.toThrow(/\[Gemini Web Error\] Limit reached\. Resets at 14:36/);
 
     expect(insertedPrompt).toBe(false);
+  });
+
+  test("GeminiDomObserver.applyStatus cập nhật activityKey theo thoughtActivitySignature và giữ observedTextLength khi non-stream", () => {
+    const observer = new GeminiDomObserver();
+    const state = observer.createRuntimeState();
+    const baseline: GeminiResponseBaseline = {
+      responseIds: [],
+      responseCount: 0,
+      initialLatestText: "",
+      previousLatestText: "",
+      hasSeenGenerating: false,
+      stableCount: 0,
+    };
+
+    const step1 = observer.applyStatus(state, baseline, {
+      isGenerating: true,
+      isBusy: false,
+      hasNewResponse: true,
+      responseId: "resp-1",
+      hasCopyControl: false,
+      rawHtml: "",
+      rawText: "",
+      singleCodeBlockText: null,
+      lightweightLength: 0,
+      isThinking: true,
+      thoughtActivitySignature: "10:aaaa1111",
+    });
+    expect(step1.isThinking).toBe(true);
+    expect(step1.observedTextLength).toBe(0);
+    expect(step1.activityKey).toContain("thought:10:aaaa1111");
+
+    // 2 dòng thinking có cùng độ dài (10) nhưng hash nội dung khác nhau vẫn đổi activityKey
+    const step2 = observer.applyStatus(state, baseline, {
+      isGenerating: true,
+      isBusy: false,
+      hasNewResponse: true,
+      responseId: "resp-1",
+      hasCopyControl: false,
+      rawHtml: "",
+      rawText: "",
+      singleCodeBlockText: null,
+      lightweightLength: 0,
+      isThinking: true,
+      thoughtActivitySignature: "10:bbbb2222",
+    });
+    expect(step2.activityKey).not.toBe(step1.activityKey);
+
+    // Khi non-stream fast-path bắt đầu sinh answer text (rawHtml="", lightweightLength=240)
+    const step3 = observer.applyStatus(state, baseline, {
+      isGenerating: true,
+      isBusy: true,
+      hasNewResponse: true,
+      responseId: "resp-1",
+      hasCopyControl: false,
+      rawHtml: "",
+      rawText: "",
+      singleCodeBlockText: null,
+      lightweightLength: 240,
+      isThinking: false,
+      thoughtActivitySignature: "",
+    });
+    expect(step3.text).toBe("");
+    expect(step3.observedTextLength).toBe(240);
+    expect(step3.isThinking).toBe(false);
+    expect(step3.activityKey).not.toBe(step2.activityKey);
+  });
+
+  test("waitForCompletion không timeout khi Gemini đang thinking kéo dài hơn 120s nhưng cập nhật thoughtActivitySignature liên tục", async () => {
+    const observations: Array<Awaited<ReturnType<GeminiBrowserWorker["observeResponse"]>>> = [
+      {
+        isGenerating: true,
+        isCompleted: false,
+        text: "",
+        observedTextLength: 0,
+        isThinking: true,
+        hasCopyControl: false,
+        timedOut: false,
+        activityKey: "new-response:true:false:0:thought:30:1111",
+      },
+      {
+        isGenerating: true,
+        isCompleted: false,
+        text: "",
+        observedTextLength: 0,
+        isThinking: true,
+        hasCopyControl: false,
+        timedOut: false,
+        activityKey: "new-response:true:false:0:thought:34:2222",
+      },
+      {
+        isGenerating: true,
+        isCompleted: false,
+        text: "",
+        observedTextLength: 0,
+        isThinking: true,
+        hasCopyControl: false,
+        timedOut: false,
+        activityKey: "new-response:true:false:0:thought:41:3333",
+      },
+      {
+        isGenerating: true,
+        isCompleted: false,
+        text: "",
+        observedTextLength: 0,
+        isThinking: true,
+        hasCopyControl: false,
+        timedOut: false,
+        activityKey: "new-response:true:false:0:thought:48:4444",
+      },
+      {
+        isGenerating: false,
+        isCompleted: true,
+        text: "DONE_AFTER_THINKING",
+        observedTextLength: 19,
+        isThinking: false,
+        hasCopyControl: true,
+        timedOut: false,
+        activityKey: "resp-1:false:true:19",
+      },
+    ];
+
+    class ThinkingGeminiWorker extends TestableGeminiWorker {
+      private idx = 0;
+      protected override async beforeObserveResponse(): Promise<void> {}
+      protected override async observeResponse() {
+        const current = observations[Math.min(this.idx, observations.length - 1)]!;
+        this.idx += 1;
+        return current;
+      }
+    }
+
+    const worker = new ThinkingGeminiWorker();
+    let now = 1_000;
+    const realDateNow = Date.now;
+    Date.now = () => now;
+
+    const fakePage = {
+      waitForTimeout: async () => {
+        // Tổng thời gian thinking = 4 * 50s = 200s (> 120s), mỗi nhịp đổi thought signature
+        now += 50_000;
+      },
+    } as unknown as Page;
+
+    try {
+      const result = await worker.callWaitForCompletion(
+        fakePage,
+        {
+          responseIds: [],
+          responseCount: 0,
+          initialLatestText: "",
+          previousLatestText: "",
+          hasSeenGenerating: false,
+          stableCount: 0,
+        },
+        {
+          prompt: "long prompt",
+          reasoning: "high",
+          onChunk: () => {},
+        },
+      );
+      expect(result.isCompleted).toBe(true);
+      expect(result.text).toBe("DONE_AFTER_THINKING");
+    } finally {
+      Date.now = realDateNow;
+    }
   });
 });
