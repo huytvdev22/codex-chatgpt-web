@@ -59,8 +59,33 @@ export interface GeminiObserverRuntimeState {
   pendingStatus: GeminiDomStatus | null;
 }
 
+const GEMINI_LIMIT_REACHED_REGEX =
+  /\blimit\s+reached\b|\blimit\s+resets\b|you['’]ve\s+reached.*limit|đạt\s+đến\s+giới\s+hạn|đã\s+đạt\s+giới\s+hạn|hết\s+hạn\s+mức/i;
+
+/**
+ * Nhận diện thông báo hết hạn mức trên Gemini Web (`Limit reached. Resets at 14:36`,
+ * `Limit reached · Resets at 14:36`, `Limit resets 7 Dec, 14:36`...).
+ * Chỉ khớp văn bản ngắn không chứa code block hay `<webResponse>` / `<tool_call>`.
+ */
+export function detectGeminiLimitReachedError(rawText: string): string {
+  const normalized = rawText
+    .replace(/\s+/g, " ")
+    .replace(/\s+(?:See\s+usage|Xem\s+mức\s+sử\s+dụng)\.?$/i, "")
+    .trim();
+  if (
+    !normalized ||
+    normalized.length > 400 ||
+    normalized.includes("<webResponse") ||
+    normalized.includes("<tool_call") ||
+    normalized.includes("```")
+  ) {
+    return "";
+  }
+  return GEMINI_LIMIT_REACHED_REGEX.test(normalized) ? normalized : "";
+}
+
 const GEMINI_WEB_ERROR_REGEX =
-  /something went wrong|you['’]ve reached.*limit|rate limit|too many requests|try again later|network error|session has expired|couldn['’]t generate|unavailable|đã xảy ra lỗi|đạt đến giới hạn|quá nhiều yêu cầu|thử lại sau|lỗi mạng|phiên đã hết hạn|không thể tạo/i;
+  /something went wrong|limit reached|limit resets|you['’]ve reached.*limit|rate limit|too many requests|try again later|network error|session has expired|couldn['’]t generate|unavailable|đã xảy ra lỗi|đạt đến giới hạn|đã đạt giới hạn|hết hạn mức|quá nhiều yêu cầu|thử lại sau|lỗi mạng|phiên đã hết hạn|không thể tạo/i;
 
 /**
  * Quan sát DOM câu trả lời trên Gemini Web (`gemini.google.com`):
@@ -77,6 +102,61 @@ export class GeminiDomObserver {
       lastStreamSnapshotAt: 0,
       pendingStatus: null,
     };
+  }
+
+  public async detectVisibleLimitError(page: Page): Promise<string> {
+    const candidate = await page
+      .evaluate((selectors) => {
+        const isElementVisible = (el: Element): boolean => {
+          const rect = el.getBoundingClientRect();
+          if (rect.width <= 0 || rect.height <= 0) return false;
+          const style = window.getComputedStyle(el);
+          return style.display !== "none" && style.visibility !== "hidden";
+        };
+
+        const readBannerText = (banner: HTMLElement): string => {
+          const sr = banner
+            .querySelector<HTMLElement>(selectors.usageLimitBannerSrText)
+            ?.textContent?.trim();
+          if (sr) return sr;
+          const visual = banner
+            .querySelector<HTMLElement>(selectors.usageLimitBannerText)
+            ?.textContent?.trim();
+          if (visual) return visual;
+          return (banner.innerText || banner.textContent || "").trim();
+        };
+
+        const limitPattern =
+          /\blimit\s+reached\b|\blimit\s+resets\b|you['’]ve\s+reached.*limit|đạt\s+đến\s+giới\s+hạn|đã\s+đạt\s+giới\s+hạn|hết\s+hạn\s+mức/i;
+
+        for (const banner of document.querySelectorAll<HTMLElement>(
+          selectors.usageLimitBanner,
+        )) {
+          if (!isElementVisible(banner)) continue;
+          const text = readBannerText(banner).replace(/\s+/g, " ").trim();
+          if (text && limitPattern.test(text)) {
+            return text.slice(0, 400);
+          }
+        }
+
+        for (const banner of document.querySelectorAll<HTMLElement>(
+          selectors.errorBanner,
+        )) {
+          if (banner.closest(selectors.assistantResponse)) continue;
+          if (!isElementVisible(banner)) continue;
+          const text = (banner.innerText || banner.textContent || "")
+            .replace(/\s+/g, " ")
+            .trim();
+          if (text && limitPattern.test(text)) {
+            return text.slice(0, 400);
+          }
+        }
+
+        return "";
+      }, GEMINI_SELECTORS)
+      .catch(() => "");
+
+    return detectGeminiLimitReachedError(candidate || "");
   }
 
   public async captureBaseline(page: Page): Promise<GeminiResponseBaseline> {
@@ -170,21 +250,51 @@ export class GeminiDomObserver {
           }
         }
 
+        const readUsageBannerText = (banner: HTMLElement): string => {
+          const sr = banner
+            .querySelector<HTMLElement>(selectors.usageLimitBannerSrText)
+            ?.textContent?.trim();
+          if (sr) return sr;
+          const visual = banner
+            .querySelector<HTMLElement>(selectors.usageLimitBannerText)
+            ?.textContent?.trim();
+          if (visual) return visual;
+          return (banner.innerText || banner.textContent || "").trim();
+        };
+
         let detectedWebError = "";
         for (const banner of document.querySelectorAll<HTMLElement>(
-          selectors.errorBanner,
+          selectors.usageLimitBanner,
         )) {
-          if (banner.closest(selectors.assistantResponse)) continue;
           if (!isElementVisible(banner)) continue;
-          const text = (banner.innerText || banner.textContent || "").trim();
+          const text = readUsageBannerText(banner).replace(/\s+/g, " ").trim();
           if (
             text &&
-            /something went wrong|limit|error|expired|too many|try again|unavailable|đã xảy ra lỗi|giới hạn|quá nhiều|thử lại|hết hạn|không thể tạo/i.test(
+            /\blimit\s+reached\b|\blimit\s+resets\b|you['’]ve\s+reached.*limit|đạt\s+đến\s+giới\s+hạn|đã\s+đạt\s+giới\s+hạn|hết\s+hạn\s+mức/i.test(
               text,
             )
           ) {
-            detectedWebError = text.replace(/\s+/g, " ").slice(0, 300);
+            detectedWebError = text.slice(0, 300);
             break;
+          }
+        }
+
+        if (!detectedWebError) {
+          for (const banner of document.querySelectorAll<HTMLElement>(
+            selectors.errorBanner,
+          )) {
+            if (banner.closest(selectors.assistantResponse)) continue;
+            if (!isElementVisible(banner)) continue;
+            const text = (banner.innerText || banner.textContent || "").trim();
+            if (
+              text &&
+              /something went wrong|limit|error|expired|too many|try again|unavailable|đã xảy ra lỗi|giới hạn|quá nhiều|thử lại|hết hạn|không thể tạo/i.test(
+                text,
+              )
+            ) {
+              detectedWebError = text.replace(/\s+/g, " ").slice(0, 300);
+              break;
+            }
           }
         }
 

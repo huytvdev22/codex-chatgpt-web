@@ -30,6 +30,7 @@ const THINKING_HOVER_TIMEOUT_MS = 1_000;
 export interface GeminiCapabilityResult {
   readonly modelSelected: boolean;
   readonly thinkingSelected: boolean;
+  readonly quotaLimited?: boolean;
   readonly reason?: string;
 }
 
@@ -209,12 +210,19 @@ export class GeminiCapabilityPicker {
         } else {
           this.appliedByPage.set(page, cacheKey);
         }
+      } else if (!modelOutcome.selected) {
+        if (scope) {
+          await this.invalidateDocumentCache(page);
+        } else {
+          this.clearCache(page);
+        }
       } else {
         this.clearCache(page);
       }
       return {
         modelSelected: modelOutcome.selected,
         thinkingSelected,
+        ...(modelOutcome.quotaLimited ? { quotaLimited: true } : {}),
         ...(modelOutcome.reason ? { reason: modelOutcome.reason } : {}),
       };
     } catch (error) {
@@ -503,11 +511,86 @@ export class GeminiCapabilityPicker {
     return false;
   }
 
+  private async readItemLimitReason(
+    item: Locator,
+    modelName: string,
+  ): Promise<{ quotaLimited: boolean; reason: string }> {
+    const rawText =
+      typeof item.innerText === "function"
+        ? ((await item.innerText({ timeout: PICKER_READ_TIMEOUT_MS }).catch(() => "")) || "")
+            .replace(/\s+/g, " ")
+            .trim()
+        : "";
+    const limitMatch =
+      /(?:limit\s+resets?[^|•\n]*|limit\s+reached[^|•\n]*|resets?\s+at\s+[^|•\n]*|đạt\s+đến\s+giới\s+hạn[^|•\n]*|đặt\s+lại\s+lúc\s+[^|•\n]*)/i.exec(
+        rawText,
+      );
+    if (limitMatch) {
+      return {
+        quotaLimited: true,
+        reason: `Limit reached for Gemini model '${modelName}' (${limitMatch[0].trim()}).`,
+      };
+    }
+    return {
+      quotaLimited: false,
+      reason: `Model '${modelName}' đang bị khóa/vô hiệu hóa trên tài khoản Gemini.`,
+    };
+  }
+
+  private doesTriggerLabelMatchTarget(triggerLabel: string, targetLabel: string): boolean {
+    const cleanTarget = targetLabel.replace(/\s+/g, " ").trim().toLowerCase();
+    if (!cleanTarget) return false;
+    const cleanTrigger = triggerLabel
+      .replace(/\b(?:open\s+mode\s+picker,?\s*currently|mở\s+bộ\s+chọn\s+chế\s+độ,?\s*hiện\s+tại\s+là)\b/gi, "")
+      .replace(/\s+/g, " ")
+      .trim()
+      .toLowerCase();
+    if (!cleanTrigger) return false;
+    if (cleanTrigger === cleanTarget) return true;
+    const shorter = cleanTrigger.length <= cleanTarget.length ? cleanTrigger : cleanTarget;
+    if (shorter.length < 3) return false;
+    return cleanTrigger.includes(cleanTarget) || cleanTarget.includes(cleanTrigger);
+  }
+
+  private async readModeTriggerLabel(page: Page): Promise<string> {
+    const trigger = await this.findVisibleTrigger(page);
+    if (!trigger) return "";
+    const text =
+      typeof trigger.innerText === "function"
+        ? ((await trigger.innerText({ timeout: PICKER_READ_TIMEOUT_MS }).catch(() => "")) || "").trim()
+        : "";
+    if (text) return text;
+    const ariaLabel =
+      typeof trigger.getAttribute === "function"
+        ? ((await trigger.getAttribute("aria-label", { timeout: PICKER_READ_TIMEOUT_MS }).catch(() => "")) || "").trim()
+        : "";
+    return ariaLabel;
+  }
+
+  private async findCheckedRadioItem(items: Locator, count: number): Promise<Locator | undefined> {
+    for (let i = 0; i < count; i += 1) {
+      const candidate = items.nth(i);
+      const checked =
+        typeof candidate.getAttribute === "function"
+          ? await candidate
+              .getAttribute("aria-checked", { timeout: PICKER_READ_TIMEOUT_MS })
+              .catch(() => "")
+          : "";
+      if (checked === "true") return candidate;
+    }
+    return undefined;
+  }
+
   private async ensureModelOrModeSelected(
     page: Page,
     target: GeminiCapabilityTarget,
     signal?: AbortSignal,
-  ): Promise<{ selected: boolean; verifiedModel: boolean; reason?: string }> {
+  ): Promise<{
+    selected: boolean;
+    verifiedModel: boolean;
+    quotaLimited?: boolean;
+    reason?: string;
+  }> {
     const menu = page.locator(GEMINI_SELECTORS.modeMenu).first();
     const hasThinkingSubmenu = await menu
       .locator(GEMINI_SELECTORS.thinkingLevelTrigger)
@@ -515,19 +598,33 @@ export class GeminiCapabilityPicker {
       .isVisible()
       .catch(() => false);
 
+    const items = menu.locator(GEMINI_SELECTORS.modeRadioItem);
+    const count = await items.count();
+
     // Nếu dùng slug mặc định `gemini` trên giao diện có submenu Thinking level (vd 4 Hydrogen / 4 Neon),
-    // giữ model hiện tại (trừ khi đang đứng ở "Auto" không có submenu Thinking level) và để bước Thinking level chỉnh độ sâu.
+    // kiểm tra trước xem item đang tick có bị disable/limit không; nếu không thì giữ model hiện tại.
     if (
       target.isAccountDefault &&
       !target.remoteModelId &&
       !target.modelLabel &&
       hasThinkingSubmenu
     ) {
+      const checkedItem = await this.findCheckedRadioItem(items, count);
+      if (checkedItem && (await this.isItemDisabled(checkedItem))) {
+        const outcome = await this.readItemLimitReason(
+          checkedItem,
+          target.modelLabel || target.modelSlug,
+        );
+        return {
+          selected: false,
+          verifiedModel: false,
+          quotaLimited: outcome.quotaLimited,
+          reason: outcome.reason,
+        };
+      }
       return { selected: true, verifiedModel: true };
     }
 
-    const items = menu.locator(GEMINI_SELECTORS.modeRadioItem);
-    const count = await items.count();
     if (count === 0) {
       if (target.isAccountDefault && !target.remoteModelId) {
         return { selected: true, verifiedModel: true };
@@ -545,17 +642,22 @@ export class GeminiCapabilityPicker {
         .locator(`gem-menu-item[data-mode-id="${target.remoteModelId}"]`)
         .first();
       if (await byId.isVisible().catch(() => false)) {
+        if (await this.isItemDisabled(byId)) {
+          const outcome = await this.readItemLimitReason(
+            byId,
+            target.modelLabel || target.modelSlug,
+          );
+          return {
+            selected: false,
+            verifiedModel: false,
+            quotaLimited: outcome.quotaLimited,
+            reason: outcome.reason,
+          };
+        }
         const checked = await byId
           .getAttribute("aria-checked", { timeout: PICKER_READ_TIMEOUT_MS })
           .catch(() => "");
         if (checked !== "true") {
-          if (await this.isItemDisabled(byId)) {
-            return {
-              selected: false,
-              verifiedModel: false,
-              reason: `Model '${target.modelLabel || target.modelSlug}' đang bị khóa/vô hiệu hóa trên tài khoản Gemini.`,
-            };
-          }
           await this.clickMenuItemWithFallback(page, byId, {
             menuSelector: GEMINI_SELECTORS.modeMenu,
             signal,
@@ -577,17 +679,22 @@ export class GeminiCapabilityPicker {
           .trim()
           .toLowerCase();
         if (text.includes(normalizedLabel)) {
+          if (await this.isItemDisabled(item)) {
+            const outcome = await this.readItemLimitReason(
+              item,
+              target.modelLabel || target.modelSlug,
+            );
+            return {
+              selected: false,
+              verifiedModel: false,
+              quotaLimited: outcome.quotaLimited,
+              reason: outcome.reason,
+            };
+          }
           const checked = await item
             .getAttribute("aria-checked", { timeout: PICKER_READ_TIMEOUT_MS })
             .catch(() => "");
           if (checked !== "true") {
-            if (await this.isItemDisabled(item)) {
-              return {
-                selected: false,
-                verifiedModel: false,
-                reason: `Model '${target.modelLabel}' đang bị khóa/vô hiệu hóa trên tài khoản Gemini.`,
-              };
-            }
             await this.clickMenuItemWithFallback(page, item, {
               menuSelector: GEMINI_SELECTORS.modeMenu,
               signal,
@@ -596,6 +703,25 @@ export class GeminiCapabilityPicker {
             await this.reopenMenuIfClosed(page, signal);
           }
           return { selected: true, verifiedModel: true };
+        }
+      }
+
+      // Khi model hiện tại bị limit, Gemini ghi đè sublabel (vd "Hydrogen" -> "Limit resets 7 Dec, 14:36"),
+      // nên dựa vào trigger label + item đang tick (`aria-checked="true"`) + disabled để nhận diện chính xác.
+      const triggerLabel = await this.readModeTriggerLabel(page);
+      if (this.doesTriggerLabelMatchTarget(triggerLabel, normalizedLabel)) {
+        const checkedItem = await this.findCheckedRadioItem(items, count);
+        if (checkedItem && (await this.isItemDisabled(checkedItem))) {
+          const outcome = await this.readItemLimitReason(
+            checkedItem,
+            target.modelLabel || target.modelSlug,
+          );
+          return {
+            selected: false,
+            verifiedModel: false,
+            quotaLimited: outcome.quotaLimited,
+            reason: outcome.reason,
+          };
         }
       }
     }
@@ -609,17 +735,19 @@ export class GeminiCapabilityPicker {
           .replace(/\s+/g, " ")
           .trim();
         if (effortRegex.test(text)) {
+          if (await this.isItemDisabled(item)) {
+            const outcome = await this.readItemLimitReason(item, text);
+            return {
+              selected: false,
+              verifiedModel: false,
+              quotaLimited: outcome.quotaLimited,
+              reason: outcome.reason,
+            };
+          }
           const checked = await item
             .getAttribute("aria-checked", { timeout: PICKER_READ_TIMEOUT_MS })
             .catch(() => "");
           if (checked !== "true") {
-            if (await this.isItemDisabled(item)) {
-              return {
-                selected: false,
-                verifiedModel: false,
-                reason: `Chế độ '${text}' đang bị khóa/vô hiệu hóa trên tài khoản Gemini.`,
-              };
-            }
             await this.clickMenuItemWithFallback(page, item, {
               menuSelector: GEMINI_SELECTORS.modeMenu,
               signal,

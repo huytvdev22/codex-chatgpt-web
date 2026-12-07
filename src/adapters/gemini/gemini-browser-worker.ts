@@ -113,6 +113,13 @@ export class GeminiBrowserWorker extends BaseWebBrowserWorker<
     }
   }
 
+  private async assertNotAtUsageLimit(page: Page): Promise<void> {
+    const limitError = await this.domObserver.detectVisibleLimitError(page);
+    if (!limitError) return;
+    await this.capabilityPicker.invalidateDocumentCache(page).catch(() => {});
+    throw new Error(`[Gemini Web Error] ${limitError}`);
+  }
+
   protected override async navigate(
     page: Page,
     options: GeminiBrowserRunOptions,
@@ -226,6 +233,11 @@ export class GeminiBrowserWorker extends BaseWebBrowserWorker<
       ),
     );
     if (!capabilityResult.modelSelected) {
+      if (capabilityResult.quotaLimited) {
+        throw new Error(
+          `[Gemini Web Error] ${capabilityResult.reason || `Limit reached for model '${target.modelLabel || target.modelSlug}'.`}`,
+        );
+      }
       throw new Error(
         `[Gemini] Không thể chuyển sang model '${target.modelLabel || target.modelSlug}' trên cuộc trò chuyện hiện tại: ${capabilityResult.reason || "không tìm thấy hoặc model bị giới hạn trên tài khoản này."}`,
       );
@@ -235,6 +247,7 @@ export class GeminiBrowserWorker extends BaseWebBrowserWorker<
         `[gemini-worker] Không thể đồng bộ Thinking level '${target.thinkingEffort}' cho model '${target.modelSlug}' (giữ best-effort).`,
       );
     }
+    await this.assertNotAtUsageLimit(page);
   }
 
   protected override async captureResponseBaseline(
@@ -266,10 +279,17 @@ export class GeminiBrowserWorker extends BaseWebBrowserWorker<
     page: Page,
     options: GeminiBrowserRunOptions,
   ): Promise<void> {
-    await submitGeminiPrompt(page, {
-      logPrefix: this.logPrefix,
-      signal: options.signal,
-    });
+    try {
+      await submitGeminiPrompt(page, {
+        logPrefix: this.logPrefix,
+        signal: options.signal,
+      });
+    } catch (error) {
+      if (!options.signal?.aborted) {
+        await this.assertNotAtUsageLimit(page);
+      }
+      throw error;
+    }
   }
 
   protected override shouldDelayFirstObservation(): boolean {

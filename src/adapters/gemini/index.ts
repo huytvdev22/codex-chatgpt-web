@@ -46,6 +46,7 @@ import {
   selectPreferredGeminiResponse,
 } from "./gemini-clipboard-salvage";
 import {
+  detectGeminiLimitReachedError,
   GeminiDomObserver,
   type GeminiDomStatus,
   type GeminiObserverRuntimeState,
@@ -86,6 +87,7 @@ export {
   selectPreferredGeminiResponse,
 };
 export {
+  detectGeminiLimitReachedError,
   GeminiDomObserver,
   type GeminiDomStatus,
   type GeminiObserverRuntimeState,

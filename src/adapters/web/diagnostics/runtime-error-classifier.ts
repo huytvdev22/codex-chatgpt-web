@@ -43,6 +43,10 @@ export function classifyRuntimeDiagnosticError(
     lower.includes("quota exceeded") ||
     lower.includes("usage limit") ||
     lower.includes("daily limit") ||
+    lower.includes("limit reached") ||
+    lower.includes("limit resets") ||
+    lower.includes("đạt đến giới hạn") ||
+    lower.includes("đã đạt giới hạn") ||
     lower.includes("hết hạn mức") ||
     lower.includes("daily chat limit")
   ) {

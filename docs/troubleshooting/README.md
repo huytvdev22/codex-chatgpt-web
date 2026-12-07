@@ -5,6 +5,7 @@
 
 | ID | Vấn đề / Lỗi | Providers | Trạng thái | File chi tiết |
 | :--- | :--- | :--- | :--- | :--- |
+| **180** | Nhận diện `Limit reached · Resets at HH:mm` trên banner composer Gemini, `Limit resets` trên Mode Picker đang checked và parse mốc giờ reset (`429 insufficient_quota`) | `gemini`, `web`, `limits`, `diagnostics` | ⏳ Chờ User Test & Confirm | [180-gemini-limit-reached-detection-and-reset-time-parsing.md](./180-gemini-limit-reached-detection-and-reset-time-parsing.md) |
 | **179** | Không tìm thấy `ms-model-selector` trên AI Studio ở Turn 2+ khi `ms-right-side-panel` bị đóng (`Toggle run settings panel`) | `ai-studio`, `web`, `playwright`, `launcher` | ⏳ Chờ User Test & Confirm | [179-ai-studio-model-selector-hidden-in-collapsed-run-settings.md](./179-ai-studio-model-selector-hidden-in-collapsed-run-settings.md) |
 | **178** | Treo Launcher khi điền prompt / `<tool_result>` dài nhiều dòng trên Google AI Studio (`keyboard.insertText` / `cdkTextareaAutosize`) | `ai-studio`, `web`, `playwright`, `launcher` | ⏳ Chờ User Test & Confirm | [178-ai-studio-long-prompt-insert-text-freeze.md](./178-ai-studio-long-prompt-insert-text-freeze.md) |
 | **177** | Lỗi Refresh model ChatGPT trên Windows (`<button disabled ...> element is not stable`) & dính mã ANSI trong banner lỗi | `chatgpt`, `web`, `models`, `cdp`, `windows` | ✅ Đã Confirm | [177-chatgpt-model-refresh-disabled-picker-timeout.md](./177-chatgpt-model-refresh-disabled-picker-timeout.md) |

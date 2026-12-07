@@ -113,6 +113,10 @@ export const GEMINI_SELECTORS = {
     "mat-snack-bar-container",
     "simple-snack-bar",
   ].join(", "),
+  usageLimitBanner:
+    ".inline-upgrade-banner-row.ai-credits-input-plate-indicator, .inline-upgrade-banner-row",
+  usageLimitBannerSrText: ".inline-upgrade-banner-sr-text",
+  usageLimitBannerText: ".inline-upgrade-banner-text",
 
   /** Điều khiển chế độ tạo ảnh (Upload & tools -> Create image, Aspect ratio, Format) */
   createImageMenuItem:

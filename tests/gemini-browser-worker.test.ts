@@ -5,6 +5,7 @@ import {
   GeminiBrowserWorker,
   GeminiCapabilityPicker,
   GeminiDomObserver,
+  detectGeminiLimitReachedError,
   normalizeCopiedGeminiSnippet,
   selectPreferredGeminiResponse,
   type GeminiResponseBaseline,
@@ -737,5 +738,362 @@ describe("GeminiBrowserWorker, DomObserver & ClipboardSalvage", () => {
     expect(submenuOpened).toBe(true);
     expect(mediumSelected).toBe(true);
     expect(result).toEqual({ modelSelected: true, thinkingSelected: true });
+  });
+
+  test("detectGeminiLimitReachedError nhận diện banner Gemini Limit reached và bỏ qua false-positive", () => {
+    expect(detectGeminiLimitReachedError("Limit reached. Resets at 14:36")).toBe(
+      "Limit reached. Resets at 14:36",
+    );
+    expect(detectGeminiLimitReachedError("Limit reached · Resets at 14:36 See usage")).toBe(
+      "Limit reached · Resets at 14:36",
+    );
+    expect(detectGeminiLimitReachedError("Everyday help Limit resets 7 Dec, 14:36")).toBe(
+      "Everyday help Limit resets 7 Dec, 14:36",
+    );
+    expect(detectGeminiLimitReachedError("Đã đạt đến giới hạn · Đặt lại lúc 14:36 Xem mức sử dụng")).toBe(
+      "Đã đạt đến giới hạn · Đặt lại lúc 14:36",
+    );
+    expect(detectGeminiLimitReachedError("Upgrade to Gemini Pro for higher limits")).toBe("");
+    expect(detectGeminiLimitReachedError("<webResponse><text>Limit reached</text></webResponse>")).toBe("");
+    expect(detectGeminiLimitReachedError("```text\nLimit reached\n```")).toBe("");
+    expect(detectGeminiLimitReachedError("Limit reached " + "a".repeat(400))).toBe("");
+  });
+
+  test("GeminiDomObserver.applyStatus phát hiện Limit reached. Resets at 14:36", () => {
+    const observer = new GeminiDomObserver();
+    const state = observer.createRuntimeState();
+    const baseline: GeminiResponseBaseline = {
+      responseIds: [],
+      responseCount: 0,
+      initialLatestText: "",
+      previousLatestText: "",
+      hasSeenGenerating: false,
+      stableCount: 0,
+    };
+
+    expect(() =>
+      observer.applyStatus(state, baseline, {
+        isGenerating: false,
+        isBusy: false,
+        hasNewResponse: false,
+        hasCopyControl: false,
+        rawHtml: "",
+        rawText: "",
+        singleCodeBlockText: null,
+        detectedWebError: "Limit reached. Resets at 14:36",
+      }),
+    ).toThrow(/Limit reached\. Resets at 14:36/);
+  });
+
+  test("GeminiCapabilityPicker phát hiện model đang aria-checked=true nhưng aria-disabled=true (Limit resets 7 Dec, 14:36)", async () => {
+    const picker = new GeminiCapabilityPicker();
+    let clickCount = 0;
+
+    const fakePage = {
+      waitForTimeout: async () => {},
+      keyboard: { press: async () => {} },
+      evaluate: async () => false,
+      locator: (selector: string) => {
+        if (selector.includes("bard-mode-menu-button")) {
+          return {
+            first: () => ({
+              isVisible: async () => true,
+              isDisabled: async () => false,
+              getAttribute: async (attr: string) =>
+                attr === "aria-label" ? "Open mode picker, currently Hydrogen" : null,
+              innerText: async () => "Hydrogen",
+              click: async () => {},
+            }),
+          };
+        }
+        if (selector.includes("gem-mode-menu")) {
+          return {
+            first: () => ({
+              isVisible: async () => true,
+              waitFor: async () => {},
+              locator: (inner: string) => {
+                if (inner.includes("thinking_level")) {
+                  return { first: () => ({ isVisible: async () => true }) };
+                }
+                if (inner.startsWith('gem-menu-item[data-mode-id="')) {
+                  return {
+                    first: () => ({
+                      isVisible: async () => true,
+                      isDisabled: async () => true,
+                      innerText: async () => "Everyday help Limit resets 7 Dec, 14:36",
+                      getAttribute: async (attr: string) => {
+                        if (attr === "aria-checked") return "true";
+                        if (attr === "aria-disabled") return "true";
+                        return null;
+                      },
+                      click: async () => {
+                        clickCount += 1;
+                      },
+                    }),
+                  };
+                }
+                return {
+                  count: async () => 2,
+                  nth: (idx: number) => ({
+                    isVisible: async () => true,
+                    isDisabled: async () => idx === 1,
+                    innerText: async () =>
+                      idx === 0 ? "Auto Adapts to your needs" : "Everyday help Limit resets 7 Dec, 14:36",
+                    getAttribute: async (attr: string) => {
+                      if (attr === "aria-checked") return idx === 1 ? "true" : "false";
+                      if (attr === "aria-disabled") return idx === 1 ? "true" : "false";
+                      return null;
+                    },
+                    click: async () => {
+                      clickCount += 1;
+                    },
+                  }),
+                };
+              },
+            }),
+          };
+        }
+        return { first: () => ({ isVisible: async () => false }) };
+      },
+    } as unknown as Page;
+
+    const result = await picker.ensureCapabilityDetailed(fakePage, {
+      modelSlug: "gemini/4-hydrogen",
+      modelLabel: "4 Hydrogen",
+      remoteModelId: "56fdd199312815e2",
+      thinkingEffort: "medium",
+      isAccountDefault: true,
+    });
+
+    expect(clickCount).toBe(0);
+    expect(result.modelSelected).toBe(false);
+    expect(result.quotaLimited).toBe(true);
+    expect(result.reason).toContain("Limit reached");
+    expect(result.reason).toContain("Limit resets 7 Dec, 14:36");
+  });
+
+  test("GeminiCapabilityPicker dùng trigger label + checked/disabled fallback khi sublabel model bị ghi đè thành Limit resets", async () => {
+    const picker = new GeminiCapabilityPicker();
+
+    const fakePage = {
+      waitForTimeout: async () => {},
+      keyboard: { press: async () => {} },
+      evaluate: async () => false,
+      locator: (selector: string) => {
+        if (selector.includes("bard-mode-menu-button")) {
+          return {
+            first: () => ({
+              isVisible: async () => true,
+              isDisabled: async () => false,
+              getAttribute: async (attr: string) =>
+                attr === "aria-label" ? "Open mode picker, currently Hydrogen" : null,
+              innerText: async () => "Hydrogen",
+              click: async () => {},
+            }),
+          };
+        }
+        if (selector.includes("gem-mode-menu")) {
+          return {
+            first: () => ({
+              isVisible: async () => true,
+              waitFor: async () => {},
+              locator: (inner: string) => {
+                if (inner.includes("thinking_level")) {
+                  return { first: () => ({ isVisible: async () => true }) };
+                }
+                return {
+                  count: async () => 2,
+                  nth: (idx: number) => ({
+                    isVisible: async () => true,
+                    isDisabled: async () => idx === 1,
+                    innerText: async () =>
+                      idx === 0 ? "Auto Adapts to your needs" : "Everyday help Limit resets 7 Dec, 14:36",
+                    getAttribute: async (attr: string) => {
+                      if (attr === "aria-checked") return idx === 1 ? "true" : "false";
+                      if (attr === "aria-disabled") return idx === 1 ? "true" : "false";
+                      return null;
+                    },
+                  }),
+                };
+              },
+            }),
+          };
+        }
+        return { first: () => ({ isVisible: async () => false }) };
+      },
+    } as unknown as Page;
+
+    // Không truyền remoteModelId, chỉ có modelLabel "4 Hydrogen" trong khi DOM item bị ghi đè sublabel
+    const result = await picker.ensureCapabilityDetailed(fakePage, {
+      modelSlug: "gemini/4-hydrogen",
+      modelLabel: "4 Hydrogen",
+      thinkingEffort: "medium",
+      isAccountDefault: false,
+    });
+
+    expect(result.modelSelected).toBe(false);
+    expect(result.quotaLimited).toBe(true);
+    expect(result.reason).toContain("Limit resets 7 Dec, 14:36");
+  });
+
+  test("GeminiCapabilityPicker vẫn chuyển sang Auto bình thường khi Hydrogen đang limit", async () => {
+    const picker = new GeminiCapabilityPicker();
+    let autoSelected = false;
+
+    const fakePage = {
+      waitForTimeout: async () => {},
+      keyboard: { press: async () => {} },
+      evaluate: async () => false,
+      locator: (selector: string) => {
+        if (selector.includes("bard-mode-menu-button")) {
+          return {
+            first: () => ({
+              isVisible: async () => true,
+              isDisabled: async () => false,
+              getAttribute: async () => null,
+              click: async () => {},
+            }),
+          };
+        }
+        if (selector.includes("gem-mode-menu")) {
+          return {
+            first: () => ({
+              isVisible: async () => true,
+              waitFor: async () => {},
+              locator: (inner: string) => {
+                if (inner.includes("thinking_level")) {
+                  return { first: () => ({ isVisible: async () => false }) };
+                }
+                return {
+                  count: async () => 2,
+                  nth: (idx: number) => ({
+                    isVisible: async () => true,
+                    isDisabled: async () => idx === 1,
+                    innerText: async () =>
+                      idx === 0 ? "Auto Adapts to your needs" : "Everyday help Limit resets 7 Dec, 14:36",
+                    getAttribute: async (attr: string) => {
+                      if (attr === "aria-checked") {
+                        return idx === 0 ? (autoSelected ? "true" : "false") : "true";
+                      }
+                      if (attr === "aria-disabled") return idx === 1 ? "true" : "false";
+                      return null;
+                    },
+                    click: async () => {
+                      if (idx === 0) autoSelected = true;
+                    },
+                  }),
+                };
+              },
+            }),
+          };
+        }
+        return { first: () => ({ isVisible: async () => false }) };
+      },
+    } as unknown as Page;
+
+    const result = await picker.ensureCapabilityDetailed(fakePage, {
+      modelSlug: "gemini/auto",
+      modelLabel: "Auto",
+      thinkingEffort: "medium",
+      isAccountDefault: false,
+    });
+
+    expect(autoSelected).toBe(true);
+    expect(result.modelSelected).toBe(true);
+  });
+
+  test("GeminiBrowserWorker chặn sớm với [Gemini Web Error] khi banner Limit reached hiện trên composer sau bước chọn capability", async () => {
+    const worker = new GeminiBrowserWorker();
+    let insertedPrompt = false;
+
+    const fakePage = {
+      url: () => "https://gemini.google.com/app",
+      goto: async () => {},
+      waitForTimeout: async () => {},
+      keyboard: { press: async () => {} },
+      context: () => ({
+        grantPermissions: async () => {},
+        newCDPSession: async () => ({
+          send: async () => ({}),
+          detach: async () => {},
+        }),
+      }),
+      evaluate: async (fn: (...args: any[]) => unknown) => {
+        const src = fn.toString();
+        if (src.includes("usageLimitBanner")) {
+          return "Limit reached. Resets at 14:36";
+        }
+        return false;
+      },
+      locator: (selector: string) => {
+        if (selector === GEMINI_SELECTORS.composer) {
+          const loc = {
+            count: async () => 1,
+            nth: () => loc,
+            first: () => loc,
+            isVisible: async () => true,
+            fill: async () => {
+              insertedPrompt = true;
+            },
+          };
+          return loc;
+        }
+        if (selector === GEMINI_SELECTORS.stopButton) {
+          return {
+            count: async () => 0,
+            first: () => ({ isVisible: async () => false }),
+          };
+        }
+        if (selector.includes("bard-mode-menu-button")) {
+          return {
+            first: () => ({
+              isVisible: async () => true,
+              isDisabled: async () => false,
+              getAttribute: async () => null,
+              click: async () => {},
+            }),
+            count: async () => 1,
+          };
+        }
+        if (selector.includes("gem-mode-menu")) {
+          return {
+            first: () => ({
+              isVisible: async () => true,
+              waitFor: async () => {},
+              locator: (inner: string) => {
+                if (inner.includes("thinking_level")) {
+                  return { first: () => ({ isVisible: async () => false }) };
+                }
+                const itemLoc = {
+                  isVisible: async () => true,
+                  isDisabled: async () => false,
+                  innerText: async () => "4 Hydrogen",
+                  getAttribute: async (attr: string) => (attr === "aria-checked" ? "true" : "false"),
+                };
+                return {
+                  first: () => itemLoc,
+                  count: async () => 1,
+                  nth: () => itemLoc,
+                };
+              },
+            }),
+          };
+        }
+        return {
+          count: async () => 0,
+          first: () => ({ isVisible: async () => false }),
+        };
+      },
+    } as unknown as Page;
+
+    await expect(
+      worker.executeTurn(fakePage, {
+        prompt: "Hello Gemini",
+        modelSlug: "gemini",
+        onChunk: () => {},
+      }),
+    ).rejects.toThrow(/\[Gemini Web Error\] Limit reached\. Resets at 14:36/);
+
+    expect(insertedPrompt).toBe(false);
   });
 });

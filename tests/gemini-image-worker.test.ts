@@ -843,4 +843,49 @@ describe("GeminiImageWorker", () => {
     expect(res.mimeType).toBe("image/png");
     expect(res.imageBase64).toBe(PNG_1X1_DATA_URL.slice("data:image/png;base64,".length));
   });
+
+  test("dừng ngay với [Gemini Web Error] Limit reached khi banner composer hoặc picker báo hết hạn mức", async () => {
+    let insertedPrompt = false;
+    const fakePage = {
+      url: () => "https://gemini.google.com/app",
+      goto: async () => {},
+      waitForTimeout: async () => {},
+      keyboard: { press: async () => {} },
+      locator: (sel: string) => {
+        if (sel === GEMINI_SELECTORS.composer) {
+          const loc = {
+            count: async () => 1,
+            nth: () => loc,
+            first: () => loc,
+            isVisible: async () => true,
+            fill: async () => {
+              insertedPrompt = true;
+            },
+          };
+          return loc;
+        }
+        return {
+          count: async () => 0,
+          first: () => ({ isVisible: async () => false }),
+        };
+      },
+      evaluate: async (fn: (...args: any[]) => unknown) => {
+        const src = fn.toString();
+        if (src.includes("usageLimitBanner")) {
+          return "Limit reached. Resets at 14:36";
+        }
+        return undefined;
+      },
+    } as unknown as Page;
+
+    const worker = new GeminiImageWorker();
+    await expect(
+      worker.executeImageTurn(fakePage, {
+        prompt: "Draw a mountain sunrise",
+        modelSlug: "gemini/4-hydrogen",
+      }),
+    ).rejects.toThrow(/\[Gemini Web Error\] Limit reached\. Resets at 14:36/);
+
+    expect(insertedPrompt).toBe(false);
+  });
 });

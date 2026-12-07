@@ -104,8 +104,13 @@ export function isInsufficientQuotaMessage(text: string): boolean {
     lower.includes("daily chat limit") ||
     lower.includes("daily conversation limit") ||
     lower.includes("reached the conversation limit") ||
+    lower.includes("limit reached") ||
+    lower.includes("limit resets") ||
+    lower.includes("đạt đến giới hạn") ||
+    lower.includes("đã đạt giới hạn") ||
     lower.includes("giới hạn trò chuyện hàng ngày") ||
-    lower.includes("hết hạn mức hàng ngày")
+    lower.includes("hết hạn mức hàng ngày") ||
+    lower.includes("hết hạn mức")
   );
 }
 
