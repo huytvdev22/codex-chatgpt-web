@@ -14,6 +14,18 @@ const BUILTIN_PROVIDERS = Object.freeze([
     providerId: "m365-copilot",
     routes: [
       {
+        slug: "m365-copilot/auto",
+        displayName: "M365 Copilot - Auto",
+        description: "Auto — giữ nguyên model và chế độ hiện tại trên Microsoft 365 Copilot Web",
+        contextWindow: 1_000_000,
+        autoCompactTokenLimit: 900_000,
+        effectiveContextWindowPercent: 90,
+        inputModalities: ["text", "image"],
+        defaultReasoningLevel: "medium",
+        supportedReasoningLevels: ["medium"],
+        skipCapabilitySelection: true,
+      },
+      {
         slug: "m365-copilot/gpt-5.6",
         displayName: "M365 - GPT 5.6",
         description: "GPT 5.6 qua Microsoft 365 Copilot Web",
@@ -41,6 +53,18 @@ const BUILTIN_PROVIDERS = Object.freeze([
     providerId: "ai-studio",
     routes: [
       {
+        slug: "ai-studio/auto",
+        displayName: "Google AI Studio - Auto",
+        description: "Auto — giữ nguyên model và thinking hiện tại trên Google AI Studio",
+        contextWindow: 1_000_000,
+        autoCompactTokenLimit: 900_000,
+        effectiveContextWindowPercent: 90,
+        inputModalities: ["text", "image"],
+        defaultReasoningLevel: "medium",
+        supportedReasoningLevels: ["medium"],
+        skipCapabilitySelection: true,
+      },
+      {
         slug: "ai-studio/gemini-4-hydrogen",
         displayName: "Gemini 4 Hydrogen",
         description: "Gemini 4 Hydrogen qua Google AI Studio",
@@ -56,6 +80,18 @@ const BUILTIN_PROVIDERS = Object.freeze([
   {
     providerId: "gemini",
     routes: [
+      {
+        slug: "gemini/auto",
+        displayName: "Gemini Web - Auto",
+        description: "Auto — giữ nguyên model và thinking hiện tại trên Gemini Web",
+        contextWindow: 1_000_000,
+        autoCompactTokenLimit: 900_000,
+        effectiveContextWindowPercent: 90,
+        inputModalities: ["text", "image"],
+        defaultReasoningLevel: "medium",
+        supportedReasoningLevels: ["medium"],
+        skipCapabilitySelection: true,
+      },
       {
         slug: "gemini/4-hydrogen",
         displayName: "Gemini Web - 4 Hydrogen",
@@ -83,6 +119,18 @@ const BUILTIN_PROVIDERS = Object.freeze([
   {
     providerId: "chatgpt",
     routes: [
+      {
+        slug: "chatgpt/auto",
+        displayName: "ChatGPT - Auto",
+        description: "Auto — giữ nguyên model và thinking hiện tại trên ChatGPT Web",
+        contextWindow: 1_000_000,
+        autoCompactTokenLimit: 900_000,
+        effectiveContextWindowPercent: 90,
+        inputModalities: ["text", "image"],
+        defaultReasoningLevel: "medium",
+        supportedReasoningLevels: ["medium"],
+        skipCapabilitySelection: true,
+      },
       {
         slug: "chatgpt/gpt-6.2",
         displayName: "ChatGPT - GPT-6.2",
@@ -121,6 +169,18 @@ const BUILTIN_PROVIDERS = Object.freeze([
   {
     providerId: "duck-ai",
     routes: [
+      {
+        slug: "duck-ai/auto",
+        displayName: "Duck.ai - Auto",
+        description: "Auto — giữ nguyên model và reasoning hiện tại trên Duck.ai",
+        contextWindow: 128_000,
+        autoCompactTokenLimit: 115_200,
+        effectiveContextWindowPercent: 90,
+        inputModalities: ["text", "image"],
+        defaultReasoningLevel: "medium",
+        supportedReasoningLevels: ["medium"],
+        skipCapabilitySelection: true,
+      },
       {
         slug: "duck-ai/gpt-6-luna",
         displayName: "Duck.ai - GPT-6 Luna",
@@ -254,6 +314,17 @@ function resolveOfflineSnapshot(filePath) {
       }
     } else {
       const seen = new Set();
+      const fallbackRoute = def.routes.find(r => !r.skipCapabilitySelection) ?? def.routes[0];
+      for (const builtin of def.routes) {
+        if (!builtin.skipCapabilitySelection) continue;
+        seen.add(builtin.slug);
+        baseEntries.push({
+          ...builtin,
+          source: "builtin",
+          available: true,
+          defaultEnabled: true,
+        });
+      }
       for (const entry of Array.isArray(cache.models) ? cache.models : []) {
         if (!isPlainObject(entry) || typeof entry.slug !== "string" || seen.has(entry.slug)) continue;
         seen.add(entry.slug);
@@ -267,7 +338,7 @@ function resolveOfflineSnapshot(filePath) {
             defaultEnabled: true,
           });
         } else {
-          const ctx = sanitizeContextWindow(entry.contextWindow) ?? def.routes[0].contextWindow;
+          const ctx = sanitizeContextWindow(entry.contextWindow) ?? fallbackRoute.contextWindow;
           baseEntries.push({
             slug: entry.slug,
             displayName: typeof entry.displayName === "string" && entry.displayName.trim()
@@ -282,9 +353,9 @@ function resolveOfflineSnapshot(filePath) {
               : ["text"],
             defaultReasoningLevel: sanitizeReasoning(
               entry.defaultReasoningLevel,
-              def.routes[0].supportedReasoningLevels,
-            ) ?? def.routes[0].defaultReasoningLevel,
-            supportedReasoningLevels: def.routes[0].supportedReasoningLevels,
+              fallbackRoute.supportedReasoningLevels,
+            ) ?? fallbackRoute.defaultReasoningLevel,
+            supportedReasoningLevels: fallbackRoute.supportedReasoningLevels,
             source: "discovered",
             available: entry.available !== false,
             defaultEnabled: false,

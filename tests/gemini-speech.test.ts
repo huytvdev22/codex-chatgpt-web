@@ -3,8 +3,11 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Page } from "playwright-core";
 import {
+  AiStudioAdapter,
   AiStudioSpeechWorker,
+  SpeechSurfaceSlotPool,
   buildAiStudioSpeechUrl,
+  buildSpeechConversationKeySource,
   isTransientAiStudioSpeechError,
   orderSpeakersByTranscript,
   parseGeminiSpeechScript,
@@ -795,5 +798,165 @@ describe("Gemini Speech (TTS / Podcast) via AI Studio UI", () => {
     expect(events.filter((e) => e.startsWith("mouse:")).length).toBeGreaterThanOrEqual(7);
     expect(events).toContain("hover:transcript:pos");
     expect(events).toContain("click:transcript:pos");
+  });
+
+  test("SpeechSurfaceSlotPool & buildSpeechConversationKeySource cấp phát slot song song, tái sử dụng slot rảnh và giữ tương thích slot 0", () => {
+    const pool = new SpeechSurfaceSlotPool();
+    const s0 = pool.acquire("default:gemini-2.5-pro-preview-tts");
+    const s1 = pool.acquire("default:gemini-2.5-pro-preview-tts");
+    const s2 = pool.acquire("default:gemini-2.5-pro-preview-tts");
+    const s3 = pool.acquire("default:gemini-2.5-pro-preview-tts");
+    const otherProfile = pool.acquire("work:gemini-2.5-pro-preview-tts");
+
+    expect([s0.slotIndex, s1.slotIndex, s2.slotIndex, s3.slotIndex]).toEqual([0, 1, 2, 3]);
+    expect(otherProfile.slotIndex).toBe(0);
+    expect(pool.getActiveCount("default:gemini-2.5-pro-preview-tts")).toBe(4);
+
+    // Giải phóng slot 1 -> request mới lấy lại ngay slot 1; gọi release() lần 2 không giải phóng nhầm slot vừa cấp lại
+    s1.release();
+    const reused1 = pool.acquire("default:gemini-2.5-pro-preview-tts");
+    expect(reused1.slotIndex).toBe(1);
+    s1.release();
+    expect(pool.getActiveCount("default:gemini-2.5-pro-preview-tts")).toBe(4);
+
+    s0.release();
+    reused1.release();
+    s2.release();
+    s3.release();
+    otherProfile.release();
+    expect(pool.getActiveCount()).toBe(0);
+
+    expect(
+      buildSpeechConversationKeySource({
+        profileId: "default",
+        modelId: "gemini-2.5-pro-preview-tts",
+        slotIndex: 0,
+      }),
+    ).toBe("speech:default:gemini-2.5-pro-preview-tts");
+    expect(
+      buildSpeechConversationKeySource({
+        profileId: "default",
+        modelId: "gemini-2.5-pro-preview-tts",
+        slotIndex: 2,
+      }),
+    ).toBe("speech:default:gemini-2.5-pro-preview-tts:slot-2");
+    expect(
+      buildSpeechConversationKeySource({
+        profileId: "default",
+        modelId: "gemini-2.5-pro-preview-tts",
+        explicitConversationKey: "worker-slot-3",
+        slotIndex: 1,
+      }),
+    ).toBe("speech:default:gemini-2.5-pro-preview-tts:key:worker-slot-3");
+  });
+
+  test("AiStudioAdapter.runSpeechTurn cấp 4 conversationKeySource tách biệt khi chạy song song, tái sử dụng tab khi rảnh và hỗ trợ x-codex-conversation-key", async () => {
+    const slotPool = new SpeechSurfaceSlotPool();
+    class StubSpeechAdapter extends AiStudioAdapter {
+      public readonly dispatches: Array<{
+        text: string;
+        keySource: string;
+        threadId?: string;
+        resolve: (value: { audioBase64: string; mimeType: string }) => void;
+        reject: (err: Error) => void;
+      }> = [];
+
+      constructor() {
+        super(slotPool);
+        (
+          this.engine as unknown as {
+            runEphemeralSurfaceTask: (
+              incoming: unknown,
+              task: unknown,
+              options?: {
+                conversationKeySource?:
+                  | string
+                  | ((ctx: { profileId?: string; failoverAttempt: number }) => string);
+                trace?: { threadId?: string };
+                rawRequest?: { text?: string };
+              },
+            ) => Promise<unknown>;
+          }
+        ).runEphemeralSurfaceTask = async (
+          _incoming,
+          _task,
+          options,
+        ) => {
+          const keySource =
+            typeof options?.conversationKeySource === "function"
+              ? options.conversationKeySource({ profileId: "default", failoverAttempt: 0 })
+              : String(options?.conversationKeySource ?? "");
+          return await new Promise((resolve, reject) => {
+            this.dispatches.push({
+              text: String(options?.rawRequest?.text ?? ""),
+              keySource,
+              threadId: options?.trace?.threadId,
+              resolve,
+              reject,
+            });
+          });
+        };
+      }
+    }
+
+    const adapter = new StubSpeechAdapter();
+    const makeIncoming = (headers: Record<string, string> = {}) => ({
+      headers: new Headers(headers),
+    });
+
+    // 4 chunk chạy đồng thời trên cùng profile mặc định
+    const p1 = adapter.runSpeechTurn(
+      { modelId: "gemini-2.5-pro-preview-tts", text: "chunk 1", speakers: [] },
+      makeIncoming(),
+    );
+    const p2 = adapter.runSpeechTurn(
+      { modelId: "gemini-2.5-pro-preview-tts", text: "chunk 2", speakers: [] },
+      makeIncoming(),
+    );
+    const p3 = adapter.runSpeechTurn(
+      { modelId: "gemini-2.5-pro-preview-tts", text: "chunk 3", speakers: [] },
+      makeIncoming(),
+    );
+    const p4 = adapter.runSpeechTurn(
+      { modelId: "gemini-2.5-pro-preview-tts", text: "chunk 4", speakers: [] },
+      makeIncoming(),
+    );
+
+    expect(adapter.dispatches.map(d => d.keySource)).toEqual([
+      "speech:default:gemini-2.5-pro-preview-tts",
+      "speech:default:gemini-2.5-pro-preview-tts:slot-1",
+      "speech:default:gemini-2.5-pro-preview-tts:slot-2",
+      "speech:default:gemini-2.5-pro-preview-tts:slot-3",
+    ]);
+    expect(slotPool.getActiveCount()).toBe(4);
+
+    // Chunk 2 fail -> slot-1 vẫn được giải phóng để chunk 5 tái sử dụng ngay
+    adapter.dispatches[1]!.reject(new Error("transient failure"));
+    await expect(p2).rejects.toThrow("transient failure");
+    expect(slotPool.getActiveCount()).toBe(3);
+
+    const p5 = adapter.runSpeechTurn(
+      { modelId: "gemini-2.5-pro-preview-tts", text: "chunk 5", speakers: [] },
+      makeIncoming(),
+    );
+    expect(adapter.dispatches[4]!.keySource).toBe(
+      "speech:default:gemini-2.5-pro-preview-tts:slot-1",
+    );
+
+    // Request có header x-codex-conversation-key tường minh không chiếm slot của pool
+    const pExplicit = adapter.runSpeechTurn(
+      { modelId: "gemini-2.5-pro-preview-tts", text: "chunk explicit", speakers: [] },
+      makeIncoming({ "x-codex-conversation-key": "custom-worker-a" }),
+    );
+    expect(adapter.dispatches[5]!.keySource).toBe(
+      "speech:default:gemini-2.5-pro-preview-tts:key:custom-worker-a",
+    );
+    expect(slotPool.getActiveCount()).toBe(4);
+
+    for (const idx of [0, 2, 3, 4, 5]) {
+      adapter.dispatches[idx]!.resolve({ audioBase64: "QQ==", mimeType: "audio/wav" });
+    }
+    await Promise.all([p1, p3, p4, p5, pExplicit]);
+    expect(slotPool.getActiveCount()).toBe(0);
   });
 });

@@ -6,6 +6,7 @@ import {
   DUCK_AI_COMPOSER_SAFE_MAX_CHARS,
   DUCK_AI_SELECTORS,
   DuckAiBrowserWorker,
+  DuckAiCapabilityPicker,
   DuckAiClipboardSalvage,
   DuckAiDomObserver,
   parseDuckAiConversationLimitPercent,
@@ -1419,5 +1420,30 @@ describe("DuckAiBrowserWorker & DuckAiDomObserver", () => {
     );
     expect(bannerDiag?.category).toBe("quota");
     expect(bannerDiag?.errorCode).toBe("INSUFFICIENT_QUOTA");
+  });
+
+  test("DuckAiCapabilityPicker bỏ qua chọn model & reasoning khi target.skipCapabilitySelection=true", async () => {
+    const picker = new DuckAiCapabilityPicker();
+    let touchedDom = false;
+    const fakePage = {
+      locator: () => {
+        touchedDom = true;
+        throw new Error("should not query Duck.ai picker DOM");
+      },
+      evaluate: async () => {
+        touchedDom = true;
+        throw new Error("should not evaluate Duck.ai picker DOM");
+      },
+    } as unknown as Page;
+
+    const result = await picker.ensureCapability(fakePage, {
+      modelSlug: "duck-ai/auto",
+      modelLabel: "Auto",
+      skipCapabilitySelection: true,
+      reasoningMode: "fast",
+    });
+
+    expect(result).toEqual({ modelSelected: true, reasoningSelected: true });
+    expect(touchedDom).toBe(false);
   });
 });

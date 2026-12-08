@@ -264,34 +264,38 @@ export class ChatGptBrowserWorker extends BaseWebBrowserWorker<
       options.modelSlug || CHATGPT_DEFAULT_MODEL_SLUG,
       options.reasoning,
     );
-    const capabilityResult = await measure("modelSelectionMs", () =>
-      this.capabilityPicker.ensureCapabilityDetailed(
-      page,
-      target,
-      {
-        readyTimeoutMs: 10_000,
-        signal: options.signal,
-        ...(options.conversationKey && options.retain !== false
-          ? {
-              cacheScope: {
-                conversationKey: options.conversationKey,
-                existingConversationId: options.existingConversationId,
-                launcherReused: options.launcherReused === true,
-              },
-            }
-          : {}),
-      },
-      ),
-    );
-    if (!capabilityResult.modelSelected) {
-      throw new Error(
-        `[ChatGPT] Không thể chuyển sang model '${target.modelLabel}' trên cuộc trò chuyện hiện tại: ${capabilityResult.reason || "không tìm thấy hoặc model bị giới hạn trên tài khoản này."}`,
+    if (target.skipCapabilitySelection) {
+      metrics?.setCapabilityCacheOutcome("not-applicable");
+    } else {
+      const capabilityResult = await measure("modelSelectionMs", () =>
+        this.capabilityPicker.ensureCapabilityDetailed(
+          page,
+          target,
+          {
+            readyTimeoutMs: 10_000,
+            signal: options.signal,
+            ...(options.conversationKey && options.retain !== false
+              ? {
+                  cacheScope: {
+                    conversationKey: options.conversationKey,
+                    existingConversationId: options.existingConversationId,
+                    launcherReused: options.launcherReused === true,
+                  },
+                }
+              : {}),
+          },
+        ),
       );
-    }
-    if (!capabilityResult.effortAdjusted) {
-      console.warn(
-        `[chatgpt-worker] Không thể đồng bộ Thinking effort '${target.thinkingEffort}' cho model '${target.modelLabel}' (giữ best-effort).`,
-      );
+      if (!capabilityResult.modelSelected) {
+        throw new Error(
+          `[ChatGPT] Không thể chuyển sang model '${target.modelLabel}' trên cuộc trò chuyện hiện tại: ${capabilityResult.reason || "không tìm thấy hoặc model bị giới hạn trên tài khoản này."}`,
+        );
+      }
+      if (!capabilityResult.effortAdjusted) {
+        console.warn(
+          `[chatgpt-worker] Không thể đồng bộ Thinking effort '${target.thinkingEffort}' cho model '${target.modelLabel}' (giữ best-effort).`,
+        );
+      }
     }
   }
 

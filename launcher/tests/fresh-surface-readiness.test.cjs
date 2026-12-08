@@ -78,7 +78,6 @@ test("Fresh text targets reject resume, auth, unknown origin and ambiguous query
     ["m365", "https://m365.cloud.microsoft/chat?conversationId=abc123456"],
     ["m365", "https://login.microsoftonline.com/"],
     ["ai-studio", "https://aistudio.google.com/prompts/abc123456"],
-    ["ai-studio", "https://aistudio.google.com/prompts/new_chat"],
     ["ai-studio", `${targets["ai-studio"]}&model=gemini-2`],
     ["ai-studio", `${targets["ai-studio"]}&other=true`],
     ["unknown", targets.chatgpt],
@@ -106,6 +105,30 @@ test("Fresh text targets exclude specialized AI Studio models and distinguish mo
     "ai-studio",
     targets["ai-studio"],
     "https://aistudio.google.com/prompts/new_chat?model=gemini-2.5-pro",
+  ), false);
+  assert.equal(
+    resolveFreshTextTarget("ai-studio", "https://aistudio.google.com/prompts/new_chat"),
+    "https://aistudio.google.com/prompts/new_chat",
+  );
+  assert.equal(matchesFreshTextTarget(
+    "ai-studio",
+    "https://aistudio.google.com/prompts/new_chat",
+    "https://aistudio.google.com/prompts/new_chat",
+  ), true);
+  assert.equal(matchesFreshTextTarget(
+    "ai-studio",
+    "https://aistudio.google.com/prompts/new_chat",
+    "https://aistudio.google.com/prompts/new_chat?model=gemini-4-hydrogen",
+  ), true);
+  assert.equal(matchesFreshTextTarget(
+    "ai-studio",
+    "https://aistudio.google.com/prompts/new_chat",
+    "https://aistudio.google.com/prompts/new_chat?model=gemini-2.5-pro-preview-tts",
+  ), false);
+  assert.equal(matchesFreshTextTarget(
+    "ai-studio",
+    "https://aistudio.google.com/prompts/new_chat?model=gemini-4-hydrogen",
+    "https://aistudio.google.com/prompts/new_chat",
   ), false);
 });
 

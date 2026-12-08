@@ -32,7 +32,6 @@ import {
 } from "./ai-studio-human-timing";
 import {
   AI_STUDIO_CONVERSATION_ID_WAIT_TIMEOUT_MS,
-  AI_STUDIO_DEFAULT_MODEL_SLUG,
   AI_STUDIO_ORIGIN,
   buildAiStudioConversationUrl,
   buildAiStudioNewChatUrl,
@@ -40,6 +39,7 @@ import {
   waitForAiStudioConversationId,
 } from "./conversation-url";
 import { AiStudioCapabilityPicker } from "./capability-picker";
+import { AI_STUDIO_DEFAULT_MODEL_SLUG } from "./model-provider";
 
 export interface AiStudioBrowserRunOptions extends BaseBrowserRunOptions {
   conversationKey?: string;
@@ -493,7 +493,7 @@ export class AiStudioBrowserWorker extends BaseWebBrowserWorker<
     await this.dismissObstructingNudges(page);
 
     const target = this.capabilityPicker.resolveTarget(
-      options.modelSlug || "ai-studio/gemini-4-hydrogen",
+      options.modelSlug || AI_STUDIO_DEFAULT_MODEL_SLUG,
       options.reasoning,
     );
     const capabilityResult = await this.capabilityPicker.ensureCapabilityDetailed(
@@ -1273,9 +1273,11 @@ export class AiStudioBrowserWorker extends BaseWebBrowserWorker<
     return state;
   }
 
-  private extractTargetModelSlug(modelId?: string): string {
-    if (!modelId) return AI_STUDIO_DEFAULT_MODEL_SLUG;
-    return modelId.replace(/^ai-studio\//i, "").trim() || AI_STUDIO_DEFAULT_MODEL_SLUG;
+  private extractTargetModelSlug(modelId?: string): string | undefined {
+    if (!modelId) return undefined;
+    const clean = modelId.replace(/^ai-studio\//i, "").trim();
+    if (!clean || clean.toLowerCase() === "auto") return undefined;
+    return clean;
   }
 
   private async waitForComposerIdle(page: Page): Promise<void> {

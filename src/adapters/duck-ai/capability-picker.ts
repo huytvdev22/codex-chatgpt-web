@@ -28,6 +28,12 @@ export class DuckAiCapabilityPicker {
     if (signal?.aborted) {
       throw new DOMException("Duck.ai capability selection aborted", "AbortError");
     }
+    if (target.skipCapabilitySelection) {
+      return {
+        modelSelected: true,
+        reasoningSelected: true,
+      };
+    }
 
     const modelOutcome = await this.selectModel(page, target.modelLabel);
     const reasoningSelected = await this.selectReasoningMode(

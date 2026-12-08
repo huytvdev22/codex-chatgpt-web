@@ -412,6 +412,16 @@ export class ModelConfigStore {
       }
     } else {
       const seenSlugs = new Set<string>();
+      for (const builtin of provider.routes) {
+        if (!builtin.skipCapabilitySelection) continue;
+        seenSlugs.add(builtin.slug);
+        items.push({
+          baseRoute: builtin,
+          source: "builtin",
+          available: true,
+          defaultEnabled: true,
+        });
+      }
       for (const entry of cache!.models) {
         if (seenSlugs.has(entry.slug)) continue;
         const builtin = provider.routes.find(route => route.slug === entry.slug);
@@ -470,6 +480,9 @@ export class ModelConfigStore {
     builtin: ModelRouteDefinition,
     entry: DiscoveredModelEntry,
   ): ModelRouteDefinition {
+    if (builtin.skipCapabilitySelection) {
+      return builtin;
+    }
     return {
       ...builtin,
       ...(entry.remoteModelId ? { remoteModelId: entry.remoteModelId } : {}),
@@ -877,6 +890,7 @@ export class ModelConfigStore {
       unavailableCount += 1;
     }
     for (const builtinRoute of provider.routes) {
+      if (builtinRoute.skipCapabilitySelection) continue;
       if (incomingSlugs.has(builtinRoute.slug)) continue;
       if (nextModels.some(item => item.slug === builtinRoute.slug)) continue;
       nextModels.push({

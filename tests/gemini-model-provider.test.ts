@@ -13,14 +13,18 @@ describe("GeminiModelProvider & Registry integration", () => {
     const modelProvider = GeminiModelProvider.getInstance();
     expect(modelProvider.id).toBe("gemini");
     expect(modelProvider.routes.map((route) => route.slug)).toEqual([
+      "gemini/auto",
       "gemini/4-hydrogen",
       "gemini/4-neon",
     ]);
-    expect(modelProvider.routes[0]?.contextWindow).toBe(1_000_000);
-    expect(modelProvider.routes[0]?.autoCompactTokenLimit).toBe(900_000);
-    expect(modelProvider.routes[0]?.defaultReasoningLevel).toBe("medium");
+    expect(GEMINI_DEFAULT_MODEL_SLUG).toBe("gemini/auto");
+    expect(modelProvider.routes[0]?.skipCapabilitySelection).toBe(true);
+    expect(modelProvider.routes[1]?.contextWindow).toBe(1_000_000);
+    expect(modelProvider.routes[1]?.autoCompactTokenLimit).toBe(900_000);
+    expect(modelProvider.routes[1]?.defaultReasoningLevel).toBe("medium");
 
     expect(modelProvider.matchModelSlug("gemini")).toBe(true);
+    expect(modelProvider.matchModelSlug("gemini/auto")).toBe(true);
     expect(modelProvider.matchModelSlug("gemini/4-hydrogen")).toBe(true);
     expect(modelProvider.matchModelSlug("gemini/4-neon")).toBe(true);
     expect(modelProvider.matchModelSlug("gemini-pro")).toBe(false);
@@ -46,6 +50,13 @@ describe("GeminiModelProvider & Registry integration", () => {
     expect(provider.resolveThinkingEffort("gemini/4-hydrogen", "medium")).toBe("medium");
     expect(provider.resolveThinkingEffort("gemini/4-hydrogen", "high")).toBe("high");
     expect(provider.resolveThinkingEffort("gemini", undefined)).toBe("medium");
+
+    expect(provider.resolveCapabilityTarget("gemini/auto")).toEqual({
+      modelSlug: "gemini/auto",
+      modelLabel: "Auto",
+      skipCapabilitySelection: true,
+      thinkingEffort: "medium",
+    });
 
     expect(provider.resolveCapabilityTarget("gemini/4-hydrogen", "high")).toEqual({
       modelSlug: "gemini/4-hydrogen",

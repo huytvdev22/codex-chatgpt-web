@@ -195,6 +195,7 @@ export class CodexPayloadNormalizer {
       "agents_md.instructions",
       "images.resize_notice",
       "tools.deferred_namespaces",
+      "exec.command_sessions",
     ];
 
     if (kinds.some(k => systemKinds.includes(k))) {
@@ -208,6 +209,7 @@ export class CodexPayloadNormalizer {
       trimmed.startsWith("<codex_apps_client_time_context>") ||
       trimmed.startsWith("<codex_apps_open_page_instructions>") ||
       trimmed.startsWith("<image_resize_notice>") ||
+      trimmed.startsWith("<command_sessions>") ||
       trimmed.startsWith("<recommended_plugins>") ||
       trimmed.startsWith("<skills_instructions>") ||
       trimmed.startsWith("<permissions") ||
@@ -422,11 +424,46 @@ export class CodexPayloadNormalizer {
   }
 
   /**
+   * Kiểm tra item control/harness trong suốt ở cuối turn (như `compaction_trigger`,
+   * `context_compaction`, `additional_tools`, hoặc tin nhắn `developer`/`system`/nội bộ như `<command_sessions>`)
+   * để không làm đứt đoạn khi thu thập trailing tool results.
+   */
+  private static isTransparentTrailingControlItem(item: CodexRawInputItem): boolean {
+    if (
+      item.type === "compaction_trigger" ||
+      item.type === "context_compaction" ||
+      item.type === "additional_tools"
+    ) {
+      return true;
+    }
+
+    const isMessage =
+      item.type === "message" ||
+      (!item.type && typeof (item as any).role === "string");
+    if (!isMessage) {
+      return false;
+    }
+
+    const role = typeof (item as any).role === "string" ? (item as any).role : "";
+    if (role === "developer" || role === "system") {
+      return true;
+    }
+
+    if (role === "user") {
+      const text = this.extractTextFromContent((item as any).content);
+      return this.isInternalSystemMessage(item, text);
+    }
+
+    return false;
+  }
+
+  /**
    * Trích xuất nhóm kết quả công cụ ở cuối turn (Trailing Tool Results).
    * Thuật toán:
    * - Quét ngược từ cuối input lên đầu.
    * - Thu thập các function_call_output, custom_tool_call_output hoặc tool_search_output.
-   * - Bỏ qua các control item trong suốt (như compaction_trigger, context_compaction).
+   * - Bỏ qua các item control/harness trong suốt (`compaction_trigger`, `context_compaction`,
+   *   `additional_tools`, message `developer`/`system`, internal system message của Codex như `<command_sessions>`).
    * - Dừng lại ngay khi gặp item thuộc về turn trước đó sau khi đã thu được ít nhất 1 output.
    * - Ghép nối call_id ngược về tool call tương ứng để xác định tên tool và kind.
    */
@@ -477,8 +514,8 @@ export class CodexPayloadNormalizer {
         continue;
       }
 
-      // Bỏ qua các control items trong suốt không làm đứt trailing group
-      if (item.type === "compaction_trigger" || item.type === "context_compaction") {
+      // Bỏ qua các control/harness items trong suốt không làm đứt trailing group
+      if (this.isTransparentTrailingControlItem(item)) {
         continue;
       }
 
@@ -490,6 +527,7 @@ export class CodexPayloadNormalizer {
       // Nếu gặp message hoặc turn boundary trước khi tìm thấy bất kỳ tool output nào -> không có trailing tool results
       if (
         item.type === "message" ||
+        (!item.type && typeof (item as any).role === "string") ||
         item.type === "function_call" ||
         item.type === "custom_tool_call" ||
         item.type === "tool_search_call"

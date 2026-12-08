@@ -537,7 +537,7 @@ export class ResponsesService {
 
   /**
    * Khi Codex gửi request nền sinh tiêu đề (`codex_output_schema`) bằng model fallback đầu tiên
-   * của catalog (`m365-copilot/gpt-5.6`) thay vì model người dùng đang chọn, tự định tuyến
+   * của catalog (`m365-copilot/auto`) thay vì model người dùng đang chọn, tự định tuyến
    * về model của thread tương ứng, turn chính gần nhất, hoặc model cấu hình trong `~/.codex/config.toml`.
    */
   private resolveEffectiveTurnTarget(

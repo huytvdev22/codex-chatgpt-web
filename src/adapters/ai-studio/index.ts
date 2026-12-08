@@ -19,12 +19,17 @@ import {
   AiStudioSpeechWorker,
   buildAiStudioSpeechUrl,
 } from "./ai-studio-speech-worker";
+import {
+  buildSpeechConversationKeySource,
+  SpeechSurfaceSlotPool,
+  type SpeechSurfaceSlotLease,
+} from "./speech-surface-slot-pool";
 import { aiStudioConversationKey } from "./conversation-key";
 import {
-  AI_STUDIO_DEFAULT_MODEL_SLUG,
   buildAiStudioConversationUrl,
   buildAiStudioNewChatUrl,
 } from "./conversation-url";
+import { AI_STUDIO_DEFAULT_MODEL_SLUG } from "./model-provider";
 
 export {
   AI_STUDIO_FAST_INSERT_CHAR_THRESHOLD,
@@ -58,6 +63,7 @@ export {
   type AiStudioToolsDisableResult,
 } from "./capability-picker";
 export {
+  AI_STUDIO_DEFAULT_MODEL_SLUG,
   AiStudioModelProvider,
   type AiStudioModelRouteDefinition,
   type AiStudioThinkingLevel,
@@ -65,7 +71,6 @@ export {
 export { aiStudioConversationKey } from "./conversation-key";
 export {
   AI_STUDIO_CONVERSATION_ID_WAIT_TIMEOUT_MS,
-  AI_STUDIO_DEFAULT_MODEL_SLUG,
   AI_STUDIO_NEW_CHAT_URL,
   AI_STUDIO_ORIGIN,
   buildAiStudioConversationUrl,
@@ -80,6 +85,11 @@ export {
   normalizeAiStudioRemoteModelId,
   parseAiStudioContextWindow,
 } from "./model-discovery";
+export {
+  buildSpeechConversationKeySource,
+  SpeechSurfaceSlotPool,
+  type SpeechSurfaceSlotLease,
+} from "./speech-surface-slot-pool";
 
 function isEphemeralStructuredTurn(
   parsed?: CodexParsedRequest,
@@ -105,8 +115,11 @@ export class AiStudioAdapter extends WebProviderAdapter {
   override readonly name = "ai-studio";
   private readonly worker: AiStudioBrowserWorker;
   private readonly speechWorker = new AiStudioSpeechWorker();
+  private readonly speechSlotPool: SpeechSurfaceSlotPool;
 
-  constructor() {
+  constructor(
+    speechSlotPool: SpeechSurfaceSlotPool = SpeechSurfaceSlotPool.getInstance(),
+  ) {
     const worker = new AiStudioBrowserWorker();
     const modelDiscovery = new AiStudioModelDiscovery();
     super({
@@ -187,10 +200,7 @@ export class AiStudioAdapter extends WebProviderAdapter {
           if (existingConversationId) {
             return buildAiStudioConversationUrl(existingConversationId);
           }
-          const cleanModel =
-            modelId.replace(/^ai-studio\//i, "").trim() ||
-            AI_STUDIO_DEFAULT_MODEL_SLUG;
-          return buildAiStudioNewChatUrl(cleanModel);
+          return buildAiStudioNewChatUrl(modelId);
         },
         executeTurn: async ({
           page,
@@ -253,6 +263,7 @@ export class AiStudioAdapter extends WebProviderAdapter {
       },
     });
     this.worker = worker;
+    this.speechSlotPool = speechSlotPool;
   }
 
   /**
@@ -270,68 +281,85 @@ export class AiStudioAdapter extends WebProviderAdapter {
     const profileId =
       request.profileId?.trim().toLowerCase() ||
       resolveRequestedProfileId(incoming.headers);
+    const explicitConversationKey =
+      incoming.headers.get("x-codex-conversation-key")?.trim() || undefined;
+    const slotLease: SpeechSurfaceSlotLease | undefined = explicitConversationKey
+      ? undefined
+      : this.speechSlotPool.acquire(`${profileId || "__auto__"}:${cleanModel}`);
     const baseSpeechThreadId = `speech:${cleanModel}`;
-    const speechThreadKey = profileId
-      ? `speech:${profileId}:${cleanModel}`
-      : baseSpeechThreadId;
-    return await this.engine.runEphemeralSurfaceTask(
-      incoming,
-      async ({ page, launcherReused, signal, heartbeat }) => {
-        if (!page) {
-          throw new Error(
-            "[ai-studio-adapter] Không có Playwright Page kết nối CDP cho Generate Speech.",
-          );
-        }
-        return await this.speechWorker.executeSpeech(page, {
-          modelId: cleanModel,
-          text: request.text,
-          temperature: request.temperature,
-          speakers: request.speakers,
-          reusedSurface: launcherReused,
-          signal,
-          heartbeat,
-        });
-      },
-      {
-        initialUrl: buildAiStudioSpeechUrl(cleanModel),
-        conversationKeySource: ({ profileId: activePid }) =>
-          activePid ? `speech:${activePid}:${cleanModel}` : baseSpeechThreadId,
-        ...(profileId ? { profileId } : {}),
-        retainOnCompleted: true,
-        omitConnectorIdentity: true,
-        failover: {
-          modelId: cleanModel,
-          ...(!profileId ? { threadId: baseSpeechThreadId } : {}),
-          pinned: false,
+    const speechThreadKey = buildSpeechConversationKeySource({
+      profileId,
+      modelId: cleanModel,
+      explicitConversationKey,
+      slotIndex: slotLease?.slotIndex,
+    });
+    try {
+      return await this.engine.runEphemeralSurfaceTask(
+        incoming,
+        async ({ page, launcherReused, signal, heartbeat }) => {
+          if (!page) {
+            throw new Error(
+              "[ai-studio-adapter] Không có Playwright Page kết nối CDP cho Generate Speech.",
+            );
+          }
+          return await this.speechWorker.executeSpeech(page, {
+            modelId: cleanModel,
+            text: request.text,
+            temperature: request.temperature,
+            speakers: request.speakers,
+            reusedSurface: launcherReused,
+            signal,
+            heartbeat,
+          });
         },
-        trace: {
-          endpoint: "/v1beta/models/:model:generateContent",
-          operation: "SPEECH_TTS",
-          modelId: cleanModel,
-          threadId: speechThreadKey,
-          promptText: request.text,
-          rawRequest: {
+        {
+          initialUrl: buildAiStudioSpeechUrl(cleanModel),
+          conversationKeySource: ({ profileId: activePid }) =>
+            buildSpeechConversationKeySource({
+              profileId: activePid,
+              modelId: cleanModel,
+              explicitConversationKey,
+              slotIndex: slotLease?.slotIndex,
+            }),
+          ...(profileId ? { profileId } : {}),
+          retainOnCompleted: true,
+          omitConnectorIdentity: true,
+          failover: {
+            modelId: cleanModel,
+            ...(!profileId ? { threadId: baseSpeechThreadId } : {}),
+            pinned: false,
+          },
+          trace: {
             endpoint: "/v1beta/models/:model:generateContent",
             operation: "SPEECH_TTS",
             modelId: cleanModel,
-            temperature: request.temperature,
-            speakers: request.speakers,
-            textLength: request.text.length,
-            text: request.text,
-          },
-          summarizeResult: (res) => {
-            const audioBytes = Buffer.byteLength(res.audioBase64 || "", "base64");
-            return {
-              preview: `[SPEECH_TTS] model=${cleanModel} mime=${res.mimeType} bytes=${audioBytes} | text: ${request.text.slice(0, 200)}`,
-              outcomeMeta: {
-                mimeType: res.mimeType,
-                audioBytes,
-              },
-            };
+            threadId: speechThreadKey,
+            promptText: request.text,
+            rawRequest: {
+              endpoint: "/v1beta/models/:model:generateContent",
+              operation: "SPEECH_TTS",
+              modelId: cleanModel,
+              temperature: request.temperature,
+              speakers: request.speakers,
+              textLength: request.text.length,
+              text: request.text,
+            },
+            summarizeResult: (res) => {
+              const audioBytes = Buffer.byteLength(res.audioBase64 || "", "base64");
+              return {
+                preview: `[SPEECH_TTS] model=${cleanModel} mime=${res.mimeType} bytes=${audioBytes} | text: ${request.text.slice(0, 200)}`,
+                outcomeMeta: {
+                  mimeType: res.mimeType,
+                  audioBytes,
+                },
+              };
+            },
           },
         },
-      },
-    );
+      );
+    } finally {
+      slotLease?.release();
+    }
   }
 }
 

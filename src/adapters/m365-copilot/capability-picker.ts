@@ -392,6 +392,9 @@ export async function ensureM365CapabilityTarget(
   page: Page,
   target: M365ResolvedCapabilityTarget,
 ): Promise<boolean> {
+  if (target.skipCapabilitySelection) {
+    return true;
+  }
   if (!target.spec) {
     return defaultCapabilityPicker.ensureMode(page, target.mode as M365CapabilityMode);
   }

@@ -33,6 +33,7 @@ export function sanitizeCodexBoilerplate(text: string): string {
     .replace(/<external_codex_apps_open_page>[\s\S]*?<\/external_codex_apps_open_page>/gi, "")
     .replace(/<codex_apps_open_page_instructions>[\s\S]*?<\/codex_apps_open_page_instructions>/gi, "")
     .replace(/<image_resize_notice>[\s\S]*?<\/image_resize_notice>/gi, "")
+    .replace(/<command_sessions>[\s\S]*?<\/command_sessions>/gi, "")
     .replace(/<recommended_plugins>[\s\S]*?<\/recommended_plugins>/gi, "")
     .replace(/<permissions\s+instructions>[\s\S]*?<\/permissions\s+instructions>/gi, "")
     .replace(/<permissions[\s\S]*?<\/permissions[^>]*>/gi, "")
@@ -44,7 +45,7 @@ export function sanitizeCodexBoilerplate(text: string): string {
     .replace(/<plugins_instructions>[\s\S]*?<\/plugins_instructions>/gi, "")
     .replace(/<tools>[\s\S]*?<\/tools>/gi, "")
     .replace(
-      /<\/?(?:collaboration_mode|apps_instructions|plugins_instructions|tools|skills_instructions|instructions)>/gi,
+      /<\/?(?:collaboration_mode|apps_instructions|plugins_instructions|tools|skills_instructions|instructions|command_sessions)>/gi,
       "",
     )
     .replace(/# Apps \(Connectors\)[\s\S]*?(?=\n# |\n\[|$)/gi, "")

@@ -41,13 +41,17 @@ describe("ModelConfigStore overlay, auto-discovery merge & constraints", () => {
     const h = createIsolatedHarness();
     try {
       const snap = h.registry.getManagedSnapshot();
-      expect(snap.totalEnabledCount).toBe(8);
+      expect(snap.totalEnabledCount).toBe(12);
       expect(h.registry.listEnabledRoutes().map(r => r.slug)).toEqual([
+        "m365-copilot/auto",
         "m365-copilot/gpt-5.6",
         "m365-copilot",
+        "ai-studio/auto",
         "ai-studio/gemini-4-hydrogen",
+        "gemini/auto",
         "gemini/4-hydrogen",
         "gemini/4-neon",
+        "chatgpt/auto",
         "chatgpt/gpt-6.2",
         "chatgpt/gpt-6",
         "chatgpt/gpt-5.6-sol",
@@ -64,6 +68,7 @@ describe("ModelConfigStore overlay, auto-discovery merge & constraints", () => {
       h.store.setProviderEnabled(h.providers, "m365-copilot", false);
       h.store.setProviderEnabled(h.providers, "ai-studio", false);
       h.store.setProviderEnabled(h.providers, "gemini", false);
+      h.store.updateOverride(h.providers, "chatgpt/auto", { enabled: false });
       h.store.updateOverride(h.providers, "chatgpt/gpt-6", { enabled: false });
       h.store.updateOverride(h.providers, "chatgpt/gpt-5.6-sol", { enabled: false });
 
@@ -208,7 +213,7 @@ describe("ModelConfigStore overlay, auto-discovery merge & constraints", () => {
 
       const catalogPath = join(h.dir, "catalog.json");
       h.catalog.ensureManagedCatalogFile(nativeConfig, catalogPath);
-      expect(JSON.parse(readFileSync(catalogPath, "utf8")).models).toHaveLength(7);
+      expect(JSON.parse(readFileSync(catalogPath, "utf8")).models).toHaveLength(11);
 
       // Sửa tay models.json trực tiếp trên đĩa để bật lại chatgpt/gpt-6
       const filePath = h.store.getConfigPath();
@@ -218,7 +223,58 @@ describe("ModelConfigStore overlay, auto-discovery merge & constraints", () => {
 
       expect(h.registry.getModelStatus("chatgpt/gpt-6").status).toBe("enabled");
       h.catalog.ensureManagedCatalogFile(nativeConfig, catalogPath);
-      expect(JSON.parse(readFileSync(catalogPath, "utf8")).models).toHaveLength(8);
+      expect(JSON.parse(readFileSync(catalogPath, "utf8")).models).toHaveLength(12);
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  test("model <provider>/auto luôn đứng đầu, available=true và giữ skipCapabilitySelection=true sau Auto-Discovery", () => {
+    const h = createIsolatedHarness();
+    try {
+      const chatgptOutcome = h.store.applyDiscoveryResult(h.providers, "chatgpt", [
+        {
+          slug: "chatgpt/gpt-6.2",
+          providerId: "chatgpt",
+          displayName: "ChatGPT - GPT-6.2",
+          uiLabel: "GPT-6.2",
+          isAccountDefault: true,
+        },
+      ]);
+      expect(chatgptOutcome.unavailableCount).toBe(2);
+
+      const chatgptModels = h.registry.listManagedModels("chatgpt");
+      expect(chatgptModels[0]?.slug).toBe("chatgpt/auto");
+      expect(chatgptModels[0]?.available).toBe(true);
+      expect(chatgptModels[0]?.effectiveEnabled).toBe(true);
+      expect(chatgptModels[0]?.route.skipCapabilitySelection).toBe(true);
+
+      const geminiOutcome = h.store.applyDiscoveryResult(h.providers, "gemini", [
+        {
+          slug: "gemini/auto",
+          providerId: "gemini",
+          displayName: "Gemini Web - Auto",
+          uiLabel: "Auto",
+          remoteModelId: "8c46e95b1a07cecc",
+          isAccountDefault: false,
+        },
+        {
+          slug: "gemini/4-hydrogen",
+          providerId: "gemini",
+          displayName: "Gemini Web - 4 Hydrogen",
+          uiLabel: "4 Hydrogen",
+          isAccountDefault: true,
+        },
+      ]);
+      expect(geminiOutcome.unavailableCount).toBe(1);
+
+      const geminiAuto = h.registry
+        .listManagedModels("gemini")
+        .find(model => model.slug === "gemini/auto");
+      expect(geminiAuto?.available).toBe(true);
+      expect(geminiAuto?.effectiveEnabled).toBe(true);
+      expect(geminiAuto?.route.skipCapabilitySelection).toBe(true);
+      expect(geminiAuto?.route.remoteModelId).toBeUndefined();
     } finally {
       h.cleanup();
     }

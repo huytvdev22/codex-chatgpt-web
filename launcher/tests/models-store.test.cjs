@@ -14,7 +14,7 @@ test("launcher models store manages models.json offline and prevents disabling t
   try {
     const store = createModelsStore(file, () => null);
     const initial = await store.getSnapshot();
-    assert.equal(initial.totalEnabledCount, 14);
+    assert.equal(initial.totalEnabledCount, 19);
 
     const afterEdit = await store.updateOverride("chatgpt/gpt-6", {
       displayName: "GPT-6 Offline Custom",
@@ -35,6 +35,7 @@ test("launcher models store manages models.json offline and prevents disabling t
     await store.toggleProvider("ai-studio", false);
     await store.toggleProvider("gemini", false);
     await store.toggleProvider("duck-ai", false);
+    await store.updateOverride("chatgpt/auto", { enabled: false });
     await store.updateOverride("chatgpt/gpt-6", { enabled: false });
     await store.updateOverride("chatgpt/gpt-5.6-sol", { enabled: false });
 
@@ -107,6 +108,55 @@ test("launcher models store proxies online requests to runtime /admin/models*", 
     assert.deepEqual(seenRequests[1].body, { providerId: "chatgpt" });
   } finally {
     await new Promise(resolve => server.close(resolve));
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("resolveOfflineSnapshot keeps auto routes available and preserves multi-effort fallback for discovered models", () => {
+  const { resolveOfflineSnapshot } = require("../electron/infra/models-store.cjs");
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "codex-models-offline-cache-"));
+  const file = path.join(root, "models.json");
+  try {
+    fs.writeFileSync(
+      file,
+      JSON.stringify({
+        version: 1,
+        updatedAt: "2026-12-07T00:00:00.000Z",
+        providers: {
+          gemini: {
+            lastRefreshedAt: "2026-12-07T00:00:00.000Z",
+            lastError: null,
+            models: [
+              {
+                slug: "gemini/4-hydrogen",
+                providerId: "gemini",
+                displayName: "Gemini Web - 4 Hydrogen",
+                available: true,
+              },
+              {
+                slug: "gemini/4-custom",
+                providerId: "gemini",
+                displayName: "Gemini Web - 4 Custom",
+                available: true,
+              },
+            ],
+          },
+        },
+        overrides: {},
+      }),
+    );
+
+    const snapshot = resolveOfflineSnapshot(file);
+    const geminiGroup = snapshot.providers.find(p => p.providerId === "gemini");
+    assert.ok(geminiGroup);
+    assert.equal(geminiGroup.models[0].slug, "gemini/auto");
+    assert.equal(geminiGroup.models[0].available, true);
+    assert.equal(geminiGroup.models[0].effectiveEnabled, true);
+
+    const discovered = geminiGroup.models.find(m => m.slug === "gemini/4-custom");
+    assert.ok(discovered);
+    assert.deepEqual(discovered.supportedReasoningLevels, ["low", "medium", "high"]);
+  } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
 });

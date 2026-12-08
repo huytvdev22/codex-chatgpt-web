@@ -2,6 +2,7 @@ import type { Locator, Page } from "playwright-core";
 import { ModelConfigStore } from "../../models/model-config-store";
 import { clickResilient, humanPause } from "./ai-studio-human-timing";
 import {
+  AI_STUDIO_DEFAULT_MODEL_SLUG,
   AiStudioModelProvider,
   type AiStudioModelRouteDefinition,
   type AiStudioThinkingLevel,
@@ -12,6 +13,7 @@ export interface AiStudioCapabilityTarget {
   readonly remoteModelId: string;
   readonly displayName: string;
   readonly thinkingLevel: AiStudioThinkingLevel;
+  readonly skipCapabilitySelection?: boolean;
 }
 
 export interface AiStudioCapabilityResult {
@@ -148,7 +150,7 @@ export class AiStudioCapabilityPicker {
   }
 
   public resolveTarget(
-    modelId = "ai-studio/gemini-4-hydrogen",
+    modelId = AI_STUDIO_DEFAULT_MODEL_SLUG,
     requestedEffort?: string,
   ): AiStudioCapabilityTarget {
     const provider = AiStudioModelProvider.getInstance();
@@ -158,11 +160,26 @@ export class AiStudioCapabilityPicker {
         modelId,
       ) as AiStudioModelRouteDefinition | undefined) ??
       provider.findRoute(modelId);
+    const thinkingLevel = provider.resolveThinkingLevel(modelId, requestedEffort);
+    const normalizedId = normalizeRemoteId(modelId);
+    if (
+      resolved?.skipCapabilitySelection ||
+      modelId === "ai-studio" ||
+      modelId === "ai-studio/auto" ||
+      normalizedId === "auto"
+    ) {
+      return {
+        modelSlug: "ai-studio/auto",
+        remoteModelId: "",
+        displayName: resolved?.displayName || "Google AI Studio - Auto",
+        thinkingLevel,
+        skipCapabilitySelection: true,
+      };
+    }
     const cleanModel = normalizeRemoteId(
       resolved?.remoteModelId || modelId || "gemini-4-hydrogen",
     );
     const displayName = resolved?.displayName || cleanModel;
-    const thinkingLevel = provider.resolveThinkingLevel(modelId, requestedEffort);
     return {
       modelSlug: resolved?.slug || (modelId.startsWith("ai-studio/") ? modelId : `ai-studio/${cleanModel}`),
       remoteModelId: cleanModel,
@@ -175,6 +192,24 @@ export class AiStudioCapabilityPicker {
     page: Page,
     target: AiStudioCapabilityTarget,
   ): Promise<AiStudioCapabilityResult> {
+    if (target.skipCapabilitySelection) {
+      if (this.toolsDisabledPages.has(page)) {
+        return { modelSelected: true, thinkingSelected: true, toolsDisabled: true };
+      }
+      const toolsOutcome = await this.ensureToolsDisabled(page).catch(() => undefined);
+      return {
+        modelSelected: true,
+        thinkingSelected: true,
+        toolsDisabled: Boolean(
+          this.toolsDisabledPages.has(page) ||
+            (toolsOutcome && toolsOutcome.failedTools.length === 0),
+        ),
+        ...(toolsOutcome && toolsOutcome.disabledTools.length > 0
+          ? { disabledTools: toolsOutcome.disabledTools }
+          : {}),
+      };
+    }
+
     const cacheKey = `${target.remoteModelId}:${target.thinkingLevel}`;
     let alreadyActiveModel = await this.isModelAlreadyActive(page, target);
     if (

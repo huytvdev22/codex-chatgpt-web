@@ -84,8 +84,12 @@ export class ChatGptCapabilityPicker {
     target: ChatGptCapabilityTarget,
     options?: ChatGptCapabilityEnsureOptions,
   ): Promise<ChatGptCapabilityResult> {
-    const scope = options?.cacheScope;
     const metrics = PerformanceTurnContext.get(page);
+    if (target.skipCapabilitySelection) {
+      metrics?.setCapabilityCacheOutcome("not-applicable");
+      return { modelSelected: true, effortAdjusted: true };
+    }
+    const scope = options?.cacheScope;
     const readiness = await this.waitForSelectorReady(page, options);
     if (readiness.kind !== "picker") {
       metrics?.setCapabilityCacheOutcome(

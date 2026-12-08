@@ -17,10 +17,11 @@ export interface DuckAiCapabilityTarget {
   readonly modelSlug: string;
   readonly modelLabel: string;
   readonly isAccountDefault?: boolean;
+  readonly skipCapabilitySelection?: boolean;
   readonly reasoningMode: DuckAiReasoningMode;
 }
 
-export const DUCK_AI_DEFAULT_MODEL_SLUG = "duck-ai/gpt-6-luna";
+export const DUCK_AI_DEFAULT_MODEL_SLUG = "duck-ai/auto";
 
 const DUCK_AI_REASONING_LEVELS: DuckAiModelRouteDefinition["reasoningLevels"] = [
   {
@@ -44,6 +45,7 @@ export class DuckAiModelProvider extends BaseModelProvider<DuckAiModelRouteDefin
   public readonly id = "duck-ai";
   public readonly exactSlugs = [
     "duck-ai",
+    "duck-ai/auto",
     "duck-ai/gpt-6-luna",
     "duck-ai/gpt-5.4-mini",
     "duck-ai/claude-haiku-5.5",
@@ -53,6 +55,21 @@ export class DuckAiModelProvider extends BaseModelProvider<DuckAiModelRouteDefin
   ] as const;
   public readonly slugPrefixes = ["duck-ai/"] as const;
   public readonly routes: readonly DuckAiModelRouteDefinition[] = [
+    {
+      slug: "duck-ai/auto",
+      uiLabel: "Auto",
+      displayName: "Duck.ai - Auto",
+      description: "Auto — giữ nguyên model và reasoning hiện tại trên Duck.ai",
+      contextWindow: 128_000,
+      autoCompactTokenLimit: 115_200,
+      effectiveContextWindowPercent: 90,
+      inputModalities: ["text", "image"],
+      defaultReasoningLevel: "medium",
+      reasoningLevels: [
+        { effort: "medium", description: "Auto (giữ nguyên mặc định trên web)", mode: "fast" },
+      ],
+      skipCapabilitySelection: true,
+    },
     {
       slug: "duck-ai/gpt-6-luna",
       uiLabel: "GPT-6 Luna",
@@ -221,6 +238,7 @@ export class DuckAiModelProvider extends BaseModelProvider<DuckAiModelRouteDefin
       ...(route.isAccountDefault !== undefined
         ? { isAccountDefault: route.isAccountDefault }
         : {}),
+      ...(route.skipCapabilitySelection ? { skipCapabilitySelection: true } : {}),
       reasoningMode,
     };
   }

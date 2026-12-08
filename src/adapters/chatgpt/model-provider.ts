@@ -19,10 +19,11 @@ export interface ChatGptCapabilityTarget {
   readonly modelLabel: string;
   readonly shortUiVersion?: string;
   readonly isAccountDefault?: boolean;
+  readonly skipCapabilitySelection?: boolean;
   readonly thinkingEffort: ChatGptThinkingEffort;
 }
 
-export const CHATGPT_DEFAULT_MODEL_SLUG = "chatgpt/gpt-6.2";
+export const CHATGPT_DEFAULT_MODEL_SLUG = "chatgpt/auto";
 
 const CHATGPT_REASONING_LEVELS: ChatGptModelRouteDefinition["reasoningLevels"] = [
   { effort: "low", description: "Instant", mode: "none" },
@@ -39,12 +40,28 @@ export class ChatGptModelProvider extends BaseModelProvider<ChatGptModelRouteDef
   public readonly id = "chatgpt";
   public readonly exactSlugs = [
     "chatgpt",
+    "chatgpt/auto",
     "chatgpt/gpt-6.2",
     "chatgpt/gpt-6",
     "chatgpt/gpt-5.6-sol",
   ] as const;
   public readonly slugPrefixes = ["chatgpt/"] as const;
   public readonly routes: readonly ChatGptModelRouteDefinition[] = [
+    {
+      slug: "chatgpt/auto",
+      uiLabel: "Auto",
+      displayName: "ChatGPT - Auto",
+      description: "Auto — giữ nguyên model và thinking hiện tại trên ChatGPT Web",
+      contextWindow: 1_000_000,
+      autoCompactTokenLimit: 900_000,
+      effectiveContextWindowPercent: 90,
+      inputModalities: ["text", "image"],
+      defaultReasoningLevel: "medium",
+      reasoningLevels: [
+        { effort: "medium", description: "Auto (giữ nguyên mặc định trên web)", mode: "medium" },
+      ],
+      skipCapabilitySelection: true,
+    },
     {
       slug: "chatgpt/gpt-6.2",
       uiLabel: "GPT-6.2",
@@ -155,6 +172,7 @@ export class ChatGptModelProvider extends BaseModelProvider<ChatGptModelRouteDef
       modelLabel: uiLabel,
       shortUiVersion: route.shortUiVersion,
       isAccountDefault: route.isAccountDefault,
+      ...(route.skipCapabilitySelection ? { skipCapabilitySelection: true } : {}),
       thinkingEffort,
     };
   }

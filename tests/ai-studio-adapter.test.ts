@@ -6,6 +6,7 @@ import { isTransientAiStudioWebError } from "../src/adapters/ai-studio/ai-studio
 import {
   AI_STUDIO_CONVERSATION_ID_WAIT_TIMEOUT_MS,
   AI_STUDIO_DEFAULT_DISABLED_TOOLS,
+  AI_STUDIO_DEFAULT_MODEL_SLUG,
   AI_STUDIO_NEW_CHAT_URL,
   AiStudioAdapter,
   AiStudioBrowserWorker,
@@ -72,16 +73,22 @@ function makeParsedRequest(overrides: Partial<CodexParsedRequest> = {}): CodexPa
 }
 
 describe("Google AI Studio Web Adapter (Playwright CDP)", () => {
-  test("ModelRegistry & AdapterRegistry đăng ký model mặc định ai-studio/gemini-4-hydrogen và hỗ trợ prefix ai-studio/ cho auto-discovery", () => {
+  test("ModelRegistry & AdapterRegistry đăng ký model mặc định ai-studio/auto và hỗ trợ prefix ai-studio/ cho auto-discovery", () => {
     const modelProvider = AiStudioModelProvider.getInstance();
     expect(modelProvider.id).toBe("ai-studio");
     expect(modelProvider.routes.map((route) => route.slug)).toEqual([
+      "ai-studio/auto",
       "ai-studio/gemini-4-hydrogen",
     ]);
+    expect(AI_STUDIO_DEFAULT_MODEL_SLUG).toBe("ai-studio/auto");
+    expect(modelProvider.matchModelSlug("ai-studio")).toBe(true);
+    expect(modelProvider.matchModelSlug("ai-studio/auto")).toBe(true);
     expect(modelProvider.matchModelSlug("ai-studio/gemini-4-hydrogen")).toBe(true);
     expect(modelProvider.matchModelSlug("ai-studio-pw/gemini-4-hydrogen")).toBe(false);
     expect(modelProvider.matchModelSlug("ai-studio/gemini-4-carbon")).toBe(true);
 
+    expect(ModelRegistry.getInstance().findProvider("ai-studio")?.id).toBe("ai-studio");
+    expect(ModelRegistry.getInstance().findRoute("ai-studio")?.slug).toBe("ai-studio/auto");
     expect(ModelRegistry.getInstance().findProvider("ai-studio/gemini-4-hydrogen")?.id).toBe(
       "ai-studio",
     );
@@ -104,9 +111,14 @@ describe("Google AI Studio Web Adapter (Playwright CDP)", () => {
   test("parse/normalize AI Studio conversation URL bảo toàn chữ hoa/thường và từ chối new_chat", () => {
     const sampleId = "1f4VKkbKG5PxctRMKVZN4bR3TRBcc1ROb";
     expect(AI_STUDIO_NEW_CHAT_URL).toBe(
+      "https://aistudio.google.com/prompts/new_chat",
+    );
+    expect(buildAiStudioNewChatUrl()).toBe(AI_STUDIO_NEW_CHAT_URL);
+    expect(buildAiStudioNewChatUrl("ai-studio/auto")).toBe(AI_STUDIO_NEW_CHAT_URL);
+    expect(buildAiStudioNewChatUrl("auto")).toBe(AI_STUDIO_NEW_CHAT_URL);
+    expect(buildAiStudioNewChatUrl("gemini-4-hydrogen")).toBe(
       "https://aistudio.google.com/prompts/new_chat?model=gemini-4-hydrogen",
     );
-    expect(buildAiStudioNewChatUrl("gemini-4-hydrogen")).toBe(AI_STUDIO_NEW_CHAT_URL);
     expect(normalizeAiStudioConversationId(sampleId)).toBe(sampleId);
     expect(normalizeAiStudioConversationId("new_chat")).toBeUndefined();
     expect(parseAiStudioConversationId(`https://aistudio.google.com/prompts/${sampleId}`)).toBe(
@@ -2219,5 +2231,67 @@ describe("Google AI Studio Web Adapter (Playwright CDP)", () => {
     );
     expect(result.modelSelected).toBe(false);
     expect(result.reason).toContain("ms-model-selector");
+  });
+
+  test("AiStudioCapabilityPicker với ai-studio/auto bỏ qua chọn model và thinking nhưng vẫn tắt 5 tool mặc định", async () => {
+    const picker = new AiStudioCapabilityPicker();
+    const target = picker.resolveTarget("ai-studio/auto");
+    expect(target.skipCapabilitySelection).toBe(true);
+    expect(target.modelSlug).toBe("ai-studio/auto");
+
+    const switchStates = new Map<string, boolean>(
+      AI_STUDIO_DEFAULT_DISABLED_TOOLS.map(tool => [tool.selectors[0]!, true]),
+    );
+    let touchedModelOrThinking = false;
+
+    const fakePage = {
+      url: () => "https://aistudio.google.com/prompts/new_chat",
+      waitForTimeout: async () => {},
+      keyboard: { press: async () => {} },
+      evaluate: async () => {
+        touchedModelOrThinking = true;
+        return false;
+      },
+      locator: (selector: string) => {
+        if (
+          selector.includes("model-selector") ||
+          selector.includes("Thinking Level")
+        ) {
+          touchedModelOrThinking = true;
+        }
+        const matchedTool = AI_STUDIO_DEFAULT_DISABLED_TOOLS.find(tool =>
+          tool.selectors.includes(selector),
+        );
+        const loc: Record<string, unknown> = {
+          first: () => loc,
+          waitFor: async () => {},
+          isVisible: async () => Boolean(matchedTool),
+          isDisabled: async () => false,
+          getAttribute: async (name: string) => {
+            if (!matchedTool) return null;
+            if (name === "aria-checked") {
+              return switchStates.get(matchedTool.selectors[0]!) ? "true" : "false";
+            }
+            return null;
+          },
+          click: async () => {
+            if (matchedTool) {
+              switchStates.set(matchedTool.selectors[0]!, false);
+            }
+          },
+        };
+        return loc;
+      },
+    } as never;
+
+    const result = await picker.ensureCapabilityDetailed(fakePage, target);
+    expect(result).toEqual({
+      modelSelected: true,
+      thinkingSelected: true,
+      toolsDisabled: true,
+      disabledTools: AI_STUDIO_DEFAULT_DISABLED_TOOLS.map(tool => tool.label),
+    });
+    expect(touchedModelOrThinking).toBe(false);
+    expect([...switchStates.values()].every(v => v === false)).toBe(true);
   });
 });

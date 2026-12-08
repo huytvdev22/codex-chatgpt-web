@@ -13,6 +13,7 @@ describe("DuckAiModelProvider & Registry integration", () => {
     const modelProvider = DuckAiModelProvider.getInstance();
     expect(modelProvider.id).toBe("duck-ai");
     expect(modelProvider.routes.map((route) => route.slug)).toEqual([
+      "duck-ai/auto",
       "duck-ai/gpt-6-luna",
       "duck-ai/gpt-5.4-mini",
       "duck-ai/claude-haiku-5.5",
@@ -20,11 +21,14 @@ describe("DuckAiModelProvider & Registry integration", () => {
       "duck-ai/gpt-oss-120b",
       "duck-ai/gemma-4-31b",
     ]);
+    expect(DUCK_AI_DEFAULT_MODEL_SLUG).toBe("duck-ai/auto");
     expect(modelProvider.routes[0]?.contextWindow).toBe(128_000);
     expect(modelProvider.routes[0]?.autoCompactTokenLimit).toBe(115_200);
-    expect(modelProvider.routes[0]?.defaultReasoningLevel).toBe("low");
+    expect(modelProvider.routes[0]?.skipCapabilitySelection).toBe(true);
+    expect(modelProvider.routes[1]?.defaultReasoningLevel).toBe("low");
 
     expect(modelProvider.matchModelSlug("duck-ai")).toBe(true);
+    expect(modelProvider.matchModelSlug("duck-ai/auto")).toBe(true);
     expect(modelProvider.matchModelSlug("duck-ai/gpt-6-luna")).toBe(true);
     expect(modelProvider.matchModelSlug("duck-ai/gemma-4-31b")).toBe(true);
     expect(modelProvider.matchModelSlug("duckduckgo")).toBe(false);
@@ -45,6 +49,13 @@ describe("DuckAiModelProvider & Registry integration", () => {
 
   test("resolveCapabilityTarget ánh xạ reasoningMode (fast / reasoning) và buildRouteFromDiscovered", () => {
     const provider = DuckAiModelProvider.getInstance();
+
+    expect(provider.resolveCapabilityTarget("duck-ai/auto")).toEqual({
+      modelSlug: "duck-ai/auto",
+      modelLabel: "Auto",
+      skipCapabilitySelection: true,
+      reasoningMode: "fast",
+    });
 
     expect(provider.resolveCapabilityTarget("duck-ai/gpt-6-luna", "low")).toEqual({
       modelSlug: "duck-ai/gpt-6-luna",

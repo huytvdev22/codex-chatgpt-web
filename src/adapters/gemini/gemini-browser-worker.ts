@@ -218,39 +218,43 @@ export class GeminiBrowserWorker extends BaseWebBrowserWorker<
       options.modelSlug || GEMINI_DEFAULT_MODEL_SLUG,
       options.reasoning,
     );
-    const capabilityResult = await measure("modelSelectionMs", () =>
-      this.capabilityPicker.ensureCapabilityDetailed(
-        page,
-        target,
-        {
-          readyTimeoutMs: 10_000,
-          signal: options.signal,
-          ...(options.conversationKey && options.retain !== false
-            ? {
-                cacheScope: {
-                  conversationKey: options.conversationKey,
-                  existingConversationId: options.existingConversationId,
-                  launcherReused: options.launcherReused === true,
-                },
-              }
-            : {}),
-        },
-      ),
-    );
-    if (!capabilityResult.modelSelected) {
-      if (capabilityResult.quotaLimited) {
+    if (target.skipCapabilitySelection) {
+      metrics?.setCapabilityCacheOutcome("not-applicable");
+    } else {
+      const capabilityResult = await measure("modelSelectionMs", () =>
+        this.capabilityPicker.ensureCapabilityDetailed(
+          page,
+          target,
+          {
+            readyTimeoutMs: 10_000,
+            signal: options.signal,
+            ...(options.conversationKey && options.retain !== false
+              ? {
+                  cacheScope: {
+                    conversationKey: options.conversationKey,
+                    existingConversationId: options.existingConversationId,
+                    launcherReused: options.launcherReused === true,
+                  },
+                }
+              : {}),
+          },
+        ),
+      );
+      if (!capabilityResult.modelSelected) {
+        if (capabilityResult.quotaLimited) {
+          throw new Error(
+            `[Gemini Web Error] ${capabilityResult.reason || `Limit reached for model '${target.modelLabel || target.modelSlug}'.`}`,
+          );
+        }
         throw new Error(
-          `[Gemini Web Error] ${capabilityResult.reason || `Limit reached for model '${target.modelLabel || target.modelSlug}'.`}`,
+          `[Gemini] Không thể chuyển sang model '${target.modelLabel || target.modelSlug}' trên cuộc trò chuyện hiện tại: ${capabilityResult.reason || "không tìm thấy hoặc model bị giới hạn trên tài khoản này."}`,
         );
       }
-      throw new Error(
-        `[Gemini] Không thể chuyển sang model '${target.modelLabel || target.modelSlug}' trên cuộc trò chuyện hiện tại: ${capabilityResult.reason || "không tìm thấy hoặc model bị giới hạn trên tài khoản này."}`,
-      );
-    }
-    if (!capabilityResult.thinkingSelected) {
-      console.warn(
-        `[gemini-worker] Không thể đồng bộ Thinking level '${target.thinkingEffort}' cho model '${target.modelSlug}' (giữ best-effort).`,
-      );
+      if (!capabilityResult.thinkingSelected) {
+        console.warn(
+          `[gemini-worker] Không thể đồng bộ Thinking level '${target.thinkingEffort}' cho model '${target.modelSlug}' (giữ best-effort).`,
+        );
+      }
     }
     await this.assertNotAtUsageLimit(page);
   }

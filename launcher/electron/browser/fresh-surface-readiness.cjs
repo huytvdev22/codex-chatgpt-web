@@ -47,6 +47,9 @@ function resolveFreshTextTarget(providerId, rawUrl) {
   }
   if (url.pathname !== target.path) return null;
   if (providerId === "ai-studio") {
+    if (!url.search) {
+      return `${target.origin}${target.path}`;
+    }
     const models = url.searchParams.getAll("model");
     if ([...url.searchParams.keys()].length !== 1 || models.length !== 1
       || !/^gemini-[a-z0-9._-]+$/i.test(models[0])
@@ -60,6 +63,9 @@ function matchesFreshTextTarget(providerId, expectedUrl, actualUrl) {
   const expected = resolveFreshTextTarget(providerId, expectedUrl);
   const actual = resolveFreshTextTarget(providerId, actualUrl);
   if (expected === null || actual === null) return false;
+  if (providerId === "ai-studio" && expected === "https://aistudio.google.com/prompts/new_chat") {
+    return true;
+  }
   return expected === actual;
 }
 

@@ -416,18 +416,20 @@ export class DuckAiBrowserWorker extends BaseWebBrowserWorker<
       options.modelSlug || DUCK_AI_DEFAULT_MODEL_SLUG,
       options.reasoning,
     );
-    const capabilityResult = await measure("modelSelectionMs", () =>
-      this.capabilityPicker.ensureCapability(page, target, options.signal),
-    );
-    if (!capabilityResult.modelSelected) {
-      throw new Error(
-        `[Duck.ai] Không thể chọn model '${target.modelLabel || target.modelSlug}': ${capabilityResult.reason || "không tìm thấy trong danh sách model."}`,
+    if (!target.skipCapabilitySelection) {
+      const capabilityResult = await measure("modelSelectionMs", () =>
+        this.capabilityPicker.ensureCapability(page, target, options.signal),
       );
-    }
-    if (!capabilityResult.reasoningSelected) {
-      console.warn(
-        `[duck-ai-worker] Không thể đồng bộ Reasoning mode '${target.reasoningMode}' (giữ best-effort).`,
-      );
+      if (!capabilityResult.modelSelected) {
+        throw new Error(
+          `[Duck.ai] Không thể chọn model '${target.modelLabel || target.modelSlug}': ${capabilityResult.reason || "không tìm thấy trong danh sách model."}`,
+        );
+      }
+      if (!capabilityResult.reasoningSelected) {
+        console.warn(
+          `[duck-ai-worker] Không thể đồng bộ Reasoning mode '${target.reasoningMode}' (giữ best-effort).`,
+        );
+      }
     }
   }
 
