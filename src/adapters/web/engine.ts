@@ -1240,6 +1240,7 @@ export class WebTurnEngine {
               type: "error",
               message: prefix ? `${prefix} ${rawMsg}` : rawMsg,
               ...(classified.error.code === "insufficient_quota" ||
+              classified.error.type === "authentication_error" ||
               isModelTemporarilyUnavailableMessage(rawMsg)
                 ? { retryable: false }
                 : {}),

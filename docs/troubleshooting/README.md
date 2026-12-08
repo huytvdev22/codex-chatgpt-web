@@ -5,6 +5,7 @@
 
 | ID | Vấn đề / Lỗi | Providers | Trạng thái | File chi tiết |
 | :--- | :--- | :--- | :--- | :--- |
+| **186** | Văng màn hình đăng nhập Google (`accounts.google.com`) nhưng báo `Timeout 15000ms exceeded` thay vì lỗi xác thực `401` trên AI Studio & TTS | `ai-studio`, `speech`, `web`, `server`, `launcher` | ✅ Đã Confirm | [186-ai-studio-login-redirect-timeout-to-auth-error.md](./186-ai-studio-login-redirect-timeout-to-auth-error.md) |
 | **185** | Không gửi `<tool_result>` ở turn sau khi Codex CLI chèn `developer` `<command_sessions>` ngay sau `function_call_output` (`rp_681f9518`) | `all-providers`, `gemini`, `web`, `normalization` | ⏳ Chờ User Test & Confirm | [185-codex-trailing-command-sessions-blocks-tool-results.md](./185-codex-trailing-command-sessions-blocks-tool-results.md) |
 | **184** | API tạo voice AI Studio chạy tuần tự khi gọi song song nhiều luồng (`SpeechSurfaceSlotPool` + `x-codex-conversation-key`) | `ai-studio`, `speech`, `launcher`, `web` | ✅ Đã Confirm | [184-ai-studio-speech-parallel-slot-pool.md](./184-ai-studio-speech-parallel-slot-pool.md) |
 | **183** | Thêm model mặc định `<provider>/auto` (vào thẳng ô chat, bỏ qua chọn model & thinking) cho cả 5 adapter (`m365-copilot`, `ai-studio`, `gemini`, `chatgpt`, `duck-ai`) | `all-providers`, `models`, `launcher` | ✅ Đã Confirm | [183-default-auto-model-across-all-adapters.md](./183-default-auto-model-across-all-adapters.md) |

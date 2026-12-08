@@ -9,7 +9,7 @@ import {
   normalizeGeminiConversationUrl,
   parseGeminiConversationId,
 } from "../adapters/gemini/conversation-url";
-import { formatErrorResponse } from "../bridge";
+import { adapterFailureFromMessage, formatErrorResponse } from "../bridge";
 import { readCodexConfiguredModel } from "../codex-integration-document";
 import { ModelRegistry } from "../models/model-registry";
 import type { ResponsesService } from "./responses-service";
@@ -703,7 +703,12 @@ export class ImagesService {
       if (error instanceof Error && error.name === "GeminiImageRefusalError") {
         return formatErrorResponse(422, "invalid_request_error", message);
       }
-      return formatErrorResponse(502, "adapter_error", message);
+      const classified = adapterFailureFromMessage(message);
+      return formatErrorResponse(
+        classified.httpStatus,
+        classified.error.type,
+        classified.error.message,
+      );
     }
   }
 }

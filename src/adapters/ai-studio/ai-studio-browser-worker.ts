@@ -33,10 +33,14 @@ import {
 import {
   AI_STUDIO_CONVERSATION_ID_WAIT_TIMEOUT_MS,
   AI_STUDIO_ORIGIN,
+  assertAiStudioPageAuthenticated,
   buildAiStudioConversationUrl,
   buildAiStudioNewChatUrl,
+  isAiStudioAuthRequiredError,
+  isAiStudioAuthUrl,
   parseAiStudioConversationId,
   waitForAiStudioConversationId,
+  waitForLocatorOrAuthRedirect,
 } from "./conversation-url";
 import { AiStudioCapabilityPicker } from "./capability-picker";
 import { AI_STUDIO_DEFAULT_MODEL_SLUG } from "./model-provider";
@@ -147,6 +151,7 @@ export function resolveAiStudioSubmitShortcut(
 const MAX_TRANSIENT_WEB_RETRIES = 2;
 
 export function isTransientAiStudioWebError(error: unknown): boolean {
+  if (isAiStudioAuthRequiredError(error)) return false;
   const message = error instanceof Error ? error.message : String(error ?? "");
   if (!message) return false;
   if (
@@ -154,6 +159,9 @@ export function isTransientAiStudioWebError(error: unknown): boolean {
       message,
     ) ||
     /model isn['’]t available|model is not available|model unavailable|service is unavailable|service unavailable|please wait a minute/i.test(
+      message,
+    ) ||
+    /phiên đăng nhập|trang đăng nhập|sign in with chrome|session is signed out|signed out|unauthenticated/i.test(
       message,
     ) ||
     /AbortError/i.test(message)
@@ -275,19 +283,40 @@ export class AiStudioBrowserWorker extends BaseWebBrowserWorker<
   private async waitForVisibleComposer(
     page: Page,
     timeoutMs = 20_000,
+    signal?: AbortSignal,
   ): Promise<void> {
+    await assertAiStudioPageAuthenticated(page, { signal });
     if (typeof (page as { locator?: unknown }).locator !== "function") {
-      await page.waitForSelector(AI_STUDIO_DOM_SELECTORS.composer, {
-        state: "visible",
-        timeout: timeoutMs,
-      });
+      try {
+        await page.waitForSelector(AI_STUDIO_DOM_SELECTORS.composer, {
+          state: "visible",
+          timeout: timeoutMs,
+        });
+      } catch (err) {
+        await assertAiStudioPageAuthenticated(page, {
+          signal,
+          checkDomSignIn: true,
+        });
+        throw err;
+      }
       return;
     }
     const composer = this.getVisibleComposerLocator(page);
     try {
-      await composer.waitFor({ state: "visible", timeout: Math.min(timeoutMs, 12_000) });
+      await waitForLocatorOrAuthRedirect(page, composer, {
+        timeout: Math.min(timeoutMs, 12_000),
+        signal,
+        checkDomOnTimeout: true,
+      });
       return;
-    } catch {
+    } catch (firstErr) {
+      if (isAiStudioAuthRequiredError(firstErr)) {
+        throw firstErr;
+      }
+      await assertAiStudioPageAuthenticated(page, {
+        signal,
+        checkDomSignIn: true,
+      });
       await page
         .evaluate(() => {
           window.dispatchEvent(new Event("resize"));
@@ -295,9 +324,20 @@ export class AiStudioBrowserWorker extends BaseWebBrowserWorker<
         .catch(() => { });
       await this.dismissObstructingNudges(page);
       try {
-        await composer.waitFor({ state: "visible", timeout: 3_000 });
+        await waitForLocatorOrAuthRedirect(page, composer, {
+          timeout: 3_000,
+          signal,
+          checkDomOnTimeout: true,
+        });
         return;
-      } catch {
+      } catch (secondErr) {
+        if (isAiStudioAuthRequiredError(secondErr)) {
+          throw secondErr;
+        }
+        await assertAiStudioPageAuthenticated(page, {
+          signal,
+          checkDomSignIn: true,
+        });
         console.warn(
           "[ai-studio-worker] Ô nhập liệu AI Studio đang bị ẩn (hidden), thử tải lại trang để phục hồi layout...",
         );
@@ -307,8 +347,13 @@ export class AiStudioBrowserWorker extends BaseWebBrowserWorker<
         await page
           .reload({ waitUntil: "domcontentloaded", timeout: 25_000 })
           .catch(() => { });
+        await assertAiStudioPageAuthenticated(page, { signal });
         await this.dismissObstructingNudges(page);
-        await composer.waitFor({ state: "visible", timeout: timeoutMs });
+        await waitForLocatorOrAuthRedirect(page, composer, {
+          timeout: timeoutMs,
+          signal,
+          checkDomOnTimeout: true,
+        });
       }
     }
   }
@@ -387,6 +432,7 @@ export class AiStudioBrowserWorker extends BaseWebBrowserWorker<
     options: AiStudioBrowserRunOptions,
   ): Promise<void> {
     const initialUrl = page.url();
+    await assertAiStudioPageAuthenticated(page, { signal: options.signal });
     const currentConversationId = parseAiStudioConversationId(initialUrl);
 
     if (options.existingConversationId) {
@@ -406,9 +452,10 @@ export class AiStudioBrowserWorker extends BaseWebBrowserWorker<
           waitUntil: "domcontentloaded",
           timeout: 25_000,
         });
+        await assertAiStudioPageAuthenticated(page, { signal: options.signal });
       }
 
-      await this.waitForVisibleComposer(page, 20_000);
+      await this.waitForVisibleComposer(page, 20_000, options.signal);
       await page
         .waitForSelector(".chat-session-content ms-chat-turn", { timeout: 15_000 })
         .catch(() => { });
@@ -424,7 +471,7 @@ export class AiStudioBrowserWorker extends BaseWebBrowserWorker<
         Boolean(currentConversationId) ||
         initialUrl.startsWith(`${AI_STUDIO_ORIGIN}/prompts/new_chat`);
       if (onAiStudioChatPage) {
-        await this.waitForVisibleComposer(page, 20_000);
+        await this.waitForVisibleComposer(page, 20_000, options.signal);
         return;
       }
     }
@@ -433,7 +480,9 @@ export class AiStudioBrowserWorker extends BaseWebBrowserWorker<
     const targetNewChatUrl = buildAiStudioNewChatUrl(modelName);
     const isOnNewChatUrl = initialUrl.startsWith(`${AI_STUDIO_ORIGIN}/prompts/new_chat`);
     if (isOnNewChatUrl) {
-      await this.waitForVisibleComposer(page, 12_000).catch(() => { });
+      await this.waitForVisibleComposer(page, 12_000, options.signal).catch((err) => {
+        if (isAiStudioAuthRequiredError(err)) throw err;
+      });
     }
 
     const isCleanBlankNewChat = isOnNewChatUrl
@@ -480,16 +529,17 @@ export class AiStudioBrowserWorker extends BaseWebBrowserWorker<
         waitUntil: "domcontentloaded",
         timeout: 25_000,
       });
+      await assertAiStudioPageAuthenticated(page, { signal: options.signal });
     }
 
-    await this.waitForVisibleComposer(page, 20_000);
+    await this.waitForVisibleComposer(page, 20_000, options.signal);
   }
 
   protected override async prepareProvider(
     page: Page,
     options: AiStudioBrowserRunOptions,
   ): Promise<void> {
-    await this.waitForVisibleComposer(page, 15_000);
+    await this.waitForVisibleComposer(page, 15_000, options.signal);
     await this.dismissObstructingNudges(page);
 
     const target = this.capabilityPicker.resolveTarget(
@@ -650,7 +700,10 @@ export class AiStudioBrowserWorker extends BaseWebBrowserWorker<
     }
 
     const composer = this.getVisibleComposerLocator(page);
-    await composer.waitFor({ state: "visible", timeout: 10_000 });
+    await waitForLocatorOrAuthRedirect(page, composer, {
+      timeout: 10_000,
+      signal: options.signal,
+    });
     await composer.scrollIntoViewIfNeeded({ timeout: 1_500 }).catch(() => { });
     const { position } = await moveMouseToLocatorWithPosition(
       page,
@@ -922,6 +975,10 @@ export class AiStudioBrowserWorker extends BaseWebBrowserWorker<
     baseline: AiStudioResponseBaseline,
     options: AiStudioBrowserRunOptions,
   ): Promise<void> {
+    const liveUrl = typeof page.url === "function" ? page.url() : "";
+    if (isAiStudioAuthUrl(liveUrl)) {
+      await assertAiStudioPageAuthenticated(page, { signal: options.signal });
+    }
     const state = this.getRuntimeState(page);
     state.attempts += 1;
     const now = Date.now();

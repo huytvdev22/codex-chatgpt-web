@@ -10,7 +10,15 @@ import {
   humanPause,
   waitForBotGuardReady,
 } from "./ai-studio-human-timing";
-import { AI_STUDIO_ORIGIN } from "./conversation-url";
+import {
+  AI_STUDIO_ORIGIN,
+  AiStudioAuthRequiredError,
+  assertAiStudioPageAuthenticated,
+  detectAiStudioSignedOutDom,
+  isAiStudioAuthRequiredError,
+  isAiStudioAuthUrl,
+  waitForLocatorOrAuthRedirect,
+} from "./conversation-url";
 
 export const AI_STUDIO_DEFAULT_TTS_MODEL = "gemini-2.5-pro-preview-tts";
 
@@ -192,6 +200,7 @@ const MAX_TRANSIENT_SPEECH_RETRIES = 1;
  * có thể tự phục hồi bằng reload + retry, loại trừ lỗi quota/rate-limit/model không khả dụng.
  */
 export function isTransientAiStudioSpeechError(error: unknown): boolean {
+  if (isAiStudioAuthRequiredError(error)) return false;
   const message = error instanceof Error ? error.message : String(error ?? "");
   if (!message) return false;
   if (
@@ -199,6 +208,9 @@ export function isTransientAiStudioSpeechError(error: unknown): boolean {
       message,
     ) ||
     /model isn['’]t available|model is not available|model unavailable|service is unavailable|service unavailable|invalid argument|unauthenticated/i.test(
+      message,
+    ) ||
+    /phiên đăng nhập|trang đăng nhập|sign in with chrome|session is signed out|signed out/i.test(
       message,
     ) ||
     /AbortError/i.test(message)
@@ -280,6 +292,7 @@ export class AiStudioSpeechWorker {
     options: AiStudioSpeechRunOptions,
   ): Promise<AiStudioSpeechResult> {
     this.throwIfAborted(options.signal);
+    await assertAiStudioPageAuthenticated(page, { signal: options.signal });
 
     const targetUrl = buildAiStudioSpeechUrl(options.modelId);
     const isAlreadyOnTargetSpeechUrl = (() => {
@@ -300,6 +313,7 @@ export class AiStudioSpeechWorker {
 
     if (!isAlreadyOnTargetSpeechUrl) {
       await page.goto(targetUrl, { waitUntil: "domcontentloaded", timeout: 25_000 });
+      await assertAiStudioPageAuthenticated(page, { signal: options.signal });
     }
 
     if (options.reusedSurface) {
@@ -362,10 +376,11 @@ export class AiStudioSpeechWorker {
       await this.configureTemperature(page, options.temperature, options.signal);
     }
 
-    await page
-      .locator(SPEECH_SELECTORS.runButton)
-      .first()
-      .waitFor({ state: "visible", timeout: 10_000 });
+    await waitForLocatorOrAuthRedirect(
+      page,
+      page.locator(SPEECH_SELECTORS.runButton).first(),
+      { timeout: 10_000, signal: options.signal },
+    );
 
     if (!options.reusedSurface) {
       await waitForBotGuardReady(page, 2_000, 2_800).catch(() => {});
@@ -411,9 +426,11 @@ export class AiStudioSpeechWorker {
     const presetLocator = page.locator(SPEECH_SELECTORS.presetCoHost).first();
     const textToggle = page.locator(SPEECH_SELECTORS.textModeToggle).first();
 
-    const deadline = Date.now() + 20_000;
+    const startedAt = Date.now();
+    const deadline = startedAt + 20_000;
     while (Date.now() < deadline) {
       this.throwIfAborted(signal);
+      await assertAiStudioPageAuthenticated(page, { signal });
       await dismissAiStudioWelcomeDialogs(page);
       if (await promptLocator.isVisible().catch(() => false)) break;
       if (await textToggle.isVisible().catch(() => false)) break;
@@ -421,10 +438,20 @@ export class AiStudioSpeechWorker {
         await humanPause(page, 350, 600, signal);
         await clickResilient(presetLocator, 3_000, { signal });
         await humanPause(page, 400, 700, signal);
-        await textToggle.waitFor({ state: "visible", timeout: 15_000 }).catch(async () => {
-          await promptLocator.waitFor({ state: "visible", timeout: 5_000 });
+        await waitForLocatorOrAuthRedirect(page, textToggle, {
+          timeout: 15_000,
+          signal,
+        }).catch(async (err) => {
+          if (isAiStudioAuthRequiredError(err)) throw err;
+          await waitForLocatorOrAuthRedirect(page, promptLocator, {
+            timeout: 5_000,
+            signal,
+          });
         });
         break;
+      }
+      if (Date.now() - startedAt >= 1_500 && (await detectAiStudioSignedOutDom(page))) {
+        throw new AiStudioAuthRequiredError();
       }
       await page.waitForTimeout(200);
     }
@@ -440,7 +467,11 @@ export class AiStudioSpeechWorker {
       }
     }
 
-    await promptLocator.waitFor({ state: "visible", timeout: 15_000 });
+    await waitForLocatorOrAuthRedirect(page, promptLocator, {
+      timeout: 15_000,
+      signal,
+      checkDomOnTimeout: true,
+    });
   }
 
   private async configureTemperature(
@@ -798,6 +829,10 @@ export class AiStudioSpeechWorker {
 
     while (Date.now() < deadline) {
       this.throwIfAborted(options.signal);
+      const liveUrl = typeof page.url === "function" ? page.url() : "";
+      if (isAiStudioAuthUrl(liveUrl)) {
+        await assertAiStudioPageAuthenticated(page, { signal: options.signal });
+      }
 
       if (
         options.heartbeat &&

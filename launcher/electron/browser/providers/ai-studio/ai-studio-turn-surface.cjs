@@ -5,6 +5,26 @@ const ALLOWED_AI_STUDIO_HOSTS = new Set([
   "accounts.google.com",
 ]);
 
+const INTERACTIVE_AI_STUDIO_AUTH_HOSTS = new Set([
+  "accounts.google.com",
+  "accounts.youtube.com",
+  "myaccount.google.com",
+  "gds.google.com",
+  "consent.google.com",
+]);
+
+function isInteractiveAiStudioAuthUrl(rawUrl) {
+  let url;
+  try { url = new URL(rawUrl); }
+  catch { return false; }
+  if (url.protocol !== "https:") return false;
+  if (!INTERACTIVE_AI_STUDIO_AUTH_HOSTS.has(url.hostname)) return false;
+  if (url.hostname === "accounts.google.com" && url.searchParams.get("passive") === "true") {
+    return false;
+  }
+  return true;
+}
+
 function allowedAiStudioNavigation(rawUrl) {
   let url;
   try { url = new URL(rawUrl); }
@@ -93,6 +113,7 @@ function bindAiStudioTurnContents(host, tab) {
     syncAiStudioConversationBinding(host, tab, tab.url);
     tab.loading = false;
     tab.rendererReady = true;
+    tab.authenticationRequired = isInteractiveAiStudioAuthUrl(tab.url);
     tab.bootstrapReady = allowedAiStudioNavigation(tab.url);
     host.syncViewVisibility();
     if (tab.initializingSurface) {
@@ -157,6 +178,7 @@ function bindAiStudioTurnContents(host, tab) {
 module.exports = {
   allowedAiStudioNavigation,
   bindAiStudioTurnContents,
+  isInteractiveAiStudioAuthUrl,
   markAiStudioTurnSurface,
 };
 

@@ -4,19 +4,24 @@ import { BaseWebBrowserWorker } from "../src/adapters/web/browser";
 import { WebProviderAdapter } from "../src/adapters/web/web-provider-adapter";
 import { isTransientAiStudioWebError } from "../src/adapters/ai-studio/ai-studio-browser-worker";
 import {
+  AI_STUDIO_AUTH_REQUIRED_MESSAGE,
   AI_STUDIO_CONVERSATION_ID_WAIT_TIMEOUT_MS,
   AI_STUDIO_DEFAULT_DISABLED_TOOLS,
   AI_STUDIO_DEFAULT_MODEL_SLUG,
   AI_STUDIO_NEW_CHAT_URL,
   AiStudioAdapter,
+  AiStudioAuthRequiredError,
   AiStudioBrowserWorker,
   AiStudioCapabilityPicker,
+  AiStudioModelDiscovery,
   AiStudioModelProvider,
   aiStudioConversationKey,
   buildAiStudioConversationUrl,
   buildAiStudioNewChatUrl,
   buildAiStudioSpeechUrl,
+  isAiStudioAuthUrl,
   isAiStudioGenerationRequest,
+  isPassiveGoogleAuthUrl,
   normalizeAiStudioConversationId,
   parseAiStudioConversationId,
   resolveAiStudioSubmitShortcut,
@@ -2293,5 +2298,129 @@ describe("Google AI Studio Web Adapter (Playwright CDP)", () => {
     });
     expect(touchedModelOrThinking).toBe(false);
     expect([...switchStates.values()].every(v => v === false)).toBe(true);
+  });
+
+  test("isAiStudioAuthUrl & isPassiveGoogleAuthUrl nhận diện đúng trang đăng nhập Google", () => {
+    expect(isAiStudioAuthUrl("https://accounts.google.com/v3/signin/accountchooser")).toBe(true);
+    expect(isAiStudioAuthUrl("https://consent.google.com/m?continue=https://aistudio.google.com")).toBe(true);
+    expect(isAiStudioAuthUrl("https://myaccount.google.com/")).toBe(true);
+    expect(isAiStudioAuthUrl("https://gds.google.com/web/chip")).toBe(true);
+    expect(isAiStudioAuthUrl("https://aistudio.google.com/prompts/new_chat")).toBe(false);
+    expect(isPassiveGoogleAuthUrl("https://accounts.google.com/ServiceLogin?passive=true")).toBe(true);
+    expect(isPassiveGoogleAuthUrl("https://accounts.google.com/v3/signin/accountchooser")).toBe(false);
+  });
+
+  test("AiStudioBrowserWorker fail-fast ngay khi ở accounts.google.com và không gọi page.reload()", async () => {
+    const worker = new AiStudioBrowserWorker();
+    let reloadCalls = 0;
+    let gotoCalls = 0;
+    let waitForCalls = 0;
+
+    const fakePage = {
+      url: () => "https://accounts.google.com/v3/signin/accountchooser",
+      goto: async () => {
+        gotoCalls += 1;
+      },
+      reload: async () => {
+        reloadCalls += 1;
+      },
+      waitForTimeout: async () => {},
+      on: () => {},
+      off: () => {},
+      evaluate: async () => false,
+      locator: () => {
+        const loc: Record<string, unknown> = {
+          first: () => loc,
+          locator: () => loc,
+          waitFor: async () => {
+            waitForCalls += 1;
+          },
+          isVisible: async () => false,
+        };
+        return loc;
+      },
+    } as never;
+
+    await expect(
+      worker.executeTurn(fakePage, {
+        prompt: "Xin chào",
+        onChunk: () => {},
+        isNewConversation: true,
+      }),
+    ).rejects.toThrow(AI_STUDIO_AUTH_REQUIRED_MESSAGE);
+
+    expect(gotoCalls).toBe(0);
+    expect(reloadCalls).toBe(0);
+    expect(waitForCalls).toBe(0);
+    expect(isTransientAiStudioWebError(new AiStudioAuthRequiredError())).toBe(false);
+
+    // Kịch bản 2: ban đầu đang ở new_chat nhưng redirect sang accountchooser khi chờ composer -> không reload
+    let liveUrl = "https://aistudio.google.com/prompts/new_chat";
+    let reloadCount2 = 0;
+    const listeners = new Map<string, Set<(frame: unknown) => void>>();
+    const mainFrame = { url: () => liveUrl };
+    const pageRedirect = {
+      url: () => liveUrl,
+      mainFrame: () => mainFrame,
+      on: (ev: string, fn: (frame: unknown) => void) => {
+        if (!listeners.has(ev)) listeners.set(ev, new Set());
+        listeners.get(ev)!.add(fn);
+      },
+      off: (ev: string, fn: (frame: unknown) => void) => {
+        listeners.get(ev)?.delete(fn);
+      },
+      goto: async () => {},
+      reload: async () => {
+        reloadCount2 += 1;
+      },
+      waitForTimeout: async () => {},
+      evaluate: async () => false,
+      locator: () => {
+        const loc: Record<string, unknown> = {
+          first: () => loc,
+          locator: () => loc,
+          isVisible: async () => false,
+          waitFor: async () => {
+            await new Promise<void>((resolve) => {
+              setTimeout(() => {
+                liveUrl = "https://accounts.google.com/v3/signin/accountchooser";
+                for (const fn of listeners.get("framenavigated") ?? []) {
+                  fn(mainFrame);
+                }
+                setTimeout(resolve, 2_000);
+              }, 30);
+            });
+          },
+        };
+        return loc;
+      },
+    } as never;
+
+    const startedAt = Date.now();
+    await expect(
+      worker.executeTurn(pageRedirect, {
+        prompt: "Xin chào",
+        onChunk: () => {},
+        isNewConversation: true,
+      }),
+    ).rejects.toThrow(AI_STUDIO_AUTH_REQUIRED_MESSAGE);
+    expect(reloadCount2).toBe(0);
+    expect(Date.now() - startedAt).toBeLessThan(1_000);
+  });
+
+  test("AiStudioModelDiscovery fail-fast khi bị chuyển sang accounts.google.com hoặc consent.google.com", async () => {
+    const discovery = new AiStudioModelDiscovery();
+    let gotoCalls = 0;
+    const signedOutPage = {
+      url: () => "https://consent.google.com/m?continue=https://aistudio.google.com",
+      goto: async () => {
+        gotoCalls += 1;
+      },
+    } as never;
+
+    await expect(discovery.discoverModels(signedOutPage)).rejects.toThrow(
+      "Google AI Studio session is signed out",
+    );
+    expect(gotoCalls).toBe(0);
   });
 });

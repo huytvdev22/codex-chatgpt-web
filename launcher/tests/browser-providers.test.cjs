@@ -603,6 +603,61 @@ test("ChatGptBrowserProvider supports external Chrome login, multi-profile parti
   }
 });
 
+test("ai-studio-turn-surface đánh dấu authenticationRequired khi redirect sang trang đăng nhập tương tác", () => {
+  const {
+    allowedAiStudioNavigation,
+    bindAiStudioTurnContents,
+    isInteractiveAiStudioAuthUrl,
+  } = require("../electron/browser/providers/ai-studio/ai-studio-turn-surface.cjs");
+
+  assert.equal(isInteractiveAiStudioAuthUrl("https://accounts.google.com/v3/signin/accountchooser"), true);
+  assert.equal(isInteractiveAiStudioAuthUrl("https://accounts.google.com/ServiceLogin?passive=true"), false);
+  assert.equal(isInteractiveAiStudioAuthUrl("https://aistudio.google.com/generate-speech"), false);
+
+  const listeners = new Map();
+  let currentUrl = "https://accounts.google.com/v3/signin/accountchooser";
+  const fakeContents = {
+    setWindowOpenHandler() {},
+    on(event, handler) {
+      listeners.set(event, handler);
+    },
+    getURL: () => currentUrl,
+    isDestroyed: () => false,
+    isLoadingMainFrame: () => false,
+    executeJavaScript: async () => undefined,
+  };
+  const tab = {
+    id: "tab-aistudio-auth-1",
+    traceId: "trace-aistudio-auth-1",
+    provider: "ai-studio",
+    profileId: "default",
+    initializingSurface: true,
+    url: currentUrl,
+    view: { webContents: fakeContents },
+  };
+  const host = {
+    providerRegistry: new Map(),
+    window: { isVisible: () => false },
+    snapshot: () => ({}),
+    publishState() {},
+    syncViewVisibility() {},
+    syncPowerSaveBlocker() {},
+    removeTurnTab() {},
+    logger: { info() {}, warn() {}, error() {} },
+  };
+
+  bindAiStudioTurnContents(host, tab);
+  listeners.get("did-finish-load")();
+
+  assert.equal(tab.authenticationRequired, true);
+  assert.equal(tab.bootstrapReady, allowedAiStudioNavigation(currentUrl));
+  assert.equal(tab.bootstrapReady, true);
+
+  currentUrl = "https://aistudio.google.com/generate-speech?model=gemini-2.5-pro-preview-tts";
+  listeners.get("did-finish-load")();
+  assert.equal(tab.authenticationRequired, false);
+});
+
 test("DuckAiBrowserProvider hỗ trợ ?chatID={uuid}, allowed navigation và bind conversationId", async () => {
   const {
     DUCK_AI_CHAT_URL,
@@ -692,5 +747,60 @@ test("DuckAiBrowserProvider hỗ trợ ?chatID={uuid}, allowed navigation và bi
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
+});
+
+test("ai-studio-turn-surface đánh dấu authenticationRequired khi redirect sang trang đăng nhập tương tác", () => {
+  const {
+    allowedAiStudioNavigation,
+    bindAiStudioTurnContents,
+    isInteractiveAiStudioAuthUrl,
+  } = require("../electron/browser/providers/ai-studio/ai-studio-turn-surface.cjs");
+
+  assert.equal(isInteractiveAiStudioAuthUrl("https://accounts.google.com/v3/signin/accountchooser"), true);
+  assert.equal(isInteractiveAiStudioAuthUrl("https://accounts.google.com/ServiceLogin?passive=true"), false);
+  assert.equal(isInteractiveAiStudioAuthUrl("https://aistudio.google.com/generate-speech"), false);
+
+  const listeners = new Map();
+  let currentUrl = "https://accounts.google.com/v3/signin/accountchooser";
+  const fakeContents = {
+    setWindowOpenHandler() {},
+    on(event, handler) {
+      listeners.set(event, handler);
+    },
+    getURL: () => currentUrl,
+    isDestroyed: () => false,
+    isLoadingMainFrame: () => false,
+    executeJavaScript: async () => undefined,
+  };
+  const tab = {
+    id: "tab-aistudio-auth-1",
+    traceId: "trace-aistudio-auth-1",
+    provider: "ai-studio",
+    profileId: "default",
+    initializingSurface: true,
+    url: currentUrl,
+    view: { webContents: fakeContents },
+  };
+  const host = {
+    providerRegistry: new Map(),
+    window: { isVisible: () => false },
+    snapshot: () => ({}),
+    publishState() {},
+    syncViewVisibility() {},
+    syncPowerSaveBlocker() {},
+    removeTurnTab() {},
+    logger: { info() {}, warn() {}, error() {} },
+  };
+
+  bindAiStudioTurnContents(host, tab);
+  listeners.get("did-finish-load")();
+
+  assert.equal(tab.authenticationRequired, true);
+  assert.equal(tab.bootstrapReady, allowedAiStudioNavigation(currentUrl));
+  assert.equal(tab.bootstrapReady, true);
+
+  currentUrl = "https://aistudio.google.com/generate-speech?model=gemini-2.5-pro-preview-tts";
+  listeners.get("did-finish-load")();
+  assert.equal(tab.authenticationRequired, false);
 });
 
