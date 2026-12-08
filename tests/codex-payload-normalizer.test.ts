@@ -3,6 +3,7 @@ import { parseRequest } from "../src/responses/parser";
 import { encodeCompactionSummary } from "../src/responses/compaction";
 import { CodexRawPayload, type CodexRawRequestWire } from "../src/adapters/web/normalization/codex-raw-payload";
 import { CodexPayloadNormalizer } from "../src/adapters/web/normalization/codex-normalizer";
+import { WebPromptCompiler } from "../src/adapters/web/prompt/compiler";
 
 describe("CodexPayloadNormalizer Tests (Giai đoạn 2)", () => {
   test("Namespace preservation & lookup collision handling", () => {
@@ -468,5 +469,178 @@ describe("CodexPayloadNormalizer Tests (Giai đoạn 2)", () => {
       .filter(line => line.startsWith("- Thời gian:"));
     expect(timeLines.length).toBe(1);
     expect(timeLines[0]).toMatch(/^-\sThời gian:\s2026-11-20\s\d{2}:\d{2}:\d{2}\s\(Asia\/Ho_Chi_Minh\)$/);
+  });
+
+  test("Trailing Tool Results: Tái hiện lỗi rp_681f9518 khi <command_sessions> (role developer) nằm sau function_call_output", () => {
+    const rawWire: CodexRawRequestWire = {
+      model: "gemini/auto",
+      input: [
+        { type: "message", role: "user", content: "xin chao" },
+        {
+          type: "function_call",
+          call_id: "call_gemini_1",
+          name: "exec_command",
+          arguments: '{"cmd":"Get-Content README.md"}',
+        },
+        {
+          type: "function_call_output",
+          call_id: "call_gemini_1",
+          output: "Exited with code 0\nReadme content",
+        },
+        {
+          type: "message",
+          role: "assistant",
+          content: "Mình đã đọc xong README.",
+        },
+        {
+          type: "message",
+          role: "user",
+          content: "**quét tiếp**",
+          internal_chat_message_metadata_passthrough: { content_item_kinds: ["user.text"] },
+        },
+        {
+          type: "function_call",
+          call_id: "call_gemini_k517gkxg",
+          name: "exec_command",
+          arguments: '{"cmd":"Get-ChildItem -Recurse"}',
+        },
+        {
+          type: "function_call_output",
+          call_id: "call_gemini_k517gkxg",
+          output: "Chunk ID: 51877c\nWall time: 10.0083 seconds\nProcess running with session ID 21711\nOutput:\nmatched-line-1",
+        },
+        {
+          type: "message",
+          role: "developer",
+          content: [
+            {
+              type: "input_text",
+              text: "<command_sessions>\nCurrent command sessions for this thread (supersedes earlier snapshots).\n21711: running\n</command_sessions>",
+            },
+          ],
+          internal_chat_message_metadata_passthrough: {
+            content_item_kinds: ["exec.command_sessions"],
+          },
+        },
+      ],
+    };
+
+    const normalized = CodexPayloadNormalizer.normalize(CodexRawPayload.from(rawWire));
+
+    expect(normalized.trailingToolResults.length).toBe(1);
+    expect(normalized.trailingToolResults[0].callId).toBe("call_gemini_k517gkxg");
+    expect(normalized.trailingToolResults[0].toolName).toBe("exec_command");
+    expect(normalized.trailingToolResults[0].output).toContain("Process running with session ID 21711");
+    expect(normalized.developerInstructions).toBeUndefined();
+    expect(normalized.priorHistory.some(h => h.content.includes("<command_sessions>"))).toBe(false);
+
+    const compiled = new WebPromptCompiler().compile({
+      normalized,
+      isNewConversation: false,
+      includeUserInstruction: false,
+    });
+    expect(compiled.scenario).toBe("TOOL_RESULT_CONTINUATION");
+    expect(compiled.finalPrompt).toContain('<tool_result id="call_gemini_k517gkxg">');
+    expect(compiled.finalPrompt).toContain("Process running with session ID 21711");
+  });
+
+  test("Trailing Tool Results: Thu đủ nhiều function_call_output khi xen kẽ harness message (<image_resize_notice>, <command_sessions>)", () => {
+    const rawWire: CodexRawRequestWire = {
+      model: "gemini/auto",
+      input: [
+        { type: "message", role: "user", content: "Xem ảnh và chạy lệnh" },
+        {
+          type: "function_call",
+          call_id: "call_img_view",
+          name: "view_image",
+          arguments: '{"path":"shot.png"}',
+        },
+        {
+          type: "function_call",
+          call_id: "call_cmd_run",
+          name: "exec_command",
+          arguments: '{"cmd":"dir"}',
+        },
+        {
+          type: "function_call_output",
+          call_id: "call_img_view",
+          output: "Loaded shot.png",
+        },
+        {
+          type: "message",
+          role: "user",
+          content: "<image_resize_notice>\nImage 1 of 1 was resized.\n</image_resize_notice>",
+          internal_chat_message_metadata_passthrough: {
+            content_item_kinds: ["images.resize_notice"],
+          },
+        },
+        {
+          type: "function_call_output",
+          call_id: "call_cmd_run",
+          output: "file-a.ts\nfile-b.ts",
+        },
+        {
+          type: "message",
+          role: "developer",
+          content: "<command_sessions>\n21711: running\n</command_sessions>",
+          internal_chat_message_metadata_passthrough: {
+            content_item_kinds: ["exec.command_sessions"],
+          },
+        },
+      ],
+    };
+
+    const normalized = CodexPayloadNormalizer.normalize(CodexRawPayload.from(rawWire));
+
+    expect(normalized.trailingToolResults.length).toBe(2);
+    expect(normalized.trailingToolResults.map(r => r.callId)).toEqual([
+      "call_img_view",
+      "call_cmd_run",
+    ]);
+    expect(normalized.trailingToolResults.map(r => r.toolName)).toEqual([
+      "view_image",
+      "exec_command",
+    ]);
+  });
+
+  test("Trailing Tool Results: Không nhận nhầm tool result cũ khi đã có assistant/user mới kèm <command_sessions> ở cuối", () => {
+    const rawWire: CodexRawRequestWire = {
+      model: "gemini/auto",
+      input: [
+        { type: "message", role: "user", content: "Quét repo" },
+        {
+          type: "function_call",
+          call_id: "call_old_scan",
+          name: "exec_command",
+          arguments: '{"cmd":"rg foo"}',
+        },
+        {
+          type: "function_call_output",
+          call_id: "call_old_scan",
+          output: "old result",
+        },
+        {
+          type: "message",
+          role: "assistant",
+          content: "Đã xong",
+        },
+        {
+          type: "message",
+          role: "user",
+          content: "Hỏi tiếp",
+        },
+        {
+          type: "message",
+          role: "developer",
+          content: "<command_sessions>\n21711: running\n</command_sessions>",
+          internal_chat_message_metadata_passthrough: {
+            content_item_kinds: ["exec.command_sessions"],
+          },
+        },
+      ],
+    };
+
+    const normalized = CodexPayloadNormalizer.normalize(CodexRawPayload.from(rawWire));
+    expect(normalized.trailingToolResults.length).toBe(0);
   });
 });

@@ -141,8 +141,7 @@ CODEX_WEB_TURN_TRACE=1 bun run start
 ```
 
 ```powershell
-$env:CODEX_WEB_TURN_TRACE = "1"
-npm run launcher:start
+$env:CODEX_WEB_TURN_TRACE = "1"; npm run launcher:start
 ```
 
 - **Thư mục lưu trace:** mặc định ghi tại `~/.codex-m365-copilot/diagnostics/turn-traces/<sessionKey>/`. Có thể đổi đường dẫn gốc bằng biến `CODEX_WEB_TURN_TRACE_DIR`.
