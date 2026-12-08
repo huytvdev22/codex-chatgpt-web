@@ -21,6 +21,8 @@ import {
   ThreadProfileBindingStore,
 } from "../src/limits";
 import { adapterFailureFromMessage } from "../src/lib/errors";
+import { classifyRuntimeDiagnosticError } from "../src/adapters/web/diagnostics/runtime-error-classifier";
+import { AiStudioAuthRequiredError } from "../src/adapters/ai-studio";
 import type { AdapterEvent, CodexParsedRequest } from "../src/types";
 
 function createParsedRequest(
@@ -1786,5 +1788,64 @@ describe("WebTurnEngine & WebProviderAdapter Contract Tests", () => {
     );
 
     expect(recordedIntents).toEqual(["new", "resume", "unknown"]);
+  });
+
+  test("29. adapterFailureFromMessage, classifyRuntimeDiagnosticError & WebTurnEngine trả 401/BROWSER_AUTH_REQUIRED và retryable=false khi hết phiên đăng nhập", async () => {
+    const authMessages = [
+      "[AI Studio] Phiên đăng nhập Google AI Studio đã hết hạn hoặc bị chuyển sang trang đăng nhập Google. Vui lòng Sign in with Chrome lại trên Launcher.",
+      "[Gemini] Phiên đăng nhập đã hết hạn hoặc bị chuyển sang trang đăng nhập Google. Vui lòng Sign in with Chrome lại trên Launcher.",
+      "[ChatGPT] Phiên đăng nhập đã hết hạn hoặc bị chuyển sang trang xác thực. Vui lòng Sign in with Chrome lại trên Launcher.",
+      "Google AI Studio session is signed out. Sign in with Chrome before refreshing models.",
+    ];
+
+    for (const msg of authMessages) {
+      const mapped = adapterFailureFromMessage(msg);
+      expect(mapped.httpStatus).toBe(401);
+      expect(mapped.error.type).toBe("authentication_error");
+      expect(mapped.error.code).toBe("invalid_api_key");
+
+      const diag = classifyRuntimeDiagnosticError(new Error(msg));
+      expect(diag?.errorCode).toBe("BROWSER_AUTH_REQUIRED");
+    }
+
+    const errInstanceDiag = classifyRuntimeDiagnosticError(new AiStudioAuthRequiredError());
+    expect(errInstanceDiag?.errorCode).toBe("BROWSER_AUTH_REQUIRED");
+
+    const definition: WebProviderDefinition = {
+      id: "ai-studio",
+      assistantName: "Gemini",
+      logPrefix: "ai-studio-adapter",
+      policies: {
+        manageLauncherLeaseInEngine: false,
+        emitErrorEventOnFailure: true,
+        rethrowError: false,
+      },
+      conversation: {
+        resolveConversationKey: () => "auth-non-retryable-key",
+      },
+      browser: {
+        launcherProviderId: "ai-studio",
+        executeTurn: async () => {
+          throw new AiStudioAuthRequiredError();
+        },
+      },
+    };
+
+    const engine = new WebTurnEngine(definition);
+    const events: AdapterEvent[] = [];
+    await engine.runTurn(
+      createParsedRequest([{ role: "user", content: "xin chào" }]),
+      { headers: new Headers() },
+      ev => events.push(ev),
+    );
+
+    expect(events).toEqual([
+      {
+        type: "error",
+        message:
+          "[AI Studio] Phiên đăng nhập Google AI Studio đã hết hạn hoặc bị chuyển sang trang đăng nhập Google. Vui lòng Sign in with Chrome lại trên Launcher.",
+        retryable: false,
+      },
+    ]);
   });
 });

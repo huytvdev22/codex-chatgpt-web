@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { AdapterRegistry, type ProviderAdapterFactory } from "../adapters/adapter-registry";
 import { resolveRequestedProfileId, type RawTurnImageInput } from "../adapters/base";
-import { formatErrorResponse } from "../bridge";
+import { adapterFailureFromMessage, formatErrorResponse } from "../bridge";
 import { ModelRegistry } from "../models/model-registry";
 import { V2ConversationStore } from "./v2-conversation-store";
 
@@ -338,7 +338,12 @@ export class RawResponsesService {
       if (abort.signal.aborted) {
         return formatErrorResponse(499, "request_aborted", message || "Request aborted by client");
       }
-      return formatErrorResponse(502, "adapter_error", message);
+      const classified = adapterFailureFromMessage(message);
+      return formatErrorResponse(
+        classified.httpStatus,
+        classified.error.type,
+        classified.error.message,
+      );
     } finally {
       this.releaseConversationLocks(lockKeys);
     }

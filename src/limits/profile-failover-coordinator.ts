@@ -38,6 +38,16 @@ export interface QuotaFailureHandlingResult {
   nextProfileId?: string;
 }
 
+export interface AuthFailureHandlingResult {
+  shouldFailover: boolean;
+  failedProfileId: string;
+  nextProfileId?: string;
+}
+
+export type ResolvedDescriptorProfiles = LauncherDescriptorProviderProfiles & {
+  descriptorCreatedAt?: string;
+};
+
 export function normalizeFailoverModelSlug(
   providerId: string,
   modelId?: string,
@@ -58,7 +68,7 @@ export function normalizeFailoverModelSlug(
 function defaultResolveDescriptorProfiles(
   providerId: string,
   explicitDescriptorPath?: string,
-): LauncherDescriptorProviderProfiles | null {
+): ResolvedDescriptorProfiles | null {
   const candidates = [
     ...(explicitDescriptorPath ? [explicitDescriptorPath] : []),
     join(getConfigDir(), "runtime", "launcher-browser.json"),
@@ -73,7 +83,12 @@ function defaultResolveDescriptorProfiles(
     const group =
       descriptor.providerProfiles?.[launcherId] ??
       descriptor.providerProfiles?.[providerId];
-    return group ?? null;
+    return group
+      ? {
+          ...group,
+          descriptorCreatedAt: descriptor.createdAt,
+        }
+      : null;
   } catch {
     return null;
   }
@@ -81,8 +96,9 @@ function defaultResolveDescriptorProfiles(
 
 /**
  * Điều phối lựa chọn profile đầu lượt, ghi nhận cooldown bị động khi gặp
- * lỗi hết hạn mức (`insufficient_quota`) và tự động failover sang profile
- * khác đã đăng nhập chưa bị limit khi cờ cấu hình được bật.
+ * lỗi hết hạn mức (`insufficient_quota`) hoặc trạng thái `signed_out` khi
+ * mất phiên đăng nhập (`authentication_error`), và tự động failover sang
+ * profile khác đã đăng nhập chưa bị limit/signed-out khi cờ cấu hình được bật.
  */
 export class ProfileFailoverCoordinator {
   private static readonly defaultInstance = new ProfileFailoverCoordinator();
@@ -95,7 +111,7 @@ export class ProfileFailoverCoordinator {
     private readonly profilesResolver: (
       providerId: string,
       explicitDescriptorPath?: string,
-    ) => LauncherDescriptorProviderProfiles | null = defaultResolveDescriptorProfiles,
+    ) => ResolvedDescriptorProfiles | null = defaultResolveDescriptorProfiles,
     private readonly cycleStore: ProfileQuotaCycleStore = ProfileQuotaCycleStore.getInstance(),
   ) {}
 
@@ -103,8 +119,12 @@ export class ProfileFailoverCoordinator {
     return ProfileFailoverCoordinator.defaultInstance;
   }
 
-  public isAutoSwitchEnabled(): boolean {
-    return this.settingsStore.isAutoSwitchEnabled();
+  public isAutoSwitchEnabled(providerId?: string): boolean {
+    return this.settingsStore.isAutoSwitchEnabled(providerId);
+  }
+
+  public isAuthFailoverEnabled(providerId?: string): boolean {
+    return this.settingsStore.isAuthFailoverEnabled(providerId);
   }
 
   public resolveInitialProfile(params: {
@@ -147,6 +167,17 @@ export class ProfileFailoverCoordinator {
       };
     }
 
+    const quotaSwitchEnabled = this.settingsStore.isAutoSwitchEnabled(
+      params.providerId,
+    );
+    const authSwitchEnabled = this.settingsStore.isAuthFailoverEnabled(
+      params.providerId,
+    );
+    const profileAuthById = new Map<string, boolean>();
+    for (const entry of group.profiles) {
+      profileAuthById.set(entry.id, entry.authenticated === true);
+    }
+
     const authenticatedProfiles = group.profiles.filter(
       (entry) => entry.authenticated === true,
     );
@@ -168,20 +199,42 @@ export class ProfileFailoverCoordinator {
       sticky && eligibleProfileIds.includes(sticky.profileId)
         ? sticky.profileId
         : undefined;
-    const activeValid = eligibleProfileIds.includes(group.activeProfileId)
+    const activeIsAuthenticated = eligibleProfileIds.includes(
+      group.activeProfileId,
+    );
+
+    if (!stickyValid && !activeIsAuthenticated && !authSwitchEnabled) {
+      return {
+        profileId: group.activeProfileId || undefined,
+        pinnedByCaller: false,
+        switchedFromStickyOrActive: false,
+        eligibleProfileIds,
+      };
+    }
+
+    const activeValid = activeIsAuthenticated
       ? group.activeProfileId
       : eligibleProfileIds[0];
     const candidateProfileId = stickyValid ?? activeValid;
 
-    if (
-      this.settingsStore.isAutoSwitchEnabled() &&
-      this.isProfileUnavailable(
+    const candidateQuotaUnavailable =
+      quotaSwitchEnabled &&
+      this.isProfileQuotaUnavailable(
         params.providerId,
         candidateProfileId,
         modelSlug,
         nowMs,
-      )
-    ) {
+      );
+    const candidateAuthUnavailable =
+      authSwitchEnabled &&
+      this.isProfileActivelySignedOut(
+        params.providerId,
+        candidateProfileId,
+        group.descriptorCreatedAt,
+        profileAuthById.get(candidateProfileId),
+      );
+
+    if (candidateQuotaUnavailable || candidateAuthUnavailable) {
       const nextProfileId = this.pickNextAvailableProfile(
         params.providerId,
         modelSlug,
@@ -189,6 +242,12 @@ export class ProfileFailoverCoordinator {
         new Set([candidateProfileId]),
         candidateProfileId,
         nowMs,
+        {
+          checkQuota: quotaSwitchEnabled,
+          checkAuth: authSwitchEnabled,
+          descriptorCreatedAt: group.descriptorCreatedAt,
+          profileAuthById,
+        },
       );
       if (nextProfileId) {
         this.threadProfileStore.bind(
@@ -269,7 +328,7 @@ export class ProfileFailoverCoordinator {
     if (
       params.pinnedByCaller ||
       params.hasEmittedOutput ||
-      !this.settingsStore.isAutoSwitchEnabled()
+      !this.settingsStore.isAutoSwitchEnabled(params.providerId)
     ) {
       return {
         shouldFailover: false,
@@ -277,6 +336,10 @@ export class ProfileFailoverCoordinator {
       };
     }
 
+    const profileAuthById = new Map<string, boolean>();
+    for (const item of group?.profiles ?? []) {
+      profileAuthById.set(item.id, item.authenticated === true);
+    }
     const eligibleProfileIds = (group?.profiles ?? [])
       .filter((item) => item.authenticated === true)
       .map((item) => item.id);
@@ -290,6 +353,106 @@ export class ProfileFailoverCoordinator {
       attempted,
       failedProfileId,
       nowMs,
+      {
+        checkQuota: true,
+        checkAuth: true,
+        descriptorCreatedAt: group?.descriptorCreatedAt,
+        profileAuthById,
+      },
+    );
+    if (!nextProfileId) {
+      return {
+        shouldFailover: false,
+        failedProfileId,
+      };
+    }
+
+    this.threadProfileStore.bind(
+      params.threadId,
+      params.providerId,
+      nextProfileId,
+      modelSlug,
+    );
+    return {
+      shouldFailover: true,
+      failedProfileId,
+      nextProfileId,
+    };
+  }
+
+  public handleAuthFailure(params: {
+    providerId: string;
+    modelId: string;
+    profileId?: string;
+    threadId?: string;
+    errorMessage: string;
+    pinnedByCaller: boolean;
+    attemptedProfileIds: ReadonlySet<string>;
+    hasEmittedOutput: boolean;
+    descriptorPath?: string;
+    nowMs?: number;
+  }): AuthFailureHandlingResult {
+    const nowMs = params.nowMs ?? Date.now();
+    const modelSlug = normalizeFailoverModelSlug(
+      params.providerId,
+      params.modelId,
+    );
+    const group = this.profilesResolver(
+      params.providerId,
+      params.descriptorPath,
+    );
+    const failedProfileId =
+      params.profileId?.trim().toLowerCase() ||
+      group?.activeProfileId?.trim().toLowerCase() ||
+      "default";
+    const failedProfileMeta = group?.profiles.find(
+      (item) => item.id === failedProfileId,
+    );
+
+    // Không ghi cooldown 6h cho lỗi đăng nhập để user Sign in with Chrome lại là dùng được ngay.
+    this.limitStore.saveFailure({
+      providerId: params.providerId,
+      profileId: failedProfileId,
+      profileName: failedProfileMeta?.name,
+      status: "signed_out",
+      message: params.errorMessage.trim().slice(0, 500),
+      checkedAt: new Date(nowMs).toISOString(),
+    });
+
+    if (
+      params.pinnedByCaller ||
+      params.hasEmittedOutput ||
+      !this.settingsStore.isAuthFailoverEnabled(params.providerId)
+    ) {
+      return {
+        shouldFailover: false,
+        failedProfileId,
+      };
+    }
+
+    const profileAuthById = new Map<string, boolean>();
+    for (const item of group?.profiles ?? []) {
+      profileAuthById.set(item.id, item.authenticated === true);
+    }
+    const eligibleProfileIds = (group?.profiles ?? [])
+      .filter((item) => item.authenticated === true)
+      .map((item) => item.id);
+    const attempted = new Set(params.attemptedProfileIds);
+    attempted.add(failedProfileId);
+
+    const nextProfileId = this.pickNextAvailableProfile(
+      params.providerId,
+      modelSlug,
+      eligibleProfileIds,
+      attempted,
+      failedProfileId,
+      nowMs,
+      {
+        checkQuota: true,
+        checkAuth: true,
+        descriptorCreatedAt: group?.descriptorCreatedAt,
+        profileAuthById,
+      },
     );
     if (!nextProfileId) {
       return {
@@ -354,6 +517,7 @@ export class ProfileFailoverCoordinator {
         cleanProfile,
       );
     }
+    this.limitStore.clearSignedOutRecord(params.providerId, cleanProfile);
   }
 
   private findActiveLimitRecord(
@@ -431,7 +595,29 @@ export class ProfileFailoverCoordinator {
     );
   }
 
-  private isProfileUnavailable(
+  private isProfileActivelySignedOut(
+    providerId: string,
+    profileId: string,
+    descriptorCreatedAt?: string,
+    profileAuthenticated?: boolean,
+  ): boolean {
+    const record = this.findActiveLimitRecord(providerId, profileId);
+    if (!record || record.status !== "signed_out") return false;
+    const descriptorTs = descriptorCreatedAt ? Date.parse(descriptorCreatedAt) : Number.NaN;
+    const checkedTs = record.checkedAt ? Date.parse(record.checkedAt) : Number.NaN;
+    if (
+      profileAuthenticated === true &&
+      Number.isFinite(descriptorTs) &&
+      Number.isFinite(checkedTs) &&
+      descriptorTs > checkedTs
+    ) {
+      this.limitStore.clearSignedOutRecord(providerId, profileId);
+      return false;
+    }
+    return true;
+  }
+
+  private isProfileQuotaUnavailable(
     providerId: string,
     profileId: string,
     modelSlug: string,
@@ -443,6 +629,40 @@ export class ProfileFailoverCoordinator {
     );
   }
 
+  private isProfileUnavailable(
+    providerId: string,
+    profileId: string,
+    modelSlug: string,
+    nowMs: number,
+    options?: {
+      checkQuota?: boolean;
+      checkAuth?: boolean;
+      descriptorCreatedAt?: string;
+      profileAuthenticated?: boolean;
+    },
+  ): boolean {
+    const checkQuota = options?.checkQuota ?? true;
+    const checkAuth = options?.checkAuth ?? true;
+    if (
+      checkQuota &&
+      this.isProfileQuotaUnavailable(providerId, profileId, modelSlug, nowMs)
+    ) {
+      return true;
+    }
+    if (
+      checkAuth &&
+      this.isProfileActivelySignedOut(
+        providerId,
+        profileId,
+        options?.descriptorCreatedAt,
+        options?.profileAuthenticated,
+      )
+    ) {
+      return true;
+    }
+    return false;
+  }
+
   private pickNextAvailableProfile(
     providerId: string,
     modelSlug: string,
@@ -450,6 +670,12 @@ export class ProfileFailoverCoordinator {
     excluded: ReadonlySet<string>,
     anchorProfileId: string,
     nowMs: number,
+    options?: {
+      checkQuota?: boolean;
+      checkAuth?: boolean;
+      descriptorCreatedAt?: string;
+      profileAuthById?: ReadonlyMap<string, boolean>;
+    },
   ): string | undefined {
     if (eligibleProfileIds.length === 0) return undefined;
     const startIdx = Math.max(0, eligibleProfileIds.indexOf(anchorProfileId));
@@ -460,12 +686,12 @@ export class ProfileFailoverCoordinator {
         eligibleProfileIds[(startIdx + offset) % eligibleProfileIds.length];
       if (!candidate || excluded.has(candidate)) continue;
       if (
-        this.isProfileUnavailable(
-          providerId,
-          candidate,
-          modelSlug,
-          nowMs,
-        )
+        this.isProfileUnavailable(providerId, candidate, modelSlug, nowMs, {
+          checkQuota: options?.checkQuota,
+          checkAuth: options?.checkAuth,
+          descriptorCreatedAt: options?.descriptorCreatedAt,
+          profileAuthenticated: options?.profileAuthById?.get(candidate),
+        })
       ) {
         continue;
       }

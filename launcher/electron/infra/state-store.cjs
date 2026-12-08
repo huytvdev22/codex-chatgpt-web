@@ -6,6 +6,27 @@ const SIDEBAR_MAX_WIDTH = 420;
 const SESSION_REFRESH_REMINDER_INTERVAL_MS = 48 * 60 * 60 * 1000;
 const DEFAULT_PROVIDER_PROFILE_ID = "default";
 const PROFILE_ID_PATTERN = /^[a-z0-9][a-z0-9-]{0,31}$/;
+const AUTO_SWITCH_PROVIDERS = ["ai-studio", "gemini", "chatgpt"];
+const AUTO_SWITCH_PROVIDER_SET = new Set(AUTO_SWITCH_PROVIDERS);
+
+function sanitizeAutoSwitchProviders(rawValue) {
+  if (rawValue === undefined) {
+    return [...AUTO_SWITCH_PROVIDERS];
+  }
+  if (!Array.isArray(rawValue)) {
+    return [...AUTO_SWITCH_PROVIDERS];
+  }
+  const seen = new Set();
+  const result = [];
+  for (const item of rawValue) {
+    if (typeof item !== "string") continue;
+    const clean = item.trim().toLowerCase();
+    if (!AUTO_SWITCH_PROVIDER_SET.has(clean) || seen.has(clean)) continue;
+    seen.add(clean);
+    result.push(clean);
+  }
+  return result;
+}
 
 const DEFAULT_STATE = Object.freeze({
   version: 1,
@@ -18,6 +39,8 @@ const DEFAULT_STATE = Object.freeze({
   showBrowserDuringTurns: true,
   muteAllAudio: true,
   autoSwitchProfileOnQuotaLimit: false,
+  autoSwitchProfileOnAuthError: false,
+  autoSwitchProviders: [...AUTO_SWITCH_PROVIDERS],
   experimentalBiggerContext: false,
   experimentalSkillAttachments: false,
   experimentalFreshConversationPerTurn: false,
@@ -137,6 +160,7 @@ function readState(filePath, { defaultProvider = DEFAULT_STATE.selectedProvider,
     } else {
       delete state.providerProfiles;
     }
+    state.autoSwitchProviders = sanitizeAutoSwitchProviders(parsed.autoSwitchProviders);
     for (const key of [
       "onboardingComplete",
       "githubOpened",
@@ -146,6 +170,7 @@ function readState(filePath, { defaultProvider = DEFAULT_STATE.selectedProvider,
       "showBrowserDuringTurns",
       "muteAllAudio",
       "autoSwitchProfileOnQuotaLimit",
+      "autoSwitchProfileOnAuthError",
       "experimentalBiggerContext",
       "experimentalSkillAttachments",
       "experimentalFreshConversationPerTurn",
@@ -218,6 +243,9 @@ function createStateStore(filePath, options = {}) {
       if (patch && Object.hasOwn(patch, "providerProfiles")) {
         next.providerProfiles = sanitizeProviderProfiles(patch.providerProfiles);
       }
+      if (patch && Object.hasOwn(patch, "autoSwitchProviders")) {
+        next.autoSwitchProviders = sanitizeAutoSwitchProviders(patch.autoSwitchProviders);
+      }
       writeState(filePath, next);
       state = next;
       return structuredClone(next);
@@ -226,6 +254,7 @@ function createStateStore(filePath, options = {}) {
 }
 
 module.exports = {
+  AUTO_SWITCH_PROVIDERS,
   DEFAULT_PROVIDER_PROFILE_ID,
   PROFILE_ID_PATTERN,
   SESSION_REFRESH_REMINDER_INTERVAL_MS,
@@ -233,6 +262,7 @@ module.exports = {
   SIDEBAR_MIN_WIDTH,
   createStateStore,
   nextSessionRefreshReminderAt,
+  sanitizeAutoSwitchProviders,
   sanitizeProviderProfiles,
   validateSidebarState,
 };

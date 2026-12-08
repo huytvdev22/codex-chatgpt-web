@@ -5,6 +5,8 @@ import {
   buildLimitEntryKey,
   computeLimitBucketSeverity,
   DEFAULT_LIMIT_WARNING_THRESHOLD_PERCENT,
+  toLauncherProviderId,
+  toRuntimeProviderId,
   type LimitBucketSeverity,
   type LimitSourceKind,
   type LimitStatusKind,
@@ -324,6 +326,41 @@ export class LimitStore {
     }
     const nextEntries = { ...file.entries };
     delete nextEntries[key];
+    this.writeFile({
+      version: 1,
+      updatedAt: new Date().toISOString(),
+      entries: nextEntries,
+    });
+    return true;
+  }
+
+  public clearSignedOutRecord(
+    providerId: string,
+    profileId: string,
+  ): boolean {
+    const file = this.readFile();
+    const cleanProfile = profileId.trim().toLowerCase() || "default";
+    const candidateProviders = new Set(
+      [
+        providerId.trim().toLowerCase(),
+        toRuntimeProviderId(providerId),
+        toLauncherProviderId(providerId),
+      ].filter(Boolean),
+    );
+    let nextEntries: Record<string, StoredProfileLimitRecord> | null = null;
+    for (const candidateProvider of candidateProviders) {
+      const key = buildLimitEntryKey(candidateProvider, cleanProfile);
+      const existing = (nextEntries ?? file.entries)[key];
+      if (existing?.status === "signed_out") {
+        if (!nextEntries) {
+          nextEntries = { ...file.entries };
+        }
+        delete nextEntries[key];
+      }
+    }
+    if (!nextEntries) {
+      return false;
+    }
     this.writeFile({
       version: 1,
       updatedAt: new Date().toISOString(),

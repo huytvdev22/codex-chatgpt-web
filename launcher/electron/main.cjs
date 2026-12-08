@@ -498,14 +498,22 @@ async function start() {
     showMainWindow,
     requestQuit,
   });
-  const syncFailoverSettings = (enabled) => {
+  const syncFailoverSettings = (stateOrEnabled) => {
     try {
+      const stateObj =
+        stateOrEnabled && typeof stateOrEnabled === "object"
+          ? stateOrEnabled
+          : { autoSwitchProfileOnQuotaLimit: stateOrEnabled === true };
       const targetPath = path.join(CORE_HOME, "profile-failover-settings.json");
       writePrivateFileAtomic(
         targetPath,
         `${JSON.stringify({
           version: 1,
-          autoSwitchProfileOnQuotaLimit: enabled === true,
+          autoSwitchProfileOnQuotaLimit: stateObj.autoSwitchProfileOnQuotaLimit === true,
+          autoSwitchProfileOnAuthError: stateObj.autoSwitchProfileOnAuthError === true,
+          ...(Array.isArray(stateObj.autoSwitchProviders)
+            ? { autoSwitchProviders: stateObj.autoSwitchProviders }
+            : {}),
           updatedAt: new Date().toISOString(),
         }, null, 2)}\n`,
       );
@@ -515,7 +523,7 @@ async function start() {
       });
     }
   };
-  syncFailoverSettings(stateStore.read().autoSwitchProfileOnQuotaLimit === true);
+  syncFailoverSettings(stateStore.read());
 
   const limitsStore = createLimitsStore(
     path.join(CORE_HOME, "provider-limits.json"),
@@ -718,6 +726,19 @@ async function start() {
         },
       });
       send("launcher:state-changed", next);
+    },
+    onProfileAuthenticated: (providerId, profileId) => {
+      if (limitsStore.clearSignedOut?.(providerId, profileId)) {
+        if (!quitting && mainWindow && !mainWindow.isDestroyed()) {
+          void limitsStore.getSnapshot()
+            .then((snapshot) => {
+              if (!quitting && mainWindow && !mainWindow.isDestroyed()) {
+                send("launcher:limits-changed", snapshot);
+              }
+            })
+            .catch(() => {});
+        }
+      }
     },
   });
   await browserHost.ready();

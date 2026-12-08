@@ -13,6 +13,7 @@ import {
 import { AssistantResponsesService } from "../src/assistant";
 import { ThreadProviderBindingStore } from "../src/services/thread-provider-binding-store";
 import {
+  FAILOVER_CONFIGURABLE_PROVIDERS,
   formatResetRemainingText,
   LimitStore,
   parseQuotaResetDelayMs,
@@ -22,6 +23,7 @@ import {
   ProfileQuotaCycleStore,
   ThreadProfileBindingStore,
 } from "../src/limits";
+import { AiStudioAuthRequiredError } from "../src/adapters/ai-studio";
 import type { LauncherBrowserHostDescriptor } from "../src/launcher-browser-host";
 import { ModelRegistry } from "../src/models/model-registry";
 import { LimitManagementService } from "../src/services/limit-management-service";
@@ -1558,6 +1560,348 @@ describe("Profile Failover & Passive Quota Cooldown", () => {
         ),
       ).rejects.toThrow(/Quota exceeded/);
       expect(adminCalls).toEqual(["default"]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("ProfileFailoverSettingsStore hỗ trợ autoSwitchProfileOnAuthError, lọc theo autoSwitchProviders và tương thích ngược file cũ", () => {
+    const dir = mkdtempSync(join(tmpdir(), "codex-failover-provider-cfg-"));
+    try {
+      const settingsPath = join(dir, "profile-failover-settings.json");
+      const store = new ProfileFailoverSettingsStore(settingsPath);
+      expect(store.read()).toEqual({
+        version: 1,
+        autoSwitchProfileOnQuotaLimit: false,
+        autoSwitchProfileOnAuthError: false,
+        autoSwitchProviders: [...FAILOVER_CONFIGURABLE_PROVIDERS],
+        updatedAt: null,
+      });
+
+      // Giả lập file cũ chỉ có autoSwitchProfileOnQuotaLimit: true (thiếu autoSwitchProviders)
+      const { writeFileSync } = require("node:fs");
+      writeFileSync(
+        settingsPath,
+        JSON.stringify({ version: 1, autoSwitchProfileOnQuotaLimit: true }),
+      );
+      store.clearCache();
+      expect(store.isAutoSwitchEnabled("ai-studio")).toBe(true);
+      expect(store.isAutoSwitchEnabled("gemini")).toBe(true);
+      expect(store.isAuthFailoverEnabled("ai-studio")).toBe(false);
+
+      // Bật auth failover và chỉ chọn ai-studio + gemini (bỏ chatgpt)
+      store.save({
+        autoSwitchProfileOnAuthError: true,
+        autoSwitchProviders: ["ai-studio", "gemini"],
+      });
+      expect(store.isAutoSwitchEnabled("ai-studio")).toBe(true);
+      expect(store.isAuthFailoverEnabled("ai-studio")).toBe(true);
+      expect(store.isAuthFailoverEnabled("gemini")).toBe(true);
+      expect(store.isAuthFailoverEnabled("chatgpt")).toBe(false);
+      expect(store.isAutoSwitchEnabled("chatgpt")).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("ProfileFailoverCoordinator.handleAuthFailure ghi signed_out (không cooldown 6h), né signed_out khi resolveInitialProfile và tự xóa khi re-login", () => {
+    const dir = mkdtempSync(join(tmpdir(), "codex-auth-failover-"));
+    try {
+      const settingsStore = new ProfileFailoverSettingsStore(
+        join(dir, "profile-failover-settings.json"),
+      );
+      settingsStore.save({
+        autoSwitchProfileOnQuotaLimit: true,
+        autoSwitchProfileOnAuthError: true,
+        autoSwitchProviders: ["ai-studio", "gemini"],
+      });
+      const cooldownStore = new ProfileCooldownStore(
+        join(dir, "profile-cooldowns.json"),
+      );
+      const threadProfileStore = new ThreadProfileBindingStore({
+        filePath: join(dir, "thread-profile-bindings.json"),
+        debounceMs: 0,
+      });
+      const limitStore = new LimitStore(join(dir, "provider-limits.json"));
+
+      let descriptorCreatedAt = "2026-12-08T10:00:00.000Z";
+      let defaultAuthenticated = true;
+      const coordinator = new ProfileFailoverCoordinator(
+        settingsStore,
+        cooldownStore,
+        threadProfileStore,
+        limitStore,
+        () => ({
+          activeProfileId: "default",
+          descriptorCreatedAt,
+          profiles: [
+            { id: "default", name: "Default", authenticated: defaultAuthenticated },
+            { id: "p2", name: "Account 2", authenticated: true },
+          ],
+        }),
+      );
+
+      // 1. Pinned bởi caller -> vẫn ghi signed_out nhưng KHÔNG failover
+      const pinnedRes = coordinator.handleAuthFailure({
+        providerId: "ai-studio",
+        modelId: "gemini-2.5-pro-preview-tts",
+        profileId: "default",
+        errorMessage: "Phiên đăng nhập Google AI Studio đã hết hạn",
+        pinnedByCaller: true,
+        attemptedProfileIds: new Set(["default"]),
+        hasEmittedOutput: false,
+        nowMs: Date.parse("2026-12-08T10:05:00.000Z"),
+      });
+      expect(pinnedRes.shouldFailover).toBe(false);
+      expect(
+        cooldownStore.isCoolingDown(
+          "ai-studio",
+          "default",
+          "gemini-2.5-pro-preview-tts",
+        ),
+      ).toBe(false);
+      expect(
+        limitStore.readFile().entries["ai-studio::default"]?.status,
+      ).toBe("signed_out");
+
+      // 2. Unpinned trên provider được chọn -> tự chuyển sang p2
+      const unpinnedRes = coordinator.handleAuthFailure({
+        providerId: "ai-studio",
+        modelId: "gemini-2.5-pro-preview-tts",
+        profileId: "default",
+        threadId: "speech-thread-1",
+        errorMessage: "Phiên đăng nhập Google AI Studio đã hết hạn",
+        pinnedByCaller: false,
+        attemptedProfileIds: new Set(["default"]),
+        hasEmittedOutput: false,
+        nowMs: Date.parse("2026-12-08T10:05:00.000Z"),
+      });
+      expect(unpinnedRes).toEqual({
+        shouldFailover: true,
+        failedProfileId: "default",
+        nextProfileId: "p2",
+      });
+
+      // 3. Provider bị bỏ chọn khỏi autoSwitchProviders (chatgpt) -> không failover
+      const excludedProviderRes = coordinator.handleAuthFailure({
+        providerId: "chatgpt",
+        modelId: "chatgpt/gpt-5",
+        profileId: "default",
+        errorMessage: "ChatGPT session expired",
+        pinnedByCaller: false,
+        attemptedProfileIds: new Set(["default"]),
+        hasEmittedOutput: false,
+        nowMs: Date.parse("2026-12-08T10:05:00.000Z"),
+      });
+      expect(excludedProviderRes.shouldFailover).toBe(false);
+
+      // 4. Khi Launcher chưa cập nhật descriptor mới hơn checkedAt -> resolveInitialProfile vẫn né default
+      const resolvedBeforeRelogin = coordinator.resolveInitialProfile({
+        providerId: "ai-studio",
+        modelId: "gemini-2.5-pro-preview-tts",
+      });
+      expect(resolvedBeforeRelogin.profileId).toBe("p2");
+
+      // 5. Khi user Sign in with Chrome lại -> descriptorCreatedAt mới hơn checkedAt + authenticated=true -> tự xóa signed_out
+      defaultAuthenticated = true;
+      descriptorCreatedAt = "2026-12-08T10:10:00.000Z";
+      const resolvedAfterRelogin = coordinator.resolveInitialProfile({
+        providerId: "ai-studio",
+        modelId: "gemini-2.5-pro-preview-tts",
+      });
+      expect(resolvedAfterRelogin.profileId).toBe("default");
+      expect(
+        limitStore.readFile().entries["ai-studio::default"],
+      ).toBeUndefined();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("WebTurnEngine (runTurn, runRawTurn, Speech TTS) tự failover khi gặp 401 authentication_error và gửi authenticationRequired=true", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "codex-engine-auth-failover-"));
+    try {
+      const settingsStore = new ProfileFailoverSettingsStore(
+        join(dir, "profile-failover-settings.json"),
+      );
+      settingsStore.save({
+        autoSwitchProfileOnQuotaLimit: false,
+        autoSwitchProfileOnAuthError: true,
+        autoSwitchProviders: ["ai-studio"],
+      });
+      const cooldownStore = new ProfileCooldownStore(
+        join(dir, "profile-cooldowns.json"),
+      );
+      const threadProfileStore = new ThreadProfileBindingStore({
+        filePath: join(dir, "thread-profile-bindings.json"),
+        debounceMs: 0,
+      });
+      const limitStore = new LimitStore(join(dir, "provider-limits.json"));
+
+      const coordinator = new ProfileFailoverCoordinator(
+        settingsStore,
+        cooldownStore,
+        threadProfileStore,
+        limitStore,
+        () => ({
+          activeProfileId: "default",
+          descriptorCreatedAt: "2026-12-08T10:00:00.000Z",
+          profiles: [
+            { id: "default", name: "Default", authenticated: true },
+            { id: "p2", name: "Account 2", authenticated: true },
+          ],
+        }),
+      );
+
+      const startCalls: Array<{ profileId?: string }> = [];
+      const endCalls: Array<{
+        status: string;
+        retain: boolean;
+        authenticationRequired?: boolean;
+      }> = [];
+      let currentProfile = "default";
+
+      const ops: Partial<WebRuntimeLifecycleOps> = {
+        resolveDescriptorPath: () => "/tmp/fake-launcher.json",
+        startTurn: async ({ activity }) => {
+          currentProfile = activity.profileId ?? "default";
+          startCalls.push({ profileId: activity.profileId });
+          return {
+            surfaceId: `s_${startCalls.length}`,
+            conversationId: undefined,
+            reused: false,
+            connectorBound: false,
+            connection: { page: {} as any } as any,
+          };
+        },
+        endTurn: async ({ activity }) => {
+          endCalls.push({
+            status: activity.status,
+            retain: Boolean(activity.retain),
+            ...(activity.authenticationRequired !== undefined
+              ? { authenticationRequired: activity.authenticationRequired }
+              : {}),
+          });
+        },
+        heartbeatTurn: async () => {},
+        closeTurn: async () => {},
+      };
+
+      const definition: WebProviderDefinition = {
+        id: "ai-studio",
+        assistantName: "Gemini",
+        logPrefix: "ai-studio-adapter",
+        policies: {
+          emitErrorEventOnFailure: true,
+          rethrowError: false,
+        },
+        conversation: {
+          resolveConversationKey: () => "conv-auth-failover",
+        },
+        browser: {
+          launcherProviderId: "ai-studio",
+          executeTurn: async () => {
+            if (currentProfile === "default") {
+              throw new AiStudioAuthRequiredError();
+            }
+            return {
+              rawResponse:
+                "````markdown\n<webResponse>\nXin chào từ p2\n</webResponse>\n````",
+              conversationId: "conv-p2-1",
+            };
+          },
+        },
+      };
+
+      const engine = new WebTurnEngine(
+        definition,
+        undefined,
+        ops,
+        undefined,
+        undefined,
+        coordinator,
+      );
+
+      // 1. runTurn
+      const events: AdapterEvent[] = [];
+      await engine.runTurn(
+        {
+          modelId: "ai-studio/gemini-4-hydrogen",
+          stream: true,
+          options: {},
+          context: {
+            messages: [
+              {
+                role: "user",
+                content: [{ type: "text", text: "Hello" }],
+                timestamp: Date.now(),
+              },
+            ],
+            tools: [],
+          },
+        },
+        { headers: new Headers() },
+        (ev) => events.push(ev),
+      );
+      expect(startCalls.map((c) => c.profileId)).toEqual(["default", "p2"]);
+      expect(endCalls).toEqual([
+        { status: "failed", retain: false, authenticationRequired: true },
+        { status: "completed", retain: true },
+      ]);
+      expect(events.some((ev) => ev.type === "done")).toBe(true);
+      expect(events.some((ev) => ev.type === "error")).toBe(false);
+
+      // 2. Xóa signed_out để kiểm tra runEphemeralSurfaceTask (Speech TTS)
+      limitStore.clearSignedOutRecord("ai-studio", "default");
+      startCalls.length = 0;
+      endCalls.length = 0;
+
+      const speechRes = await engine.runEphemeralSurfaceTask(
+        { headers: new Headers() },
+        async ({ profileId }) => {
+          if (profileId === "default") {
+            throw new AiStudioAuthRequiredError();
+          }
+          return { mimeType: "audio/wav", audioBase64: "T0s=", profileId };
+        },
+        {
+          initialUrl: "https://aistudio.google.com/generate-speech",
+          conversationKeySource: ({ profileId }) =>
+            `speech:${profileId ?? "default"}:tts`,
+          retainOnCompleted: true,
+          omitConnectorIdentity: true,
+          failover: {
+            modelId: "gemini-2.5-pro-preview-tts",
+            threadId: "speech:tts-auth",
+            pinned: false,
+          },
+        },
+      );
+      expect(speechRes.profileId).toBe("p2");
+      expect(startCalls.map((c) => c.profileId)).toEqual(["default", "p2"]);
+      expect(endCalls).toEqual([
+        { status: "failed", retain: false, authenticationRequired: true },
+        { status: "completed", retain: true },
+      ]);
+
+      // 3. Xóa signed_out để kiểm tra runRawTurn (/v2/responses)
+      limitStore.clearSignedOutRecord("ai-studio", "default");
+      startCalls.length = 0;
+      endCalls.length = 0;
+
+      const rawRes = await engine.runRawTurn(
+        {
+          modelId: "ai-studio/gemini-4-hydrogen",
+          prompt: "Raw test",
+        },
+        { headers: new Headers() },
+      );
+      expect(rawRes.outputText).toContain("Xin chào từ p2");
+      expect(startCalls.map((c) => c.profileId)).toEqual(["default", "p2"]);
+      expect(endCalls).toEqual([
+        { status: "failed", retain: false, authenticationRequired: true },
+        { status: "completed", retain: true },
+      ]);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

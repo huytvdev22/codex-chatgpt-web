@@ -9,7 +9,12 @@ import {
   AI_STUDIO_RUN_SETTINGS_CLOSE_SELECTORS,
   AI_STUDIO_RUN_SETTINGS_TOGGLE_SELECTORS,
 } from "./capability-picker";
-import { AI_STUDIO_ORIGIN } from "./conversation-url";
+import {
+  AI_STUDIO_ORIGIN,
+  isAiStudioAuthRequiredError,
+  isAiStudioAuthUrl,
+  waitForLocatorOrAuthRedirect,
+} from "./conversation-url";
 
 export interface RawAiStudioDomModelItem {
   readonly remoteModelId?: string;
@@ -128,7 +133,7 @@ const MODEL_CAROUSEL_OPTIONS = [
 export class AiStudioModelDiscovery {
   public async discoverModels(page: Page): Promise<DiscoveredModelEntry[]> {
     const currentUrl = typeof page.url === "function" ? page.url() : "";
-    if (/accounts\.google\.com/i.test(currentUrl)) {
+    if (isAiStudioAuthUrl(currentUrl)) {
       throw new Error(
         "Google AI Studio session is signed out. Sign in with Chrome before refreshing models.",
       );
@@ -141,14 +146,29 @@ export class AiStudioModelDiscovery {
       });
     }
 
-    await page
-      .locator('textarea[aria-label="Enter a prompt"], ms-model-selector, button.model-selector-card')
-      .first()
-      .waitFor({ state: "visible", timeout: 15_000 })
-      .catch(() => {});
+    const postGotoUrl = typeof page.url === "function" ? page.url() : "";
+    if (isAiStudioAuthUrl(postGotoUrl)) {
+      throw new Error(
+        "Google AI Studio session is signed out. Sign in with Chrome before refreshing models.",
+      );
+    }
+
+    await waitForLocatorOrAuthRedirect(
+      page,
+      page
+        .locator('textarea[aria-label="Enter a prompt"], ms-model-selector, button.model-selector-card')
+        .first(),
+      { timeout: 15_000, checkDomOnTimeout: true },
+    ).catch((err) => {
+      if (isAiStudioAuthRequiredError(err)) {
+        throw new Error(
+          "Google AI Studio session is signed out. Sign in with Chrome before refreshing models.",
+        );
+      }
+    });
 
     const postUrl = typeof page.url === "function" ? page.url() : "";
-    if (/accounts\.google\.com/i.test(postUrl)) {
+    if (isAiStudioAuthUrl(postUrl)) {
       throw new Error(
         "Google AI Studio session is signed out. Sign in with Chrome before refreshing models.",
       );

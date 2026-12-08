@@ -29,6 +29,7 @@ function isAuthenticationMessage(text: string): boolean {
   );
   return (
     text.includes("authentication failed") ||
+    text.includes("authentication required") ||
     text.includes("authentication") ||
     text.includes("invalid_api_key") ||
     text.includes("invalid api key") ||
@@ -40,6 +41,14 @@ function isAuthenticationMessage(text: string): boolean {
     text.includes("expiredtoken") ||
     text.includes("unauthenticated") ||
     text.includes("unauthorized") ||
+    text.includes("phiên đăng nhập") ||
+    text.includes("trang đăng nhập") ||
+    text.includes("sign in with chrome") ||
+    text.includes("session is signed out") ||
+    text.includes("session has expired") ||
+    text.includes("signed out") ||
+    text.includes("login required") ||
+    text.includes("re-authenticate") ||
     accessDeniedWithCredentialCue
   );
 }

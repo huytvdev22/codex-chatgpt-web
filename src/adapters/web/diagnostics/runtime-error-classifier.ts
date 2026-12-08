@@ -90,9 +90,13 @@ export function classifyRuntimeDiagnosticError(
   }
 
   if (
+    errorName === "AiStudioAuthRequiredError" ||
     lower.includes("đăng nhập") ||
     lower.includes("login") ||
     lower.includes("session has expired") ||
+    lower.includes("signed out") ||
+    lower.includes("sign in") ||
+    lower.includes("unauthenticated") ||
     lower.includes("cloudflare") ||
     lower.includes("permission denied") ||
     /\b403\b/.test(lower)

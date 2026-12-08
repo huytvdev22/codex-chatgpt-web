@@ -6,6 +6,32 @@ const ALLOWED_CHATGPT_HOSTS = new Set([
   "auth0.openai.com",
 ]);
 
+const INTERACTIVE_CHATGPT_AUTH_HOSTS = new Set([
+  "auth.openai.com",
+  "auth0.openai.com",
+  "accounts.google.com",
+  "login.live.com",
+  "login.microsoftonline.com",
+  "appleid.apple.com",
+]);
+
+function isInteractiveChatGptAuthUrl(rawUrl) {
+  let url;
+  try { url = new URL(rawUrl); }
+  catch { return false; }
+  if (url.protocol !== "https:") return false;
+  if (INTERACTIVE_CHATGPT_AUTH_HOSTS.has(url.hostname)) {
+    if (url.hostname === "accounts.google.com" && url.searchParams.get("passive") === "true") {
+      return false;
+    }
+    return true;
+  }
+  if (url.hostname === "chatgpt.com" || url.hostname.endsWith(".chatgpt.com")) {
+    return /^\/auth(?:\/|$)/i.test(url.pathname);
+  }
+  return false;
+}
+
 function allowedChatGptNavigation(rawUrl) {
   let url;
   try { url = new URL(rawUrl); }
@@ -94,6 +120,7 @@ function bindChatGptTurnContents(host, tab) {
     syncChatGptConversationBinding(host, tab, tab.url);
     tab.loading = false;
     tab.rendererReady = true;
+    tab.authenticationRequired = isInteractiveChatGptAuthUrl(tab.url);
     tab.bootstrapReady = allowedChatGptNavigation(tab.url);
     host.syncViewVisibility();
     if (tab.initializingSurface) {
@@ -158,5 +185,6 @@ function bindChatGptTurnContents(host, tab) {
 module.exports = {
   allowedChatGptNavigation,
   bindChatGptTurnContents,
+  isInteractiveChatGptAuthUrl,
   markChatGptTurnSurface,
 };

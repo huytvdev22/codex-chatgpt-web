@@ -579,20 +579,38 @@ export class AssistantResponsesService {
         } catch (error) {
           const rawMsg = error instanceof Error ? error.message : String(error);
           const classified = adapterFailureFromMessage(rawMsg);
-          if (!abortSignal.aborted && classified.error.code === "insufficient_quota") {
-            const failover = this.failoverCoordinator.handleQuotaFailure({
-              providerId: effectiveProviderId,
-              modelId: effectiveModel,
-              profileId: currentProfileId,
-              threadId: failoverThreadKey,
-              errorMessage: rawMsg,
-              pinnedByCaller: initialProfile.pinnedByCaller,
-              attemptedProfileIds,
-              hasEmittedOutput: Boolean(streamGate?.hasStreamedText()),
-            });
+          const isQuotaFail =
+            !abortSignal.aborted && classified.error.code === "insufficient_quota";
+          const isAuthFail =
+            !abortSignal.aborted && classified.error.type === "authentication_error";
+          if (isQuotaFail || isAuthFail) {
+            const failover = isQuotaFail
+              ? this.failoverCoordinator.handleQuotaFailure({
+                  providerId: effectiveProviderId,
+                  modelId: effectiveModel,
+                  profileId: currentProfileId,
+                  threadId: failoverThreadKey,
+                  errorMessage: rawMsg,
+                  pinnedByCaller: initialProfile.pinnedByCaller,
+                  attemptedProfileIds,
+                  hasEmittedOutput: Boolean(streamGate?.hasStreamedText()),
+                })
+              : this.failoverCoordinator.handleAuthFailure({
+                  providerId: effectiveProviderId,
+                  modelId: effectiveModel,
+                  profileId: currentProfileId,
+                  threadId: failoverThreadKey,
+                  errorMessage: rawMsg,
+                  pinnedByCaller: initialProfile.pinnedByCaller,
+                  attemptedProfileIds,
+                  hasEmittedOutput: Boolean(streamGate?.hasStreamedText()),
+                });
             if (failover.shouldFailover && failover.nextProfileId) {
+              const reasonLabel = isAuthFail
+                ? "hết phiên đăng nhập"
+                : `hết hạn mức model '${effectiveModel}'`;
               console.warn(
-                `[assistant/${effectiveProviderId}] Profile '${currentProfileId || "default"}' hết hạn mức model '${effectiveModel}'; tự động chuyển sang profile '${failover.nextProfileId}' và biên dịch lại ngữ cảnh đầy đủ.`,
+                `[assistant/${effectiveProviderId}] Profile '${currentProfileId || "default"}' ${reasonLabel}; tự động chuyển sang profile '${failover.nextProfileId}' và biên dịch lại ngữ cảnh đầy đủ.`,
               );
               currentProfileId = failover.nextProfileId;
               attemptedProfileIds.add(failover.nextProfileId);

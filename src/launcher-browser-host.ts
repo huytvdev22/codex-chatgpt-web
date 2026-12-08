@@ -556,6 +556,7 @@ export type LauncherTurnActivity =
       retain?: boolean;
       connectorBound?: boolean;
       conversationId?: string;
+      authenticationRequired?: boolean;
       provider?: string;
       performance?: {
         modelId?: string;

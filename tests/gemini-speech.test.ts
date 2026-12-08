@@ -3,7 +3,9 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Page } from "playwright-core";
 import {
+  AI_STUDIO_AUTH_REQUIRED_MESSAGE,
   AiStudioAdapter,
+  AiStudioAuthRequiredError,
   AiStudioSpeechWorker,
   SpeechSurfaceSlotPool,
   buildAiStudioSpeechUrl,
@@ -958,5 +960,241 @@ describe("Gemini Speech (TTS / Podcast) via AI Studio UI", () => {
     }
     await Promise.all([p1, p3, p4, p5, pExplicit]);
     expect(slotPool.getActiveCount()).toBe(0);
+  });
+
+  test("executeSpeech fail-fast ngay khi page.url() đang ở accounts.google.com/v3/signin/accountchooser (không goto, không retry)", async () => {
+    const worker = new AiStudioSpeechWorker();
+    let gotoCount = 0;
+    let reloadCount = 0;
+    let waitForCount = 0;
+    const fakePage = {
+      url: () => "https://accounts.google.com/v3/signin/accountchooser?continue=https%3A%2F%2Faistudio.google.com%2F",
+      goto: async () => {
+        gotoCount += 1;
+      },
+      reload: async () => {
+        reloadCount += 1;
+      },
+      waitForTimeout: async () => {},
+      locator: () => {
+        const loc: Record<string, unknown> = {
+          first: () => loc,
+          waitFor: async () => {
+            waitForCount += 1;
+          },
+          isVisible: async () => false,
+        };
+        return loc;
+      },
+      evaluate: async () => false,
+    } as unknown as Page;
+
+    await expect(
+      worker.executeSpeech(fakePage, {
+        modelId: "gemini-2.5-pro-preview-tts",
+        text: "Speaker 1: Hello",
+        speakers: [],
+      }),
+    ).rejects.toThrow(AI_STUDIO_AUTH_REQUIRED_MESSAGE);
+
+    expect(gotoCount).toBe(0);
+    expect(reloadCount).toBe(0);
+    expect(waitForCount).toBe(0);
+    expect(isTransientAiStudioSpeechError(new AiStudioAuthRequiredError())).toBe(false);
+  });
+
+  test("executeSpeech fail-fast khi page.goto hoặc framenavigated redirect sang màn hình đăng nhập Google", async () => {
+    const worker = new AiStudioSpeechWorker();
+    let currentUrl = "about:blank";
+    let waitForCalls = 0;
+    const listeners = new Map<string, Set<(frame: unknown) => void>>();
+
+    const pageA = {
+      url: () => currentUrl,
+      goto: async () => {
+        currentUrl = "https://accounts.google.com/v3/signin/accountchooser";
+      },
+      waitForTimeout: async () => {},
+      locator: () => {
+        const loc: Record<string, unknown> = {
+          first: () => loc,
+          waitFor: async () => {
+            waitForCalls += 1;
+          },
+          isVisible: async () => false,
+        };
+        return loc;
+      },
+      evaluate: async () => false,
+    } as unknown as Page;
+
+    await expect(
+      worker.executeSpeech(pageA, {
+        modelId: "gemini-2.5-pro-preview-tts",
+        text: "Speaker 1: Hello",
+        speakers: [],
+      }),
+    ).rejects.toThrow(/Phiên đăng nhập Google AI Studio/);
+    expect(waitForCalls).toBe(0);
+
+    // Kịch bản 2: sau goto đang ở AI Studio, đang chờ promptTextarea trong waitForLocatorOrAuthRedirect nhưng framenavigated sang accounts.google.com
+    let urlB = "https://aistudio.google.com/generate-speech?model=gemini-2.5-pro-preview-tts";
+    const mainFrame = { url: () => urlB };
+    const pageB = {
+      url: () => urlB,
+      mainFrame: () => mainFrame,
+      on: (event: string, fn: (frame: unknown) => void) => {
+        if (!listeners.has(event)) listeners.set(event, new Set());
+        listeners.get(event)!.add(fn);
+      },
+      off: (event: string, fn: (frame: unknown) => void) => {
+        listeners.get(event)?.delete(fn);
+      },
+      waitForTimeout: async (ms = 10) => {
+        await new Promise((resolve) => setTimeout(resolve, Math.min(ms, 20)));
+      },
+      evaluate: async () => false,
+      locator: (sel: string) => {
+        const isTextToggle = sel.includes('data-value="TEXT"');
+        const loc: Record<string, unknown> = {
+          first: () => loc,
+          isVisible: async () => isTextToggle,
+          getAttribute: async () => (isTextToggle ? "true" : null),
+          waitFor: async () => {
+            if (sel.includes('Enter a prompt')) {
+              await new Promise<void>((resolve) => {
+                setTimeout(() => {
+                  urlB = "https://accounts.google.com/v3/signin/accountchooser";
+                  for (const fn of listeners.get("framenavigated") ?? []) {
+                    fn(mainFrame);
+                  }
+                  setTimeout(resolve, 2_000);
+                }, 40);
+              });
+            }
+          },
+        };
+        return loc;
+      },
+    } as unknown as Page;
+
+    const startedAt = Date.now();
+    await expect(
+      worker.executeSpeech(pageB, {
+        modelId: "gemini-2.5-pro-preview-tts",
+        text: "Speaker 1: Hello",
+        speakers: [],
+      }),
+    ).rejects.toThrow(/Phiên đăng nhập Google AI Studio/);
+    expect(Date.now() - startedAt).toBeLessThan(1_000);
+
+    // Kịch bản 3: chưa thấy control nào trong vòng lặp prepareEditor, trang chuyển sang accounts.google.com -> thoát ngay ở nhịp poll tiếp theo
+    let urlC = "https://aistudio.google.com/generate-speech?model=gemini-2.5-pro-preview-tts";
+    const pageC = {
+      url: () => urlC,
+      waitForTimeout: async (ms = 20) => {
+        await new Promise((resolve) => setTimeout(resolve, Math.min(ms, 30)));
+        urlC = "https://accounts.google.com/v3/signin/accountchooser";
+      },
+      evaluate: async () => false,
+      locator: () => {
+        const loc: Record<string, unknown> = {
+          first: () => loc,
+          isVisible: async () => false,
+          waitFor: async () => {},
+        };
+        return loc;
+      },
+    } as unknown as Page;
+
+    const startedAtC = Date.now();
+    await expect(
+      worker.executeSpeech(pageC, {
+        modelId: "gemini-2.5-pro-preview-tts",
+        text: "Speaker 1: Hello",
+        speakers: [],
+      }),
+    ).rejects.toThrow(/Phiên đăng nhập Google AI Studio/);
+    expect(Date.now() - startedAtC).toBeLessThan(1_000);
+  });
+
+  test("executeSpeech bắt được màn hình Sign-in trong DOM thay vì trả waitFor Timeout 15000ms exceeded", async () => {
+    const worker = new AiStudioSpeechWorker();
+    const fakePage = {
+      url: () => "https://aistudio.google.com/generate-speech?model=gemini-2.5-pro-preview-tts",
+      waitForTimeout: async () => {},
+      evaluate: async () => true,
+      locator: () => {
+        const loc: Record<string, unknown> = {
+          first: () => loc,
+          isVisible: async () => false,
+          waitFor: async () => {
+            throw new Error(
+              'locator.waitFor: Timeout 15000ms exceeded.\nCall log:\n  - waiting for locator(\'textarea[aria-label="Enter a prompt"]\').first() to be visible',
+            );
+          },
+        };
+        return loc;
+      },
+    } as unknown as Page;
+
+    await expect(
+      worker.executeSpeech(fakePage, {
+        modelId: "gemini-2.5-pro-preview-tts",
+        text: "Speaker 1: Hello",
+        speakers: [],
+      }),
+    ).rejects.toThrow(AI_STUDIO_AUTH_REQUIRED_MESSAGE);
+  });
+
+  test("GeminiSpeechService trả HTTP 401 authentication_error khi phiên hết hạn và 429 khi hết quota", async () => {
+    const service = new GeminiSpeechService();
+    const payload = {
+      contents: [{ role: "user", parts: [{ text: "Speaker 1: Hello" }] }],
+      generationConfig: { responseModalities: ["audio"] },
+    };
+
+    const authRes = await service.executeSpeech({
+      req: new Request(
+        "http://127.0.0.1/v1beta/models/gemini-2.5-pro-preview-tts:generateContent",
+        { method: "POST" },
+      ),
+      modelId: "gemini-2.5-pro-preview-tts",
+      method: "generateContent",
+      raw: payload,
+      adapterFactory: () => ({
+        name: "ai-studio",
+        runTurn: async () => {},
+        runSpeechTurn: async () => {
+          throw new AiStudioAuthRequiredError();
+        },
+      }),
+    });
+    expect(authRes.status).toBe(401);
+    const authJson = (await authRes.json()) as { error: { type: string; code: string; message: string } };
+    expect(authJson.error.type).toBe("authentication_error");
+    expect(authJson.error.code).toBe("invalid_api_key");
+    expect(authJson.error.message).toContain("Phiên đăng nhập");
+
+    const quotaRes = await service.executeSpeech({
+      req: new Request(
+        "http://127.0.0.1/v1beta/models/gemini-2.5-pro-preview-tts:generateContent",
+        { method: "POST" },
+      ),
+      modelId: "gemini-2.5-pro-preview-tts",
+      method: "generateContent",
+      raw: payload,
+      adapterFactory: () => ({
+        name: "ai-studio",
+        runTurn: async () => {},
+        runSpeechTurn: async () => {
+          throw new Error("Quota exceeded for quota metric");
+        },
+      }),
+    });
+    expect(quotaRes.status).toBe(429);
+    const quotaJson = (await quotaRes.json()) as { error: { type: string; code: string } };
+    expect(quotaJson.error.type).toBe("insufficient_quota");
+    expect(quotaJson.error.code).toBe("insufficient_quota");
   });
 });

@@ -70,14 +70,23 @@ export {
 } from "./model-provider";
 export { aiStudioConversationKey } from "./conversation-key";
 export {
+  AI_STUDIO_AUTH_REQUIRED_MESSAGE,
   AI_STUDIO_CONVERSATION_ID_WAIT_TIMEOUT_MS,
   AI_STUDIO_NEW_CHAT_URL,
   AI_STUDIO_ORIGIN,
+  AiStudioAuthRequiredError,
+  assertAiStudioNotAuthRedirect,
+  assertAiStudioPageAuthenticated,
   buildAiStudioConversationUrl,
   buildAiStudioNewChatUrl,
+  detectAiStudioSignedOutDom,
+  isAiStudioAuthRequiredError,
+  isAiStudioAuthUrl,
+  isPassiveGoogleAuthUrl,
   normalizeAiStudioConversationId,
   parseAiStudioConversationId,
   waitForAiStudioConversationId,
+  waitForLocatorOrAuthRedirect,
 } from "./conversation-url";
 export {
   AiStudioModelDiscovery,
