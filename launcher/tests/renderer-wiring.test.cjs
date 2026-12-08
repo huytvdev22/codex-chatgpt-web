@@ -5,6 +5,7 @@ const path = require("node:path");
 
 const launcherRoot = path.resolve(__dirname, "..");
 const appSource = fs.readFileSync(path.join(launcherRoot, "src", "App.tsx"), "utf8");
+const iconsSource = fs.readFileSync(path.join(launcherRoot, "src", "icons.tsx"), "utf8");
 const stylesSource = fs.readFileSync(path.join(launcherRoot, "src", "styles.css"), "utf8");
 const electronMain = fs.readFileSync(path.join(launcherRoot, "electron", "main.cjs"), "utf8");
 const ipcRouterSource = fs.readFileSync(path.join(launcherRoot, "electron", "app", "ipc-router.cjs"), "utf8");
@@ -737,6 +738,11 @@ test("multi-profile state sanitization and renderer/preload/IPC wiring work end-
   assert.match(ipcRouterSource, /handle\("launcher:rename-provider-profile",/);
   assert.match(ipcRouterSource, /handle\("launcher:delete-provider-profile",/);
   assert.match(appSource, /className="profile-switcher"/);
+  assert.match(appSource, /className="profile-switcher-input"/);
+  assert.match(appSource, /label="Rename account profile"/);
+  assert.match(appSource, /api!\.renameProviderProfile\(activeProviderId,\s*activeProfile\.id,/);
+  assert.match(appSource, /const profileRenameLocked = switchingProvider \|\| switchingProfile \|\| savingRename;/);
+  assert.match(iconsSource, /"pencil"/);
   assert.match(appSource, /className="profile-manager"/);
   assert.match(appSource, /api!\.switchProviderProfile\(/);
 });

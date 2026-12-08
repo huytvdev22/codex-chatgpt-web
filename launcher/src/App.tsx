@@ -793,6 +793,10 @@ function BrowserSurface({
 }) {
   const [switchingProvider, setSwitchingProvider] = useState(false);
   const [switchingProfile, setSwitchingProfile] = useState(false);
+  const [renamingProfile, setRenamingProfile] = useState(false);
+  const [renameDraft, setRenameDraft] = useState("");
+  const [savingRename, setSavingRename] = useState(false);
+  const renameInputRef = useRef<HTMLInputElement | null>(null);
   const [externalLoginBusy, setExternalLoginBusy] = useState(false);
   const visible = browser?.visible === true;
   const externalLogin = browser?.externalLogin ?? null;
@@ -830,6 +834,18 @@ function BrowserSurface({
       : "";
   const activeTabId = browser?.activeTabId || "home";
   const profileControlLocked = switchingProvider || switchingProfile || navigationLocked || externalLoginActive;
+  const profileRenameLocked = switchingProvider || switchingProfile || savingRename;
+  useEffect(() => {
+    setRenamingProfile(false);
+    setRenameDraft("");
+  }, [activeProviderId, activeProfileId, supportsProfiles]);
+  useEffect(() => {
+    if (!renamingProfile) return;
+    const input = renameInputRef.current;
+    if (!input) return;
+    input.focus();
+    input.select();
+  }, [renamingProfile]);
   const showExternalChromeCard = (activeProvider?.usesExternalChromeLogin === true || activeProviderId === "ai-studio")
     && (externalLoginActive || (!browser?.authenticated && (!visible || activeTabId === "home")));
   const switchProvider = async (providerId: string) => {
@@ -867,6 +883,38 @@ function BrowserSurface({
       setError(messageOf(cause));
     } finally {
       setSwitchingProfile(false);
+    }
+  };
+  const startRenameProfile = () => {
+    if (!supportsProfiles || profileRenameLocked || !activeProfile) return;
+    setError(null);
+    setRenameDraft(activeProfile.name);
+    setRenamingProfile(true);
+  };
+  const cancelRenameProfile = () => {
+    if (savingRename) return;
+    setRenamingProfile(false);
+    setRenameDraft("");
+  };
+  const commitRenameProfile = async () => {
+    if (!supportsProfiles || profileRenameLocked || !activeProfile) return;
+    const trimmed = renameDraft.trim().slice(0, 40);
+    if (!trimmed) return;
+    if (trimmed === activeProfile.name.trim()) {
+      setRenamingProfile(false);
+      setRenameDraft("");
+      return;
+    }
+    setSavingRename(true);
+    setError(null);
+    try {
+      await api!.renameProviderProfile(activeProviderId, activeProfile.id, trimmed);
+      setRenamingProfile(false);
+      setRenameDraft("");
+    } catch (cause) {
+      setError(messageOf(cause));
+    } finally {
+      setSavingRename(false);
     }
   };
   const startExternalChromeLogin = async (providerId = activeProviderId, profileId = activeProfileId) => {
@@ -1036,35 +1084,86 @@ function BrowserSurface({
           </div>
         ) : null}
         {supportsProfiles && profiles.length > 0 ? (
-          <div className="profile-switcher" role="group" aria-label="Provider profile switcher">
-            <select
-              aria-label="Active account profile"
-              className="profile-switcher-select"
-              disabled={profileControlLocked}
-              onChange={(event) => void switchProfile(event.target.value)}
-              title="Switch account profile"
-              value={activeProfileId}
-            >
-              {profiles.map((profile) => {
-                const limitEntry = limitEntryByKey.get(
-                  `${runtimeProviderIdFor(activeProviderId)}::${profile.id}`,
-                );
-                const alertLabel = limitAlertBadgeText(limitEntry);
-                return (
-                  <option key={profile.id} value={profile.id}>
-                    {profile.name}
-                    {profile.authenticated ? " ●" : " ○"}
-                    {alertLabel ? ` (${alertLabel})` : ""}
-                  </option>
-                );
-              })}
-            </select>
-            <IconButton
-              disabled={profileControlLocked}
-              icon="plus"
-              label="Add account profile"
-              onClick={() => void createQuickProfile()}
-            />
+          <div
+            className="profile-switcher"
+            data-editing={renamingProfile ? "true" : undefined}
+            role="group"
+            aria-label="Provider profile switcher"
+          >
+            {renamingProfile ? (
+              <>
+                <input
+                  ref={renameInputRef}
+                  aria-label="Rename account profile"
+                  className="profile-switcher-input"
+                  disabled={savingRename}
+                  maxLength={40}
+                  onChange={(event) => setRenameDraft(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter") {
+                      if (event.nativeEvent.isComposing) return;
+                      event.preventDefault();
+                      void commitRenameProfile();
+                    } else if (event.key === "Escape") {
+                      event.preventDefault();
+                      cancelRenameProfile();
+                    }
+                  }}
+                  placeholder="Profile name"
+                  type="text"
+                  value={renameDraft}
+                />
+                <IconButton
+                  disabled={savingRename || !renameDraft.trim()}
+                  icon="check"
+                  label="Save profile name"
+                  onClick={() => void commitRenameProfile()}
+                />
+                <IconButton
+                  disabled={savingRename}
+                  icon="close"
+                  label="Cancel rename"
+                  onClick={cancelRenameProfile}
+                />
+              </>
+            ) : (
+              <>
+                <select
+                  aria-label="Active account profile"
+                  className="profile-switcher-select"
+                  disabled={profileControlLocked}
+                  onChange={(event) => void switchProfile(event.target.value)}
+                  title="Switch account profile"
+                  value={activeProfileId}
+                >
+                  {profiles.map((profile) => {
+                    const limitEntry = limitEntryByKey.get(
+                      `${runtimeProviderIdFor(activeProviderId)}::${profile.id}`,
+                    );
+                    const alertLabel = limitAlertBadgeText(limitEntry);
+                    return (
+                      <option key={profile.id} value={profile.id}>
+                        {profile.name}
+                        {profile.authenticated ? " ●" : " ○"}
+                        {alertLabel ? ` (${alertLabel})` : ""}
+                      </option>
+                    );
+                  })}
+                </select>
+                <IconButton
+                  disabled={profileRenameLocked || !activeProfile}
+                  icon="pencil"
+                  label="Rename account profile"
+                  onClick={startRenameProfile}
+                />
+                <IconButton
+                  disabled={profileControlLocked}
+                  icon="plus"
+                  label="Add account profile"
+                  onClick={() => void createQuickProfile()}
+                />
+              </>
+            )}
           </div>
         ) : null}
         <div className="browser-zoom-controls">
