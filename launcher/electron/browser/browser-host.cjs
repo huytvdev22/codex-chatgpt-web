@@ -139,14 +139,19 @@ function shouldMaskPrimaryViewForExternalLogin(host) {
 
 async function syncPrimaryViewAfterSwitch(host, providerObj, cachedAuth, logEventName, extraMeta = {}) {
   let effectiveAuth = Boolean(cachedAuth);
-  if (!effectiveAuth && typeof providerObj.hasAuthCookies === "function") {
+  const activeProfileId = providerObj.getActiveProfileId?.() || "default";
+  const explicitlySignedOut = Boolean(
+    host.explicitlySignedOutProfiles?.has(`${providerObj.id}::${activeProfileId}`),
+  );
+  if (!effectiveAuth && !explicitlySignedOut && typeof providerObj.hasAuthCookies === "function") {
     const hasCookies = await providerObj.hasAuthCookies(host.view?.webContents?.session);
     if (hasCookies === true) {
       effectiveAuth = true;
       host.authenticatedByProvider ||= {};
       host.authenticatedByProvider[providerObj.id] = true;
-      providerObj.updateProfileAuthentication?.(providerObj.getActiveProfileId?.(), true);
+      providerObj.updateProfileAuthentication?.(activeProfileId, true);
       host._persistProviderProfiles?.(providerObj);
+      host.onProfileAuthenticated?.(providerObj.id, activeProfileId);
       host.setState({
         authenticated: true,
         status: host.activeTraceId ? "running" : "ready",
@@ -211,6 +216,7 @@ class BrowserHost {
     providerRegistry = null,
     providerProfiles = null,
     onProviderProfilesChanged = null,
+    onProfileAuthenticated = null,
     externalChromeLogin = null,
     backgroundWorkerHost = null,
     performanceStore = null,
@@ -227,6 +233,8 @@ class BrowserHost {
     this.performanceStore = performanceStore;
     this.readProcessMetrics = typeof readProcessMetrics === "function" ? readProcessMetrics : null;
     this.onProviderProfilesChanged = onProviderProfilesChanged;
+    this.onProfileAuthenticated = typeof onProfileAuthenticated === "function" ? onProfileAuthenticated : null;
+    this.explicitlySignedOutProfiles = new Set();
     this.externalChromeLogin = externalChromeLogin;
     if (profile !== "production" && profile !== "development") {
       throw new Error("Browser host profile is invalid");
@@ -662,6 +670,9 @@ class BrowserHost {
       if (!providerObj?.isProfileSupported?.() || typeof providerObj.hasAuthCookies !== "function") continue;
       let providerChanged = false;
       for (const profile of providerObj.getProfiles()) {
+        if (this.explicitlySignedOutProfiles?.has(`${providerObj.id}::${profile.id}`)) {
+          continue;
+        }
         const partition = providerObj.partitionForProfile(profile.id);
         const profileSession = session.fromPartition(partition);
         const hasCookies = await providerObj.hasAuthCookies(profileSession);
@@ -1532,6 +1543,47 @@ class BrowserHost {
     return turnManagerFor(this).beginTurn(...args);
   }
 
+  markProfileSignedOut(providerId, profileId = "default") {
+    const providerObj = this.providerRegistry?.has?.(providerId)
+      ? this.providerRegistry.get(providerId)
+      : resolveProviderFromHost(this, providerId);
+    if (!providerObj) return false;
+    const cleanProfileId = typeof profileId === "string" && profileId.trim()
+      ? profileId.trim().toLowerCase()
+      : "default";
+    this.explicitlySignedOutProfiles ||= new Set();
+    this.explicitlySignedOutProfiles.add(`${providerObj.id}::${cleanProfileId}`);
+    if (providerObj.isProfileSupported?.()) {
+      providerObj.updateProfileAuthentication?.(cleanProfileId, false);
+    }
+    this.turnTabManager?.freshSurfacePool?.invalidate(
+      (identity) => identity.providerId === providerObj.id && identity.profileId === cleanProfileId,
+      "authentication-lost",
+    );
+    this.turnTabManager?.freshPrewarmPolicy?.reset(
+      (identity) => identity.providerId === providerObj.id && identity.profileId === cleanProfileId,
+    );
+    this.authenticatedByProvider ||= {};
+    const activeProfileId = providerObj.getActiveProfileId?.() || "default";
+    if (!providerObj.isProfileSupported?.() || activeProfileId === cleanProfileId) {
+      this.authenticatedByProvider[providerObj.id] = false;
+      if (this.provider === providerObj.id && !this.activeTraceId && !this.loginOperation) {
+        this.setState({
+          authenticated: false,
+          status: "signed-out",
+          message: usesExternalChromeLogin(this, providerObj)
+            ? `Sign in to ${providerObj.displayName} with Chrome`
+            : `Sign in to ${providerObj.displayName}`,
+          loading: false,
+        });
+      }
+    }
+    this._persistProviderProfiles?.(providerObj);
+    this.writeDescriptor();
+    this.publishState?.(this.snapshot());
+    return true;
+  }
+
   async endTurn(
     traceId,
     helperPid,
@@ -1541,6 +1593,7 @@ class BrowserHost {
     retain = false,
     connectorBound = false,
     conversationId,
+    options,
   ) {
     return turnManagerFor(this).endTurn(
       traceId,
@@ -1551,6 +1604,7 @@ class BrowserHost {
       retain,
       connectorBound,
       conversationId,
+      options,
     );
   }
 
@@ -1586,7 +1640,10 @@ class BrowserHost {
     let isAlreadyAuthenticated = Boolean(
       activeProfile ? activeProfile.authenticated : this.authenticatedByProvider?.[providerObj.id],
     );
-    if (!isAlreadyAuthenticated && typeof providerObj.hasAuthCookies === "function") {
+    const explicitlySignedOut = Boolean(
+      this.explicitlySignedOutProfiles?.has(`${providerObj.id}::${activeProfileId}`),
+    );
+    if (!isAlreadyAuthenticated && !explicitlySignedOut && typeof providerObj.hasAuthCookies === "function") {
       const hasCookies = await providerObj.hasAuthCookies(this.view?.webContents?.session);
       if (hasCookies === true) {
         isAlreadyAuthenticated = true;
@@ -1594,6 +1651,7 @@ class BrowserHost {
         this.authenticatedByProvider[providerObj.id] = true;
         providerObj.updateProfileAuthentication?.(activeProfileId, true);
         this._persistProviderProfiles?.(providerObj);
+        this.onProfileAuthenticated?.(providerObj.id, activeProfileId);
       }
     }
 
@@ -1831,10 +1889,13 @@ class BrowserHost {
       if (revision !== this.authenticationRevision) return this.snapshot();
       this.authenticatedByProvider ||= {};
       if (result.authenticated) {
+        const activeProfileId = providerObj.getActiveProfileId?.() || "default";
+        this.explicitlySignedOutProfiles?.delete(`${providerObj.id}::${activeProfileId}`);
         this.reauthenticationRequired = false;
         this.authenticatedByProvider[providerObj.id] = true;
-        providerObj.updateProfileAuthentication?.(providerObj.getActiveProfileId?.(), true);
+        providerObj.updateProfileAuthentication?.(activeProfileId, true);
         this._persistProviderProfiles?.(providerObj);
+        this.onProfileAuthenticated?.(providerObj.id, activeProfileId);
         if (this.authView && !this.authView.webContents.isDestroyed()) {
           this.closeAuthView(this.authView, true, false);
         }

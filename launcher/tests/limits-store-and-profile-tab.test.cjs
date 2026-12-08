@@ -188,4 +188,104 @@ test("limits UI, preload, and IPC wiring are connected", () => {
   assert.match(usageSource, /<progress[\s\S]*?className=\{`usage-limit-progress/);
   assert.match(appSource, /provider-limit-dot/);
   assert.match(appSource, /profile-limit-pill/);
+  assert.match(appSource, /autoSwitchProfileOnAuthError/);
+  assert.match(appSource, /autoSwitchProviders/);
+});
+
+test("TurnTabManager.endTurn gọi host.markProfileSignedOut khi nhận authenticationRequired và limitsStore.clearSignedOut xóa bản ghi cũ", async () => {
+  const signedOutCalls = [];
+  const turnTabs = new Map([
+    [
+      "tab-auth-1",
+      {
+        id: "tab-auth-1",
+        traceId: "trace-auth-1",
+        helperPid: 9999,
+        provider: "ai-studio",
+        profileId: "default",
+        status: "running",
+        view: {
+          webContents: {
+            isDestroyed: () => false,
+            setBackgroundThrottling() {},
+          },
+        },
+      },
+    ],
+  ]);
+
+  const host = {
+    provider: "ai-studio",
+    turnTabs,
+    providerRegistry: {
+      has: (id) => id === "ai-studio",
+      get: () => ({
+        id: "ai-studio",
+        displayName: "Google AI Studio",
+        normalizeConversationId: (v) => v,
+        bind: () => {},
+      }),
+      defaultId: () => "ai-studio",
+    },
+    hide() {},
+    syncViewVisibility() {},
+    publishState() {},
+    writeDescriptor() {},
+    removeTurnTab(tab) {
+      turnTabs.delete(tab.id);
+    },
+    markProfileSignedOut(providerId, profileId) {
+      signedOutCalls.push({ providerId, profileId });
+    },
+    logger: { info() {}, warn() {}, error() {} },
+  };
+  const manager = new TurnTabManager(host, { standalone: true });
+
+  const release = await manager.endTurn(
+    "trace-auth-1",
+    9999,
+    "failed",
+    false,
+    "Signed out",
+    false,
+    false,
+    undefined,
+    { authenticationRequired: true },
+  );
+  assert.equal(release.authenticationRequired, true);
+  assert.deepEqual(signedOutCalls, [{ providerId: "ai-studio", profileId: "default" }]);
+
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "codex-clear-signed-out-"));
+  const file = path.join(root, "provider-limits.json");
+  try {
+    fs.writeFileSync(
+      file,
+      JSON.stringify({
+        version: 1,
+        updatedAt: "2026-12-08T10:00:00.000Z",
+        entries: {
+          "ai-studio::default": {
+            providerId: "ai-studio",
+            profileId: "default",
+            status: "signed_out",
+            checkedAt: "2026-12-08T10:00:00.000Z",
+          },
+          "ai-studio::p2": {
+            providerId: "ai-studio",
+            profileId: "p2",
+            status: "exhausted",
+            checkedAt: "2026-12-08T10:00:00.000Z",
+          },
+        },
+      }),
+    );
+    const store = createLimitsStore(file, () => null, () => []);
+    assert.equal(store.clearSignedOut("ai-studio", "default"), true);
+    assert.equal(store.clearSignedOut("ai-studio", "p2"), false);
+    const parsed = JSON.parse(fs.readFileSync(file, "utf8"));
+    assert.equal(parsed.entries["ai-studio::default"], undefined);
+    assert.equal(parsed.entries["ai-studio::p2"].status, "exhausted");
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
 });

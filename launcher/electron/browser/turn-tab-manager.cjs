@@ -1602,6 +1602,7 @@ class TurnTabManager {
     retain = false,
     connectorBound = false,
     conversationId,
+    options = undefined,
   ) {
     const tab = [...this.turnTabs.values()].find((candidate) => candidate.traceId === traceId);
     if (!tab) {
@@ -1620,8 +1621,12 @@ class TurnTabManager {
     }
     const providerObj = this.resolveProvider(tab.provider || this.host?.provider || "m365");
     const cancelledByUser = this.userCancelledTurnOwners.get(traceId) === helperPid;
-    const authenticationRequired = tab.authenticationRequired === true;
+    const authenticationRequired =
+      tab.authenticationRequired === true || options?.authenticationRequired === true;
     if (authenticationRequired && status === "completed") status = "failed";
+    if (authenticationRequired) {
+      this.host?.markProfileSignedOut?.(providerObj.id, tab.profileId || "default");
+    }
     let effectiveConnectorBound = connectorBound === true;
     const isBotAssistantTab = isAssistantTab(tab);
     const requiresStrictConnectorBinding = Boolean(tab.connectorIdentity) && !isBotAssistantTab;

@@ -329,6 +329,42 @@ class LimitsStore {
     };
   }
 
+  clearSignedOut(providerId, profileId = "default") {
+    if (!this.limitsFilePath || !fs.existsSync(this.limitsFilePath)) {
+      return false;
+    }
+    const file = readOfflineLimitsFile(this.limitsFilePath);
+    const cleanProvider = typeof providerId === "string" ? providerId.trim().toLowerCase() : "";
+    const runtimeProvider = toRuntimeProviderId(cleanProvider);
+    const cleanProfile = typeof profileId === "string" && profileId.trim()
+      ? profileId.trim().toLowerCase()
+      : "default";
+    const candidateKeys = new Set([
+      `${cleanProvider}::${cleanProfile}`,
+      `${runtimeProvider}::${cleanProfile}`,
+    ]);
+    let changed = false;
+    const nextEntries = { ...file.entries };
+    for (const key of candidateKeys) {
+      if (nextEntries[key]?.status === "signed_out") {
+        delete nextEntries[key];
+        changed = true;
+      }
+    }
+    if (!changed) {
+      return false;
+    }
+    writePrivateFileAtomic(
+      this.limitsFilePath,
+      `${JSON.stringify({
+        version: 1,
+        updatedAt: new Date().toISOString(),
+        entries: nextEntries,
+      }, null, 2)}\n`,
+    );
+    return true;
+  }
+
   ensureConfigFileExists() {
     if (!fs.existsSync(this.limitsFilePath)) {
       writePrivateFileAtomic(

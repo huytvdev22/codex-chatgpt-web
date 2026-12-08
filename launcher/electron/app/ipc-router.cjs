@@ -2,7 +2,7 @@ const { BrowserWindow, dialog, ipcMain, shell } = require("electron");
 const languages = require("../languages.json");
 const { releaseRetainedConversation } = require("../browser/retained-turn-release.cjs");
 const { registerLoggedIpc } = require("../infra/logging.cjs");
-const { validateSidebarState } = require("../infra/state-store.cjs");
+const { sanitizeAutoSwitchProviders, validateSidebarState } = require("../infra/state-store.cjs");
 const { setAutostart } = require("./autostart.cjs");
 const { nativeCopyFor } = require("./tray-controller.cjs");
 
@@ -408,15 +408,26 @@ class IpcRouter {
       return syncPrefs(runtimeHost.runtimeConfigSnapshot().config);
     });
     handle("launcher:set-preference", (_event, key, value) => {
+      if (key === "autoSwitchProviders") {
+        const nextState = stateStore.update({
+          autoSwitchProviders: sanitizeAutoSwitchProviders(value),
+        });
+        syncFailoverSettings?.(nextState);
+        return nextState;
+      }
       const ordinary =
         key === "keepRunningOnClose" ||
         key === "showBrowserDuringTurns" ||
         key === "muteAllAudio" ||
-        key === "autoSwitchProfileOnQuotaLimit";
+        key === "autoSwitchProfileOnQuotaLimit" ||
+        key === "autoSwitchProfileOnAuthError";
       if (!ordinary) throw new Error("Unknown preference");
       const nextState = stateStore.update({ [key]: value === true });
-      if (key === "autoSwitchProfileOnQuotaLimit") {
-        syncFailoverSettings?.(nextState.autoSwitchProfileOnQuotaLimit === true);
+      if (
+        key === "autoSwitchProfileOnQuotaLimit" ||
+        key === "autoSwitchProfileOnAuthError"
+      ) {
+        syncFailoverSettings?.(nextState);
       } else if (key === "muteAllAudio") {
         syncAudioMute?.(nextState.muteAllAudio === true);
       }

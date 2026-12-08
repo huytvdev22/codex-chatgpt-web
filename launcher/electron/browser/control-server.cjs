@@ -516,6 +516,7 @@ class BrowserControlServer {
         return;
       } else {
         if (!['completed', 'failed', 'aborted'].includes(body.status)) throw new Error("turn status is invalid");
+        const endOptions = body.authenticationRequired === true ? { authenticationRequired: true } : undefined;
         const endArguments = [
           body.traceId,
           body.helperPid,
@@ -525,9 +526,11 @@ class BrowserControlServer {
           body.retain === true,
           body.connectorBound === true,
         ];
-        const release = body.conversationId === undefined
-          ? await host.endTurn(...endArguments)
-          : await host.endTurn(...endArguments, body.conversationId);
+        const release = endOptions
+          ? await host.endTurn(...endArguments, body.conversationId, endOptions)
+          : body.conversationId === undefined
+            ? await host.endTurn(...endArguments)
+            : await host.endTurn(...endArguments, body.conversationId);
         const performanceKey = this.performanceTurnKey(body);
         const performanceEntry = this.performanceTurns.get(performanceKey);
         this.performanceTurns.delete(performanceKey);

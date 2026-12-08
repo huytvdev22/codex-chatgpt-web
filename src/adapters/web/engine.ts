@@ -200,6 +200,110 @@ export class WebTurnEngine {
     this.diagnostics = diagnostics ?? responseParseDiagnostics;
   }
 
+  private tryHandleFailoverError(params: {
+    error: unknown;
+    aborted: boolean;
+    modelId: string;
+    profileId?: string;
+    threadId?: string;
+    pinnedByCaller: boolean;
+    attemptedProfileIds: ReadonlySet<string>;
+    hasEmittedOutput: boolean;
+    descriptorPath?: string;
+    allowFailover?: boolean;
+    traceId: string;
+    traceFilePath?: string;
+    conversationId?: string;
+    attempt?: number;
+  }): {
+    isAuthFailure: boolean;
+    retryNextProfileId?: string;
+    reason?: "quota" | "auth";
+  } {
+    if (params.aborted) {
+      return { isAuthFailure: false };
+    }
+    const rawMsg =
+      params.error instanceof Error ? params.error.message : String(params.error);
+    const classified = adapterFailureFromMessage(rawMsg);
+    if (classified.error.code === "insufficient_quota") {
+      if (params.allowFailover === false) {
+        return { isAuthFailure: false };
+      }
+      const failover = this.failoverCoordinator.handleQuotaFailure({
+        providerId: this.definition.id,
+        modelId: params.modelId,
+        profileId: params.profileId,
+        threadId: params.threadId,
+        errorMessage: rawMsg,
+        pinnedByCaller: params.pinnedByCaller,
+        attemptedProfileIds: params.attemptedProfileIds,
+        hasEmittedOutput: params.hasEmittedOutput,
+        descriptorPath: params.descriptorPath,
+      });
+      if (failover.shouldFailover && failover.nextProfileId) {
+        this.diagnostics.recordRuntimeEvent({
+          providerId: this.definition.id,
+          category: "quota",
+          severity: "warn",
+          errorCode: "QUOTA_PROFILE_FAILOVER",
+          errorMessage: `Profile '${params.profileId || "default"}' hết hạn mức model '${params.modelId}'; tự động chuyển sang profile '${failover.nextProfileId}'.`,
+          traceId: params.traceId,
+          traceFilePath: params.traceFilePath,
+          conversationId: params.conversationId,
+          ...(params.attempt !== undefined ? { attempt: params.attempt } : {}),
+          source: "web",
+        });
+        return {
+          isAuthFailure: false,
+          retryNextProfileId: failover.nextProfileId,
+          reason: "quota",
+        };
+      }
+      return { isAuthFailure: false };
+    }
+
+    if (classified.error.type === "authentication_error") {
+      const failover = this.failoverCoordinator.handleAuthFailure({
+        providerId: this.definition.id,
+        modelId: params.modelId,
+        profileId: params.profileId,
+        threadId: params.threadId,
+        errorMessage: rawMsg,
+        pinnedByCaller: params.pinnedByCaller || params.allowFailover === false,
+        attemptedProfileIds: params.attemptedProfileIds,
+        hasEmittedOutput: params.hasEmittedOutput,
+        descriptorPath: params.descriptorPath,
+      });
+      if (
+        params.allowFailover !== false &&
+        failover.shouldFailover &&
+        failover.nextProfileId
+      ) {
+        this.diagnostics.recordRuntimeEvent({
+          providerId: this.definition.id,
+          category: "browser",
+          severity: "warn",
+          errorCode: "AUTH_PROFILE_FAILOVER",
+          errorMessage: `Profile '${params.profileId || "default"}' hết phiên đăng nhập; tự động chuyển sang profile '${failover.nextProfileId}'.`,
+          traceId: params.traceId,
+          traceFilePath: params.traceFilePath,
+          conversationId: params.conversationId,
+          ...(params.attempt !== undefined ? { attempt: params.attempt } : {}),
+          source: "web",
+        });
+        return {
+          isAuthFailure: true,
+          retryNextProfileId: failover.nextProfileId,
+          reason: "auth",
+        };
+      }
+      return { isAuthFailure: true };
+    }
+
+    return { isAuthFailure: false };
+  }
+
   async runTurn(
     parsed: CodexParsedRequest,
     incoming: IncomingMeta,
@@ -534,6 +638,8 @@ export class WebTurnEngine {
       let recordedAttemptRuntimeError = false;
 
       let retryNextProfileId: string | undefined;
+      let retryFailoverReason: "quota" | "auth" | undefined;
+      let isAuthFailure = false;
       try {
         const configuredMaxRetries = this.definition.policies?.maxFormatRetries;
         const maxRetries =
@@ -1192,35 +1298,25 @@ export class WebTurnEngine {
 
         const rawMsg = error instanceof Error ? error.message : String(error);
         const classified = adapterFailureFromMessage(rawMsg);
-        if (
-          !turnRegistration.signal.aborted &&
-          classified.error.code === "insufficient_quota"
-        ) {
-          const failover = this.failoverCoordinator.handleQuotaFailure({
-            providerId: this.definition.id,
-            modelId: parsed.modelId,
-            profileId: currentProfileId,
-            threadId,
-            errorMessage: rawMsg,
-            pinnedByCaller: initialProfile.pinnedByCaller,
-            attemptedProfileIds,
-            hasEmittedOutput,
-            descriptorPath: resolvedDescriptorPath,
-          });
-          if (failover.shouldFailover && failover.nextProfileId) {
-            retryNextProfileId = failover.nextProfileId;
-            this.diagnostics.recordRuntimeEvent({
-              providerId: this.definition.id,
-              category: "quota",
-              severity: "warn",
-              errorCode: "QUOTA_PROFILE_FAILOVER",
-              errorMessage: `Profile '${currentProfileId || "default"}' hết hạn mức model '${parsed.modelId}'; tự động chuyển sang profile '${failover.nextProfileId}'.`,
-              traceId: turnTraceId,
-              traceFilePath: traceSession?.getFilePath(),
-              conversationId: activeConversationId,
-              source: "web",
-            });
-          }
+        const failoverOutcome = this.tryHandleFailoverError({
+          error,
+          aborted: turnRegistration.signal.aborted,
+          modelId: parsed.modelId,
+          profileId: currentProfileId,
+          threadId,
+          pinnedByCaller: initialProfile.pinnedByCaller,
+          attemptedProfileIds,
+          hasEmittedOutput,
+          descriptorPath: resolvedDescriptorPath,
+          traceId: turnTraceId,
+          traceFilePath: traceSession?.getFilePath(),
+          conversationId: activeConversationId,
+          attempt: failoverAttempt + 1,
+        });
+        isAuthFailure = failoverOutcome.isAuthFailure;
+        if (failoverOutcome.retryNextProfileId) {
+          retryNextProfileId = failoverOutcome.retryNextProfileId;
+          retryFailoverReason = failoverOutcome.reason;
         }
 
         if (!turnRegistration.signal.aborted && !recordedAttemptRuntimeError) {
@@ -1264,14 +1360,19 @@ export class WebTurnEngine {
           hasPriorAssistantReply,
           hasToolResults,
           ...(retryNextProfileId ? { retainOverride: false } : {}),
+          ...(isAuthFailure ? { authenticationRequired: true } : {}),
           abortSignal: turnRegistration.signal,
           ops: this.lifecycleOps,
         });
       }
 
       if (retryNextProfileId) {
+        const reasonLabel =
+          retryFailoverReason === "auth"
+            ? "hết phiên đăng nhập"
+            : `hết hạn mức model '${parsed.modelId}'`;
         console.warn(
-          `[${this.definition.logPrefix}] Profile '${currentProfileId || "default"}' hết hạn mức model '${parsed.modelId}'; tự động chuyển sang profile '${retryNextProfileId}' (attempt=${failoverAttempt + 1}).`,
+          `[${this.definition.logPrefix}] Profile '${currentProfileId || "default"}' ${reasonLabel}; tự động chuyển sang profile '${retryNextProfileId}' (attempt=${failoverAttempt + 1}).`,
         );
         currentProfileId = retryNextProfileId;
         attemptedProfileIds.add(retryNextProfileId);
@@ -1451,6 +1552,8 @@ export class WebTurnEngine {
 
         let finalStatus: WebTurnFinalStatus = "failed";
         let retryNextProfileId: string | undefined;
+        let retryFailoverReason: "quota" | "auth" | undefined;
+        let isAuthFailure = false;
         let traceError: unknown;
         try {
           traceSession?.recordAttemptPrompt({
@@ -1536,40 +1639,27 @@ export class WebTurnEngine {
           traceError = error;
           finalStatus = turnRegistration.signal.aborted ? "aborted" : "failed";
           traceSession?.recordAttemptOutcome({ error });
-          const rawMsg = error instanceof Error ? error.message : String(error);
-          const classified = adapterFailureFromMessage(rawMsg);
-          if (
-            !turnRegistration.signal.aborted &&
-            classified.error.code === "insufficient_quota"
-          ) {
-            const failover = this.failoverCoordinator.handleQuotaFailure({
-              providerId: this.definition.id,
-              modelId: request.modelId,
-              profileId: currentProfileId,
-              threadId: request.conversationKey,
-              errorMessage: rawMsg,
-              // Nếu đã có conversationId trên profile cũ, /v2/responses không giữ full history để tự dựng lại
-              pinnedByCaller:
-                initialProfile.pinnedByCaller || Boolean(activeConversationId),
-              attemptedProfileIds,
-              hasEmittedOutput: false,
-              descriptorPath: resolvedDescriptorPath,
-            });
-            if (failover.shouldFailover && failover.nextProfileId) {
-              retryNextProfileId = failover.nextProfileId;
-              this.diagnostics.recordRuntimeEvent({
-                providerId: this.definition.id,
-                category: "quota",
-                severity: "warn",
-                errorCode: "QUOTA_FAILOVER",
-                errorMessage: rawMsg,
-                traceId: turnTraceId,
-                traceFilePath: traceSession?.getFilePath(),
-                conversationId: activeConversationId,
-                attempt: failoverAttempt + 1,
-                source: "web",
-              });
-            }
+          const failoverOutcome = this.tryHandleFailoverError({
+            error,
+            aborted: turnRegistration.signal.aborted,
+            modelId: request.modelId,
+            profileId: currentProfileId,
+            threadId: request.conversationKey,
+            // Nếu đã có conversationId trên profile cũ, /v2/responses không giữ full history để tự dựng lại
+            pinnedByCaller:
+              initialProfile.pinnedByCaller || Boolean(activeConversationId),
+            attemptedProfileIds,
+            hasEmittedOutput: false,
+            descriptorPath: resolvedDescriptorPath,
+            traceId: turnTraceId,
+            traceFilePath: traceSession?.getFilePath(),
+            conversationId: activeConversationId,
+            attempt: failoverAttempt + 1,
+          });
+          isAuthFailure = failoverOutcome.isAuthFailure;
+          if (failoverOutcome.retryNextProfileId) {
+            retryNextProfileId = failoverOutcome.retryNextProfileId;
+            retryFailoverReason = failoverOutcome.reason;
           }
           if (!retryNextProfileId) {
             if (!turnRegistration.signal.aborted) {
@@ -1597,12 +1687,20 @@ export class WebTurnEngine {
             hasPriorAssistantReply: !isNewConversation,
             hasToolResults: false,
             ...(retryNextProfileId ? { retainOverride: false } : {}),
+            ...(isAuthFailure ? { authenticationRequired: true } : {}),
             abortSignal: turnRegistration.signal,
             ops: this.lifecycleOps,
           });
         }
 
         if (retryNextProfileId) {
+          const reasonLabel =
+            retryFailoverReason === "auth"
+              ? "hết phiên đăng nhập"
+              : `hết hạn mức model '${request.modelId}'`;
+          console.warn(
+            `[${this.definition.logPrefix}] Profile '${currentProfileId || "default"}' ${reasonLabel}; tự động chuyển sang profile '${retryNextProfileId}' (/v2/responses attempt=${failoverAttempt + 1}).`,
+          );
           currentProfileId = retryNextProfileId;
           attemptedProfileIds.add(retryNextProfileId);
           forceNewConversation = true;
@@ -1727,6 +1825,7 @@ export class WebTurnEngine {
         let hasEmittedOutput = false;
         let finalStatus: WebTurnFinalStatus = "failed";
         let retryNextProfileId: string | undefined;
+        let isAuthFailure = false;
         try {
           const result = await this.definition.browser.executeTurn({
             page: acquired.page!,
@@ -1801,27 +1900,24 @@ export class WebTurnEngine {
           };
         } catch (error) {
           finalStatus = turnRegistration.signal.aborted ? "aborted" : "failed";
-          const rawMsg = error instanceof Error ? error.message : String(error);
-          const classified = adapterFailureFromMessage(rawMsg);
-          if (
-            !turnRegistration.signal.aborted &&
-            classified.error.code === "insufficient_quota"
-          ) {
-            const failover = this.failoverCoordinator.handleQuotaFailure({
-              providerId: this.definition.id,
-              modelId: request.modelId,
-              profileId: currentProfileId,
-              threadId: request.conversationKey,
-              errorMessage: rawMsg,
-              pinnedByCaller:
-                initialProfile.pinnedByCaller || Boolean(activeConversationId),
-              attemptedProfileIds,
-              hasEmittedOutput,
-              descriptorPath: resolvedDescriptorPath,
-            });
-            if (failover.shouldFailover && failover.nextProfileId) {
-              retryNextProfileId = failover.nextProfileId;
-            }
+          const failoverOutcome = this.tryHandleFailoverError({
+            error,
+            aborted: turnRegistration.signal.aborted,
+            modelId: request.modelId,
+            profileId: currentProfileId,
+            threadId: request.conversationKey,
+            pinnedByCaller:
+              initialProfile.pinnedByCaller || Boolean(activeConversationId),
+            attemptedProfileIds,
+            hasEmittedOutput,
+            descriptorPath: resolvedDescriptorPath,
+            traceId: turnTraceId,
+            conversationId: activeConversationId,
+            attempt: failoverAttempt + 1,
+          });
+          isAuthFailure = failoverOutcome.isAuthFailure;
+          if (failoverOutcome.retryNextProfileId) {
+            retryNextProfileId = failoverOutcome.retryNextProfileId;
           }
           if (!retryNextProfileId) {
             throw error;
@@ -1838,6 +1934,7 @@ export class WebTurnEngine {
             hasPriorAssistantReply: !isNewConversation,
             hasToolResults: false,
             retainOverride: retryNextProfileId ? false : retain ? undefined : false,
+            ...(isAuthFailure ? { authenticationRequired: true } : {}),
             abortSignal: turnRegistration.signal,
             ops: this.lifecycleOps,
           });
@@ -2062,6 +2159,8 @@ export class WebTurnEngine {
         let resolvedConvId = traceSpec?.conversationId;
         let traceError: unknown;
         let retryNextProfileId: string | undefined;
+        let retryFailoverReason: "quota" | "auth" | undefined;
+        let isAuthFailure = false;
         try {
           traceSession?.recordAttemptPrompt({
             attempt: failoverAttempt + 1,
@@ -2120,40 +2219,27 @@ export class WebTurnEngine {
           traceError = error;
           finalStatus = turnSignal.aborted ? "aborted" : "failed";
           traceSession?.recordAttemptOutcome({ error });
-          const rawMsg = error instanceof Error ? error.message : String(error);
-          const classified = adapterFailureFromMessage(rawMsg);
-          if (
-            failoverConfig &&
-            !turnSignal.aborted &&
-            classified.error.code === "insufficient_quota"
-          ) {
-            const failover = this.failoverCoordinator.handleQuotaFailure({
-              providerId: this.definition.id,
-              modelId: failoverConfig.modelId,
-              profileId: currentProfileId,
-              threadId: failoverConfig.threadId,
-              errorMessage: rawMsg,
-              pinnedByCaller:
-                initialProfile.pinnedByCaller || failoverConfig.pinned === true,
-              attemptedProfileIds,
-              hasEmittedOutput: false,
-              descriptorPath: resolvedDescriptorPath,
-            });
-            if (failover.shouldFailover && failover.nextProfileId) {
-              retryNextProfileId = failover.nextProfileId;
-              this.diagnostics.recordRuntimeEvent({
-                providerId: this.definition.id,
-                category: "quota",
-                severity: "warn",
-                errorCode: "QUOTA_PROFILE_FAILOVER",
-                errorMessage: `Profile '${currentProfileId || "default"}' hết hạn mức model '${failoverConfig.modelId}'; tự động chuyển sang profile '${failover.nextProfileId}'.`,
-                traceId: turnTraceId,
-                traceFilePath: traceSession?.getFilePath(),
-                conversationId: resolvedConvId,
-                attempt: failoverAttempt + 1,
-                source: "web",
-              });
-            }
+          const failoverOutcome = this.tryHandleFailoverError({
+            error,
+            aborted: turnSignal.aborted,
+            modelId: failoverConfig?.modelId ?? traceSpec?.modelId ?? "default",
+            profileId: currentProfileId,
+            threadId: failoverConfig?.threadId,
+            pinnedByCaller:
+              initialProfile.pinnedByCaller || failoverConfig?.pinned === true,
+            attemptedProfileIds,
+            hasEmittedOutput: false,
+            descriptorPath: resolvedDescriptorPath,
+            allowFailover: Boolean(failoverConfig),
+            traceId: turnTraceId,
+            traceFilePath: traceSession?.getFilePath(),
+            conversationId: resolvedConvId,
+            attempt: failoverAttempt + 1,
+          });
+          isAuthFailure = failoverOutcome.isAuthFailure;
+          if (failoverOutcome.retryNextProfileId) {
+            retryNextProfileId = failoverOutcome.retryNextProfileId;
+            retryFailoverReason = failoverOutcome.reason;
           }
           if (!retryNextProfileId) {
             if (traceSpec && !turnSignal.aborted) {
@@ -2179,14 +2265,19 @@ export class WebTurnEngine {
             retainOverride: retryNextProfileId
               ? false
               : Boolean(options?.retainOnCompleted && finalStatus === "completed"),
+            ...(isAuthFailure ? { authenticationRequired: true } : {}),
             abortSignal: turnSignal,
             ops: this.lifecycleOps,
           });
         }
 
         if (retryNextProfileId) {
+          const reasonLabel =
+            retryFailoverReason === "auth"
+              ? "hết phiên đăng nhập"
+              : `hết hạn mức model '${failoverConfig!.modelId}'`;
           console.warn(
-            `[${this.definition.logPrefix}] Profile '${currentProfileId || "default"}' hết hạn mức model '${failoverConfig!.modelId}'; tự động chuyển sang profile '${retryNextProfileId}' (ephemeral attempt=${failoverAttempt + 1}).`,
+            `[${this.definition.logPrefix}] Profile '${currentProfileId || "default"}' ${reasonLabel}; tự động chuyển sang profile '${retryNextProfileId}' (ephemeral attempt=${failoverAttempt + 1}).`,
           );
           currentProfileId = retryNextProfileId;
           attemptedProfileIds.add(retryNextProfileId);

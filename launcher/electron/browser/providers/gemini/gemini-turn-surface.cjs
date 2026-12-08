@@ -5,6 +5,26 @@ const ALLOWED_GEMINI_HOSTS = new Set([
   "accounts.google.com",
 ]);
 
+const INTERACTIVE_GEMINI_AUTH_HOSTS = new Set([
+  "accounts.google.com",
+  "accounts.youtube.com",
+  "myaccount.google.com",
+  "gds.google.com",
+  "consent.google.com",
+]);
+
+function isInteractiveGeminiAuthUrl(rawUrl) {
+  let url;
+  try { url = new URL(rawUrl); }
+  catch { return false; }
+  if (url.protocol !== "https:") return false;
+  if (!INTERACTIVE_GEMINI_AUTH_HOSTS.has(url.hostname)) return false;
+  if (url.hostname === "accounts.google.com" && url.searchParams.get("passive") === "true") {
+    return false;
+  }
+  return true;
+}
+
 function allowedGeminiNavigation(rawUrl) {
   let url;
   try { url = new URL(rawUrl); }
@@ -93,6 +113,7 @@ function bindGeminiTurnContents(host, tab) {
     syncGeminiConversationBinding(host, tab, tab.url);
     tab.loading = false;
     tab.rendererReady = true;
+    tab.authenticationRequired = isInteractiveGeminiAuthUrl(tab.url);
     tab.bootstrapReady = allowedGeminiNavigation(tab.url);
     host.syncViewVisibility();
     if (tab.initializingSurface) {
@@ -157,5 +178,6 @@ function bindGeminiTurnContents(host, tab) {
 module.exports = {
   allowedGeminiNavigation,
   bindGeminiTurnContents,
+  isInteractiveGeminiAuthUrl,
   markGeminiTurnSurface,
 };

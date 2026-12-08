@@ -4,9 +4,11 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const {
+  AUTO_SWITCH_PROVIDERS,
   SESSION_REFRESH_REMINDER_INTERVAL_MS,
   createStateStore,
   nextSessionRefreshReminderAt,
+  sanitizeAutoSwitchProviders,
   validateSidebarState,
 } = require("../electron/infra/state-store.cjs");
 
@@ -26,6 +28,8 @@ test("launcher state persists onboarding, language, and autostart atomically", (
       showBrowserDuringTurns: true,
       muteAllAudio: true,
       autoSwitchProfileOnQuotaLimit: false,
+      autoSwitchProfileOnAuthError: false,
+      autoSwitchProviders: [...AUTO_SWITCH_PROVIDERS],
       experimentalBiggerContext: false,
       experimentalSkillAttachments: false,
       experimentalFreshConversationPerTurn: false,
@@ -57,6 +61,8 @@ test("launcher state persists onboarding, language, and autostart atomically", (
       showBrowserDuringTurns: true,
       muteAllAudio: true,
       autoSwitchProfileOnQuotaLimit: false,
+      autoSwitchProfileOnAuthError: false,
+      autoSwitchProviders: [...AUTO_SWITCH_PROVIDERS],
       experimentalBiggerContext: false,
       experimentalSkillAttachments: false,
       experimentalFreshConversationPerTurn: false,
@@ -137,6 +143,8 @@ test("persisted sidebar corruption is repaired without changing the rest of laun
       showBrowserDuringTurns: true,
       muteAllAudio: true,
       autoSwitchProfileOnQuotaLimit: false,
+      autoSwitchProfileOnAuthError: false,
+      autoSwitchProviders: [...AUTO_SWITCH_PROVIDERS],
       experimentalBiggerContext: false,
       experimentalSkillAttachments: false,
       experimentalFreshConversationPerTurn: false,
@@ -182,4 +190,30 @@ test("session refresh reminders are deferred by exactly 48 hours", () => {
   assert.equal(SESSION_REFRESH_REMINDER_INTERVAL_MS, 48 * 60 * 60 * 1000);
   assert.equal(nextSessionRefreshReminderAt(now), "2026-08-07T12:00:00.000Z");
   assert.throws(() => nextSessionRefreshReminderAt(Number.NaN), /must be finite/);
+});
+
+test("sanitizeAutoSwitchProviders và stateStore giữ tương thích ngược và lọc provider hợp lệ", () => {
+  assert.deepEqual(sanitizeAutoSwitchProviders(undefined), ["ai-studio", "gemini", "chatgpt"]);
+  assert.deepEqual(sanitizeAutoSwitchProviders(["Gemini", "unknown", "ai-studio", "gemini"]), [
+    "gemini",
+    "ai-studio",
+  ]);
+  assert.deepEqual(sanitizeAutoSwitchProviders([]), []);
+
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "codex-web-gpt-failover-state-"));
+  const file = path.join(root, "state.json");
+  try {
+    const store = createStateStore(file);
+    const updated = store.update({
+      autoSwitchProfileOnAuthError: true,
+      autoSwitchProviders: ["ai-studio", "invalid-provider", "chatgpt"],
+    });
+    assert.equal(updated.autoSwitchProfileOnAuthError, true);
+    assert.deepEqual(updated.autoSwitchProviders, ["ai-studio", "chatgpt"]);
+    const reloaded = createStateStore(file).read();
+    assert.equal(reloaded.autoSwitchProfileOnAuthError, true);
+    assert.deepEqual(reloaded.autoSwitchProviders, ["ai-studio", "chatgpt"]);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
 });

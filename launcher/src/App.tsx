@@ -1775,6 +1775,49 @@ function SettingsSurface({
               .catch((cause) => setError(messageOf(cause)))}
           />
         </SettingRow>
+        <SettingRow body={copy.autoSwitchOnAuthErrorBody} label={copy.autoSwitchOnAuthError}>
+          <Switch
+            checked={snapshot.state.autoSwitchProfileOnAuthError === true}
+            onChange={(checked) => void api!.setPreference("autoSwitchProfileOnAuthError", checked)
+              .then(updateState)
+              .catch((cause) => setError(messageOf(cause)))}
+          />
+        </SettingRow>
+        <SettingRow body={copy.autoSwitchProvidersBody} label={copy.autoSwitchProviders}>
+          <div className="provider-toggle-group" role="group" aria-label={copy.autoSwitchProviders}>
+            {(
+              [
+                { id: "ai-studio", label: "Google AI Studio" },
+                { id: "gemini", label: "Gemini" },
+                { id: "chatgpt", label: "ChatGPT" },
+              ] as const
+            ).map((entry) => {
+              const selectedProviders = Array.isArray(snapshot.state.autoSwitchProviders)
+                ? snapshot.state.autoSwitchProviders
+                : ["ai-studio", "gemini", "chatgpt"];
+              const active = selectedProviders.includes(entry.id);
+              return (
+                <button
+                  key={entry.id}
+                  type="button"
+                  aria-pressed={active}
+                  className={`provider-toggle-chip${active ? " active" : ""}`}
+                  onClick={() => {
+                    const nextProviders = active
+                      ? selectedProviders.filter((id) => id !== entry.id)
+                      : [...selectedProviders, entry.id];
+                    void api!
+                      .setPreference("autoSwitchProviders", nextProviders)
+                      .then(updateState)
+                      .catch((cause) => setError(messageOf(cause)));
+                  }}
+                >
+                  {entry.label}
+                </button>
+              );
+            })}
+          </div>
+        </SettingRow>
         <SettingRow body={copy.skillAttachmentsBody} label={copy.skillAttachments}>
           <Switch
             checked={snapshot.state.experimentalSkillAttachments}

@@ -658,6 +658,75 @@ test("ai-studio-turn-surface đánh dấu authenticationRequired khi redirect sa
   assert.equal(tab.authenticationRequired, false);
 });
 
+test("gemini-turn-surface & chatgpt-turn-surface đánh dấu authenticationRequired khi redirect sang trang đăng nhập", () => {
+  const {
+    bindGeminiTurnContents,
+    isInteractiveGeminiAuthUrl,
+  } = require("../electron/browser/providers/gemini/gemini-turn-surface.cjs");
+  const {
+    bindChatGptTurnContents,
+    isInteractiveChatGptAuthUrl,
+  } = require("../electron/browser/providers/chatgpt/chatgpt-turn-surface.cjs");
+
+  assert.equal(isInteractiveGeminiAuthUrl("https://accounts.google.com/v3/signin/accountchooser"), true);
+  assert.equal(isInteractiveGeminiAuthUrl("https://accounts.google.com/ServiceLogin?passive=true"), false);
+  assert.equal(isInteractiveGeminiAuthUrl("https://gemini.google.com/app"), false);
+
+  assert.equal(isInteractiveChatGptAuthUrl("https://auth.openai.com/u/login"), true);
+  assert.equal(isInteractiveChatGptAuthUrl("https://chatgpt.com/auth/login"), true);
+  assert.equal(isInteractiveChatGptAuthUrl("https://chatgpt.com/"), false);
+
+  const makeHarness = (providerId, initialUrl, binder) => {
+    const listeners = new Map();
+    let currentUrl = initialUrl;
+    const fakeContents = {
+      setWindowOpenHandler() {},
+      on(event, handler) {
+        listeners.set(event, handler);
+      },
+      getURL: () => currentUrl,
+      isDestroyed: () => false,
+      isLoadingMainFrame: () => false,
+      executeJavaScript: async () => undefined,
+    };
+    const tab = {
+      id: `tab-${providerId}`,
+      traceId: `trace-${providerId}`,
+      provider: providerId,
+      profileId: "default",
+      initializingSurface: true,
+      url: currentUrl,
+      view: { webContents: fakeContents },
+    };
+    const host = {
+      providerRegistry: new Map(),
+      window: { isVisible: () => false },
+      snapshot: () => ({}),
+      publishState() {},
+      syncViewVisibility() {},
+      syncPowerSaveBlocker() {},
+      removeTurnTab() {},
+      logger: { info() {}, warn() {}, error() {} },
+    };
+    binder(host, tab);
+    return { tab, listeners, setUrl: (u) => { currentUrl = u; } };
+  };
+
+  const gem = makeHarness("gemini", "https://accounts.google.com/v3/signin/accountchooser", bindGeminiTurnContents);
+  gem.listeners.get("did-finish-load")();
+  assert.equal(gem.tab.authenticationRequired, true);
+  gem.setUrl("https://gemini.google.com/app");
+  gem.listeners.get("did-finish-load")();
+  assert.equal(gem.tab.authenticationRequired, false);
+
+  const gpt = makeHarness("chatgpt", "https://auth.openai.com/u/login", bindChatGptTurnContents);
+  gpt.listeners.get("did-finish-load")();
+  assert.equal(gpt.tab.authenticationRequired, true);
+  gpt.setUrl("https://chatgpt.com/");
+  gpt.listeners.get("did-finish-load")();
+  assert.equal(gpt.tab.authenticationRequired, false);
+});
+
 test("DuckAiBrowserProvider hỗ trợ ?chatID={uuid}, allowed navigation và bind conversationId", async () => {
   const {
     DUCK_AI_CHAT_URL,
@@ -802,5 +871,74 @@ test("ai-studio-turn-surface đánh dấu authenticationRequired khi redirect sa
   currentUrl = "https://aistudio.google.com/generate-speech?model=gemini-2.5-pro-preview-tts";
   listeners.get("did-finish-load")();
   assert.equal(tab.authenticationRequired, false);
+});
+
+test("gemini-turn-surface & chatgpt-turn-surface đánh dấu authenticationRequired khi redirect sang trang đăng nhập", () => {
+  const {
+    bindGeminiTurnContents,
+    isInteractiveGeminiAuthUrl,
+  } = require("../electron/browser/providers/gemini/gemini-turn-surface.cjs");
+  const {
+    bindChatGptTurnContents,
+    isInteractiveChatGptAuthUrl,
+  } = require("../electron/browser/providers/chatgpt/chatgpt-turn-surface.cjs");
+
+  assert.equal(isInteractiveGeminiAuthUrl("https://accounts.google.com/v3/signin/accountchooser"), true);
+  assert.equal(isInteractiveGeminiAuthUrl("https://accounts.google.com/ServiceLogin?passive=true"), false);
+  assert.equal(isInteractiveGeminiAuthUrl("https://gemini.google.com/app"), false);
+
+  assert.equal(isInteractiveChatGptAuthUrl("https://auth.openai.com/u/login"), true);
+  assert.equal(isInteractiveChatGptAuthUrl("https://chatgpt.com/auth/login"), true);
+  assert.equal(isInteractiveChatGptAuthUrl("https://chatgpt.com/"), false);
+
+  const makeHarness = (providerId, initialUrl, binder) => {
+    const listeners = new Map();
+    let currentUrl = initialUrl;
+    const fakeContents = {
+      setWindowOpenHandler() {},
+      on(event, handler) {
+        listeners.set(event, handler);
+      },
+      getURL: () => currentUrl,
+      isDestroyed: () => false,
+      isLoadingMainFrame: () => false,
+      executeJavaScript: async () => undefined,
+    };
+    const tab = {
+      id: `tab-${providerId}`,
+      traceId: `trace-${providerId}`,
+      provider: providerId,
+      profileId: "default",
+      initializingSurface: true,
+      url: currentUrl,
+      view: { webContents: fakeContents },
+    };
+    const host = {
+      providerRegistry: new Map(),
+      window: { isVisible: () => false },
+      snapshot: () => ({}),
+      publishState() {},
+      syncViewVisibility() {},
+      syncPowerSaveBlocker() {},
+      removeTurnTab() {},
+      logger: { info() {}, warn() {}, error() {} },
+    };
+    binder(host, tab);
+    return { tab, listeners, setUrl: (u) => { currentUrl = u; } };
+  };
+
+  const gem = makeHarness("gemini", "https://accounts.google.com/v3/signin/accountchooser", bindGeminiTurnContents);
+  gem.listeners.get("did-finish-load")();
+  assert.equal(gem.tab.authenticationRequired, true);
+  gem.setUrl("https://gemini.google.com/app");
+  gem.listeners.get("did-finish-load")();
+  assert.equal(gem.tab.authenticationRequired, false);
+
+  const gpt = makeHarness("chatgpt", "https://auth.openai.com/u/login", bindChatGptTurnContents);
+  gpt.listeners.get("did-finish-load")();
+  assert.equal(gpt.tab.authenticationRequired, true);
+  gpt.setUrl("https://chatgpt.com/");
+  gpt.listeners.get("did-finish-load")();
+  assert.equal(gpt.tab.authenticationRequired, false);
 });
 

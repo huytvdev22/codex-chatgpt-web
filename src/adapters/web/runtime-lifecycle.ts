@@ -220,6 +220,7 @@ export async function releaseWebTurnSurface(options: {
   hasPriorAssistantReply?: boolean;
   hasToolResults?: boolean;
   retainOverride?: boolean;
+  authenticationRequired?: boolean;
   abortSignal?: AbortSignal;
   ops?: Partial<WebRuntimeLifecycleOps>;
 }): Promise<void> {
@@ -284,6 +285,7 @@ export async function releaseWebTurnSurface(options: {
         ...(metrics ? { performance: metrics.snapshot() } : {}),
         retain: binding.retain ?? true,
         connectorBound: binding.connectorBound,
+        ...(options.authenticationRequired === true ? { authenticationRequired: true } : {}),
         ...(binding.conversationId
           ? { conversationId: binding.conversationId }
           : {}),

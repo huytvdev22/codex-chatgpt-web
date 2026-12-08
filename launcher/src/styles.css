@@ -4757,3 +4757,34 @@ dialog.models-edit-dialog::backdrop {
     transition-duration: 0.01ms !important;
   }
 }
+
+.provider-toggle-group {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.provider-toggle-chip {
+  min-height: 28px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid var(--color-border);
+  background: var(--color-surface-subtle, transparent);
+  color: var(--color-text-secondary);
+  font-size: var(--text-sm);
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.provider-toggle-chip:hover {
+  border-color: var(--color-text-tertiary);
+  color: var(--color-text-primary);
+}
+
+.provider-toggle-chip.active {
+  background: var(--color-accent-subtle, rgba(16, 163, 127, 0.14));
+  border-color: var(--color-accent, #10a37f);
+  color: var(--color-text-primary);
+}

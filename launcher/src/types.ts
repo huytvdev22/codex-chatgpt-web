@@ -516,6 +516,8 @@ export interface LauncherState {
   showBrowserDuringTurns: boolean;
   muteAllAudio: boolean;
   autoSwitchProfileOnQuotaLimit: boolean;
+  autoSwitchProfileOnAuthError: boolean;
+  autoSwitchProviders: string[];
   experimentalBiggerContext: boolean;
   experimentalSkillAttachments: boolean;
   experimentalFreshConversationPerTurn: boolean;
@@ -722,9 +724,11 @@ export interface LauncherApi {
       | "keepRunningOnClose"
       | "showBrowserDuringTurns"
       | "muteAllAudio"
-      | "autoSwitchProfileOnQuotaLimit",
+      | "autoSwitchProfileOnQuotaLimit"
+      | "autoSwitchProfileOnAuthError",
     value: boolean,
   ): Promise<LauncherState>;
+  setPreference(key: "autoSwitchProviders", value: string[]): Promise<LauncherState>;
   getPersonalization(): Promise<PersonalizationSettings>;
   savePersonalization(settings: PersonalizationSettings): Promise<PersonalizationSettings>;
   getSkills(): Promise<SkillsStatePayload>;
