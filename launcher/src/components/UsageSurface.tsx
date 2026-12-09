@@ -78,6 +78,14 @@ function statusLabelFor(status: LimitStatusKind, copy: Copy): string {
   return copy.limitsStatusUnchecked;
 }
 
+function isPassiveModelLimit(entry: ProfileLimitEntry): boolean {
+  return (
+    entry.status === "exhausted" &&
+    entry.buckets.length > 0 &&
+    entry.buckets.every((bucket) => bucket.id.startsWith("cooldown:"))
+  );
+}
+
 function isStaleForAutoRefresh(entry: ProfileLimitEntry): boolean {
   if (entry.support !== "supported" || !entry.isActive || !entry.authenticated) {
     return false;
@@ -358,9 +366,11 @@ export function UsageSurface({
                       const entryKey = `${entry.providerId}::${entry.profileId}`;
                       const isRefreshing =
                         refreshingKey === entryKey || refreshingKey === "__all__";
+                      const modelLimited = isPassiveModelLimit(entry);
+                      const cardToneClass = modelLimited ? "model-limited" : entry.status;
                       return (
                         <article
-                          className={`usage-limit-card is-${entry.status}`}
+                          className={`usage-limit-card is-${cardToneClass}`}
                           key={entryKey}
                         >
                           <header className="usage-limit-card-head">
@@ -376,8 +386,10 @@ export function UsageSurface({
                                   {entry.planName}
                                 </span>
                               ) : null}
-                              <span className={`usage-limit-status-pill is-${entry.status}`}>
-                                {statusLabelFor(entry.status, copy)}
+                              <span className={`usage-limit-status-pill is-${cardToneClass}`}>
+                                {modelLimited
+                                  ? copy.limitsStatusModelLimited
+                                  : statusLabelFor(entry.status, copy)}
                               </span>
                             </div>
                             <button
@@ -393,36 +405,41 @@ export function UsageSurface({
                           </header>
 
                           {entry.buckets.length > 0 ? (
-                            <ul className="usage-limit-buckets">
-                              {entry.buckets.map((bucket) => (
-                                <li className="usage-limit-bucket" key={bucket.id}>
-                                  <div className="usage-limit-bucket-row">
-                                    <span className="usage-limit-bucket-label">
-                                      {bucket.label}
-                                    </span>
-                                    <span className="usage-limit-bucket-value">
-                                      {bucket.percentUsed !== null
-                                        ? bucket.remainingText || `${100 - bucket.percentUsed}% left`
-                                        : bucket.remainingText || "—"}
-                                    </span>
-                                  </div>
-                                  {bucket.percentUsed !== null ? (
-                                    <progress
-                                      aria-label={`${entry.profileName} ${bucket.label}`}
-                                      className={`usage-limit-progress is-${bucket.severity}`}
-                                      max={100}
-                                      value={bucket.percentUsed}
-                                    />
-                                  ) : null}
-                                  {bucket.resetText || bucket.usedText ? (
-                                    <div className="usage-limit-bucket-meta">
-                                      <span>{bucket.usedText || ""}</span>
-                                      <span>{bucket.resetText || ""}</span>
+                            <>
+                              <ul className="usage-limit-buckets">
+                                {entry.buckets.map((bucket) => (
+                                  <li className="usage-limit-bucket" key={bucket.id}>
+                                    <div className="usage-limit-bucket-row">
+                                      <span className="usage-limit-bucket-label">
+                                        {bucket.label}
+                                      </span>
+                                      <span className="usage-limit-bucket-value">
+                                        {bucket.percentUsed !== null
+                                          ? bucket.remainingText || `${100 - bucket.percentUsed}% left`
+                                          : bucket.remainingText || "—"}
+                                      </span>
                                     </div>
-                                  ) : null}
-                                </li>
-                              ))}
-                            </ul>
+                                    {bucket.percentUsed !== null ? (
+                                      <progress
+                                        aria-label={`${entry.profileName} ${bucket.label}`}
+                                        className={`usage-limit-progress is-${bucket.severity}`}
+                                        max={100}
+                                        value={bucket.percentUsed}
+                                      />
+                                    ) : null}
+                                    {bucket.resetText || bucket.usedText ? (
+                                      <div className="usage-limit-bucket-meta">
+                                        <span>{bucket.usedText || ""}</span>
+                                        <span>{bucket.resetText || ""}</span>
+                                      </div>
+                                    ) : null}
+                                  </li>
+                                ))}
+                              </ul>
+                              {modelLimited ? (
+                                <p className="usage-limit-note">{copy.limitsModelLimitedHint}</p>
+                              ) : null}
+                            </>
                           ) : entry.lastError ? (
                             <p className="usage-limit-note is-error">{entry.lastError}</p>
                           ) : entry.rawSummary ? (
@@ -437,18 +454,22 @@ export function UsageSurface({
                                 {copy.limitsCycleUsageTitle}
                               </span>
                               <ul className="usage-limit-cycle-list">
-                                {entry.cycleUsage.map((item) => (
-                                  <li className="usage-limit-cycle-row" key={item.modelSlug}>
-                                    <span>{item.modelSlug}</span>
-                                    <strong>
-                                      {formatNum(item.tokensUsed)} tok ·{" "}
-                                      {copy.limitsCycleUsageTurns.replace(
-                                        "{turns}",
-                                        String(item.turnsUsed),
-                                      )}
-                                    </strong>
-                                  </li>
-                                ))}
+                                {entry.cycleUsage.map((item) => {
+                                  const turnsText = copy.limitsCycleUsageTurns.replace(
+                                    "{turns}",
+                                    String(item.turnsUsed),
+                                  );
+                                  return (
+                                    <li className="usage-limit-cycle-row" key={item.modelSlug}>
+                                      <span>{item.modelSlug}</span>
+                                      <strong>
+                                        {item.tokensUsed > 0
+                                          ? `${formatNum(item.tokensUsed)} tok · ${turnsText}`
+                                          : turnsText}
+                                      </strong>
+                                    </li>
+                                  );
+                                })}
                               </ul>
                             </div>
                           ) : null}

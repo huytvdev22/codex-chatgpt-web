@@ -1575,6 +1575,8 @@ describe("Profile Failover & Passive Quota Cooldown", () => {
         autoSwitchProfileOnQuotaLimit: false,
         autoSwitchProfileOnAuthError: false,
         autoSwitchProviders: [...FAILOVER_CONFIGURABLE_PROVIDERS],
+        loadBalanceProfiles: false,
+        loadBalanceProviders: [...FAILOVER_CONFIGURABLE_PROVIDERS],
         updatedAt: null,
       });
 
@@ -1902,6 +1904,349 @@ describe("Profile Failover & Passive Quota Cooldown", () => {
         { status: "failed", retain: false, authenticationRequired: true },
         { status: "completed", retain: true },
       ]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("recordTurnSuccess với tokensUsed: 0 vẫn tăng turnsUsed cho tác vụ TTS/Image", () => {
+    const dir = mkdtempSync(join(tmpdir(), "failover-zero-tokens-"));
+    try {
+      const settingsStore = new ProfileFailoverSettingsStore(
+        join(dir, "profile-failover-settings.json"),
+      );
+      const cooldownStore = new ProfileCooldownStore(
+        join(dir, "profile-cooldowns.json"),
+      );
+      const threadProfileStore = new ThreadProfileBindingStore({
+        filePath: join(dir, "thread-profile-bindings.json"),
+      });
+      const limitStore = new LimitStore(join(dir, "provider-limits.json"));
+      const cycleStore = new ProfileQuotaCycleStore(
+        join(dir, "profile-quota-cycles.json"),
+      );
+      const coordinator = new ProfileFailoverCoordinator(
+        settingsStore,
+        cooldownStore,
+        threadProfileStore,
+        limitStore,
+        () => null,
+        cycleStore,
+      );
+
+      coordinator.recordTurnSuccess({
+        providerId: "ai-studio",
+        modelId: "gemini-2.5-pro-preview-tts",
+        profileId: "p5",
+        tokensUsed: 0,
+        nowMs: 1_796_790_000_000,
+      });
+      coordinator.recordTurnSuccess({
+        providerId: "ai-studio",
+        modelId: "gemini-2.5-pro-preview-tts",
+        profileId: "p5",
+        tokensUsed: 0,
+        nowMs: 1_796_790_010_000,
+      });
+
+      const summaries = cycleStore.listUsageForProfile(
+        "ai-studio",
+        "p5",
+        1_796_790_020_000,
+      );
+      expect(summaries).toEqual([
+        {
+          providerId: "ai-studio",
+          profileId: "p5",
+          modelSlug: "gemini-2.5-pro-preview-tts",
+          tokensUsed: 0,
+          turnsUsed: 2,
+          cycleStartedAt: new Date(1_796_790_000_000).toISOString(),
+          lastResetAt: null,
+        },
+      ]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("ProfileFailoverSettingsStore hỗ trợ loadBalanceProfiles và bật/tắt theo từng provider", () => {
+    const dir = mkdtempSync(join(tmpdir(), "codex-load-balance-cfg-"));
+    try {
+      const settingsPath = join(dir, "profile-failover-settings.json");
+      const store = new ProfileFailoverSettingsStore(settingsPath);
+      expect(store.isLoadBalanceEnabled("ai-studio")).toBe(false);
+      expect(store.isLoadBalanceEnabled("gemini")).toBe(false);
+
+      store.save({
+        loadBalanceProfiles: true,
+        loadBalanceProviders: ["ai-studio"],
+      });
+      expect(store.isLoadBalanceEnabled("ai-studio")).toBe(true);
+      expect(store.isLoadBalanceEnabled("gemini")).toBe(false);
+      expect(store.isLoadBalanceEnabled("chatgpt")).toBe(false);
+
+      store.save({ loadBalanceProviders: [] });
+      expect(store.isLoadBalanceEnabled("ai-studio")).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("Load Balance cho TTS (tokensUsed === 0) chia tải theo turnsUsed, inFlight và né acc lỗi", () => {
+    const dir = mkdtempSync(join(tmpdir(), "codex-load-balance-tts-"));
+    try {
+      const nowMs = 1_796_800_000_000;
+      const settingsStore = new ProfileFailoverSettingsStore(
+        join(dir, "profile-failover-settings.json"),
+      );
+      settingsStore.save({
+        loadBalanceProfiles: true,
+        loadBalanceProviders: ["ai-studio"],
+      });
+      const cooldownStore = new ProfileCooldownStore(
+        join(dir, "profile-cooldowns.json"),
+      );
+      const threadProfileStore = new ThreadProfileBindingStore({
+        filePath: join(dir, "thread-profile-bindings.json"),
+      });
+      const limitStore = new LimitStore(join(dir, "provider-limits.json"));
+      const cycleStore = new ProfileQuotaCycleStore(
+        join(dir, "profile-quota-cycles.json"),
+      );
+
+      // p5 đã gánh 20 turns TTS, p2 mới 1 turn, p3 & p4 = 0 turns, p7 signed_out, p8 cooldown
+      for (let i = 0; i < 20; i += 1) {
+        cycleStore.recordTurnUsage({
+          providerId: "ai-studio",
+          profileId: "p5",
+          modelSlug: "gemini-2.5-pro-preview-tts",
+          tokensUsed: 0,
+          nowMs,
+        });
+      }
+      cycleStore.recordTurnUsage({
+        providerId: "ai-studio",
+        profileId: "p2",
+        modelSlug: "gemini-2.5-pro-preview-tts",
+        tokensUsed: 0,
+        nowMs,
+      });
+      cooldownStore.markExhausted({
+        providerId: "ai-studio",
+        profileId: "p8",
+        modelSlug: "gemini-2.5-pro-preview-tts",
+        message: "Quota limit reached",
+        nowMs,
+      });
+      limitStore.saveFailure({
+        providerId: "ai-studio",
+        profileId: "p7",
+        status: "signed_out",
+        message: "Sign in required",
+        checkedAt: new Date(nowMs).toISOString(),
+      });
+
+      const coordinator = new ProfileFailoverCoordinator(
+        settingsStore,
+        cooldownStore,
+        threadProfileStore,
+        limitStore,
+        () => ({
+          activeProfileId: "p5",
+          descriptorCreatedAt: new Date(nowMs - 10_000).toISOString(),
+          profiles: [
+            { id: "p5", name: "p5", authenticated: true },
+            { id: "p2", name: "p2", authenticated: true },
+            { id: "p3", name: "p3", authenticated: true },
+            { id: "p4", name: "p4", authenticated: true },
+            { id: "p7", name: "p7", authenticated: false },
+            { id: "p8", name: "p8", authenticated: true },
+          ],
+        }),
+        cycleStore,
+      );
+
+      // 3 lượt song song đồng thời trước khi lượt nào xong -> phải tách ra 3 profile ít tải nhất (p3, p4, p2)
+      const first = coordinator.resolveInitialProfile({
+        providerId: "ai-studio",
+        modelId: "gemini-2.5-pro-preview-tts",
+        threadId: "speech:gemini-2.5-pro-preview-tts",
+        allowLoadBalance: true,
+        ignoreStickyForLoadBalance: true,
+        nowMs,
+      });
+      const releaseFirst = coordinator.acquireInFlight(
+        "ai-studio",
+        first.profileId,
+        "gemini-2.5-pro-preview-tts",
+      );
+
+      const second = coordinator.resolveInitialProfile({
+        providerId: "ai-studio",
+        modelId: "gemini-2.5-pro-preview-tts",
+        threadId: "speech:gemini-2.5-pro-preview-tts",
+        allowLoadBalance: true,
+        ignoreStickyForLoadBalance: true,
+        nowMs,
+      });
+      const releaseSecond = coordinator.acquireInFlight(
+        "ai-studio",
+        second.profileId,
+        "gemini-2.5-pro-preview-tts",
+      );
+
+      const third = coordinator.resolveInitialProfile({
+        providerId: "ai-studio",
+        modelId: "gemini-2.5-pro-preview-tts",
+        threadId: "speech:gemini-2.5-pro-preview-tts",
+        allowLoadBalance: true,
+        ignoreStickyForLoadBalance: true,
+        nowMs,
+      });
+      const releaseThird = coordinator.acquireInFlight(
+        "ai-studio",
+        third.profileId,
+        "gemini-2.5-pro-preview-tts",
+      );
+
+      expect([first.profileId, second.profileId, third.profileId]).toEqual([
+        "p3",
+        "p4",
+        "p2",
+      ]);
+      expect(first.loadBalanced).toBe(true);
+      expect(
+        coordinator.getInFlightCount("ai-studio", "p3", "gemini-2.5-pro-preview-tts"),
+      ).toBe(1);
+
+      // Release idempotent
+      releaseFirst();
+      releaseFirst();
+      expect(
+        coordinator.getInFlightCount("ai-studio", "p3", "gemini-2.5-pro-preview-tts"),
+      ).toBe(0);
+      releaseSecond();
+      releaseThird();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("Load Balance bảo toàn ngữ cảnh cho thread sticky, explicitProfileId và khi provider tắt option", () => {
+    const dir = mkdtempSync(join(tmpdir(), "codex-load-balance-safety-"));
+    try {
+      const nowMs = 1_796_800_000_000;
+      const settingsStore = new ProfileFailoverSettingsStore(
+        join(dir, "profile-failover-settings.json"),
+      );
+      settingsStore.save({
+        loadBalanceProfiles: true,
+        loadBalanceProviders: ["ai-studio"],
+      });
+      const cooldownStore = new ProfileCooldownStore(
+        join(dir, "profile-cooldowns.json"),
+      );
+      const threadProfileStore = new ThreadProfileBindingStore({
+        filePath: join(dir, "thread-profile-bindings.json"),
+      });
+      const limitStore = new LimitStore(join(dir, "provider-limits.json"));
+      const cycleStore = new ProfileQuotaCycleStore(
+        join(dir, "profile-quota-cycles.json"),
+      );
+
+      // p5 đã dùng 10 turns, p3 dùng 0 turns
+      for (let i = 0; i < 10; i += 1) {
+        cycleStore.recordTurnUsage({
+          providerId: "ai-studio",
+          profileId: "p5",
+          modelSlug: "gemini-4-hydrogen",
+          tokensUsed: 1000,
+          nowMs,
+        });
+      }
+      threadProfileStore.bind("conv-existing", "ai-studio", "p5", "gemini-4-hydrogen");
+
+      const coordinator = new ProfileFailoverCoordinator(
+        settingsStore,
+        cooldownStore,
+        threadProfileStore,
+        limitStore,
+        (providerId) => ({
+          activeProfileId: providerId === "gemini" ? "g1" : "p5",
+          profiles:
+            providerId === "gemini"
+              ? [
+                  { id: "g1", name: "g1", authenticated: true },
+                  { id: "g2", name: "g2", authenticated: true },
+                ]
+              : [
+                  { id: "p5", name: "p5", authenticated: true },
+                  { id: "p3", name: "p3", authenticated: true },
+                ],
+        }),
+        cycleStore,
+      );
+
+      // 1. Phiên nối tiếp đã có sticky (conv-existing -> p5) không bị nhảy sang p3
+      const stickyRes = coordinator.resolveInitialProfile({
+        providerId: "ai-studio",
+        modelId: "gemini-4-hydrogen",
+        threadId: "conv-existing",
+        allowLoadBalance: true,
+        nowMs,
+      });
+      expect(stickyRes.profileId).toBe("p5");
+      expect(stickyRes.loadBalanced).toBeFalsy();
+
+      // 2. Request có explicitProfileId luôn giữ nguyên
+      const pinnedRes = coordinator.resolveInitialProfile({
+        providerId: "ai-studio",
+        modelId: "gemini-4-hydrogen",
+        explicitProfileId: "p5",
+        allowLoadBalance: true,
+        nowMs,
+      });
+      expect(pinnedRes.profileId).toBe("p5");
+      expect(pinnedRes.pinnedByCaller).toBe(true);
+
+      // 3. Phiên mới tinh (conv-new) được load balance sang p3 và bind sticky vào p3
+      const newConvRes = coordinator.resolveInitialProfile({
+        providerId: "ai-studio",
+        modelId: "gemini-4-hydrogen",
+        threadId: "conv-new",
+        allowLoadBalance: true,
+        nowMs,
+      });
+      expect(newConvRes.profileId).toBe("p3");
+      expect(newConvRes.loadBalanced).toBe(true);
+
+      // Lượt thứ 2 của conv-new giữ nguyên p3 dù p3 có nhiều turns hơn
+      cycleStore.recordTurnUsage({
+        providerId: "ai-studio",
+        profileId: "p3",
+        modelSlug: "gemini-4-hydrogen",
+        tokensUsed: 50_000,
+        nowMs,
+      });
+      const convNewTurn2 = coordinator.resolveInitialProfile({
+        providerId: "ai-studio",
+        modelId: "gemini-4-hydrogen",
+        threadId: "conv-new",
+        allowLoadBalance: true,
+        nowMs,
+      });
+      expect(convNewTurn2.profileId).toBe("p3");
+
+      // 4. Provider bị tắt trong loadBalanceProviders (gemini) -> giữ nguyên activeProfileId ("g1")
+      const geminiRes = coordinator.resolveInitialProfile({
+        providerId: "gemini",
+        modelId: "gemini-2.5-flash",
+        allowLoadBalance: true,
+        nowMs,
+      });
+      expect(geminiRes.profileId).toBe("g1");
+      expect(geminiRes.loadBalanced).toBeFalsy();
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

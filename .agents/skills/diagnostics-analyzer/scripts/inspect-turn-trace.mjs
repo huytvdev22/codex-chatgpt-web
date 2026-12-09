@@ -195,7 +195,7 @@ function main() {
   const n = summary.normalizedSummary;
   console.log(`TraceFile:   ${targetFile}`);
   console.log(`CapturedAt:  ${m.capturedAt || "-"} | Status: ${m.finalStatus || "-"} | Duration: ${m.durationMs ?? "-"}ms`);
-  console.log(`Provider:    ${m.providerId || "-"} (${m.modelId || "-"})`);
+  console.log(`Provider:    ${m.providerId || "-"} (${m.modelId || "-"})${m.profileId ? ` | Profile: ${m.profileId}` : ""}`);
   console.log(`TraceId:     ${m.turnTraceId || "-"} | ConvId: ${m.activeConversationId || m.existingConversationId || "-"}`);
   console.log(`Request:     endpoint=${r.endpoint || "-"} | operation=${r.operation || "-"} | reasoning=${r.reasoning || "-"} | stream=${r.stream ?? "-"} | reused=${r.launcherReused ?? "-"}`);
   console.log(`Scenario:    ${n.scenario || "-"} | Tools: ${n.toolsCount ?? 0} | History: ${n.priorHistoryCount ?? 0} | ToolResults: ${n.trailingToolResultsCount ?? 0}`);

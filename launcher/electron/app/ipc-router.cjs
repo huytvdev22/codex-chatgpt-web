@@ -408,9 +408,9 @@ class IpcRouter {
       return syncPrefs(runtimeHost.runtimeConfigSnapshot().config);
     });
     handle("launcher:set-preference", (_event, key, value) => {
-      if (key === "autoSwitchProviders") {
+      if (key === "autoSwitchProviders" || key === "loadBalanceProviders") {
         const nextState = stateStore.update({
-          autoSwitchProviders: sanitizeAutoSwitchProviders(value),
+          [key]: sanitizeAutoSwitchProviders(value),
         });
         syncFailoverSettings?.(nextState);
         return nextState;
@@ -420,12 +420,14 @@ class IpcRouter {
         key === "showBrowserDuringTurns" ||
         key === "muteAllAudio" ||
         key === "autoSwitchProfileOnQuotaLimit" ||
-        key === "autoSwitchProfileOnAuthError";
+        key === "autoSwitchProfileOnAuthError" ||
+        key === "loadBalanceProfiles";
       if (!ordinary) throw new Error("Unknown preference");
       const nextState = stateStore.update({ [key]: value === true });
       if (
         key === "autoSwitchProfileOnQuotaLimit" ||
-        key === "autoSwitchProfileOnAuthError"
+        key === "autoSwitchProfileOnAuthError" ||
+        key === "loadBalanceProfiles"
       ) {
         syncFailoverSettings?.(nextState);
       } else if (key === "muteAllAudio") {

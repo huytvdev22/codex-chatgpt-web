@@ -12,6 +12,7 @@ import type { NormalizedImageAttachment } from "../web/normalization/canonical-t
 import { GeminiAttachments } from "./attachments";
 import { GeminiCapabilityPicker } from "./capability-picker";
 import {
+  dismissGeminiDiscoveryDialogIfVisible,
   findVisibleGeminiLocator,
   geminiHumanDriver,
   insertGeminiPrompt,
@@ -204,6 +205,7 @@ export class GeminiBrowserWorker extends BaseWebBrowserWorker<
     await measure("composerReadyMs", () =>
       this.waitForVisibleComposer(page, 20_000, options.signal),
     );
+    await dismissGeminiDiscoveryDialogIfVisible(page, options.signal);
 
     await measure("clipboardSetupMs", () => this.clipboardSalvage.setupHook(page));
     await measure("composerIdleMs", () => this.waitForComposerIdle(page));
@@ -375,6 +377,7 @@ export class GeminiBrowserWorker extends BaseWebBrowserWorker<
     baseline: GeminiResponseBaseline,
     options: GeminiBrowserRunOptions,
   ): Promise<void> {
+    await dismissGeminiDiscoveryDialogIfVisible(page, options.signal);
     const state = this.getRuntimeState(page);
     state.attempts += 1;
     const now = Date.now();

@@ -26,6 +26,7 @@ export interface TurnTraceRecord {
     sequence: number;
     capturedAt: string;
     providerId: string;
+    profileId?: string;
     assistantName: string;
     modelId: string;
     threadId?: string;
@@ -83,6 +84,7 @@ export interface TurnTraceRecorderOptions {
 
 export interface BeginTurnTraceInput {
   providerId: string;
+  profileId?: string;
   assistantName: string;
   modelId: string;
   threadId?: string;
@@ -101,6 +103,7 @@ export interface BeginTurnTraceInput {
 
 export interface BeginApiTurnTraceInput {
   providerId: string;
+  profileId?: string;
   assistantName: string;
   modelId: string;
   endpoint: string;
@@ -117,6 +120,7 @@ export interface BeginApiTurnTraceInput {
 
 export interface EarlyTurnTraceInput {
   providerId: string;
+  profileId?: string;
   assistantName: string;
   modelId: string;
   threadId?: string;
@@ -333,6 +337,7 @@ export class TurnTraceRecorder {
           sequence: seq,
           capturedAt: now.toISOString(),
           providerId: input.providerId,
+          ...(input.profileId?.trim() ? { profileId: input.profileId.trim() } : {}),
           assistantName: input.assistantName,
           modelId: input.modelId,
           ...(input.threadId ? { threadId: input.threadId } : {}),
@@ -422,6 +427,7 @@ export class TurnTraceRecorder {
           sequence: seq,
           capturedAt: now.toISOString(),
           providerId: input.providerId,
+          ...(input.profileId?.trim() ? { profileId: input.profileId.trim() } : {}),
           assistantName: input.assistantName,
           modelId: input.modelId,
           ...(input.threadId ? { threadId: input.threadId } : {}),
@@ -506,6 +512,7 @@ export class TurnTraceRecorder {
           sequence: seq,
           capturedAt: capturedAt.toISOString(),
           providerId: input.providerId,
+          ...(input.profileId?.trim() ? { profileId: input.profileId.trim() } : {}),
           assistantName: input.assistantName,
           modelId: input.modelId,
           ...(input.threadId ? { threadId: input.threadId } : {}),

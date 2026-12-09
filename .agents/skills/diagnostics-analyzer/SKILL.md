@@ -29,14 +29,18 @@ node .agents/skills/diagnostics-analyzer/scripts/inspect-diagnostics.mjs --id rp
 # Xem toàn bộ chuỗi sự kiện cùng traceId theo thứ tự thời gian
 node .agents/skills/diagnostics-analyzer/scripts/inspect-diagnostics.mjs --trace B49a2pFKV17xut-T --full
 
-# Xem N bản ghi gần nhất theo provider / category / chỉ lỗi
+# Xem N bản ghi gần nhất theo provider / profile / category / chỉ lỗi
 node .agents/skills/diagnostics-analyzer/scripts/inspect-diagnostics.mjs --recent 15 --provider duck-ai --errors-only
+node .agents/skills/diagnostics-analyzer/scripts/inspect-diagnostics.mjs --recent 20 --provider ai-studio --profile p5
+
+# Kiểm tra trạng thái hạn mức, model cooldown & cycle usage hiện hành theo profile
+node .agents/skills/diagnostics-analyzer/scripts/inspect-diagnostics.mjs --limits --provider ai-studio
 
 # Thống kê tổng hợp lỗi theo provider, category, errorCode
 node .agents/skills/diagnostics-analyzer/scripts/inspect-diagnostics.mjs --summary
 ```
 
-Tùy chọn thêm: `--dir <path>`, `--category <parse|browser|quota|loop_guard|bridge>`, `--full`, `--json`.
+Tùy chọn thêm: `--dir <path>`, `--profile <id>`, `--limits` (`--quotas`), `--category <parse|browser|quota|loop_guard|bridge>`, `--full`, `--json`.
 
 ## 3. Soi Turn Trace & Prompt từng Attempt (`inspect-turn-trace.mjs`)
 
@@ -64,6 +68,9 @@ node .agents/skills/diagnostics-analyzer/scripts/inspect-turn-trace.mjs --trace 
      - Đọc `durationMs`, `promptLen`, `endpoint`, `operation`, `reasoning`, `stream` từ `inspect-turn-trace.mjs`.
      - Kiểm tra `BaseWebBrowserWorker.waitForCompletion` (`shouldEnforceIdleTimeout` vs `resolveGeneratingStallTimeoutMs`).
      - Kiểm tra `<provider>-dom-observer.ts`: `activityKey` có theo dõi trạng thái thinking/reasoning không, và fast-path non-stream (`RAW_V2` / `stream=false`) có làm `observation.text` rỗng khiến nhánh timeout bị lệch không.
+   - Nếu `category: quota` (`INSUFFICIENT_QUOTA` / `QUOTA_PROFILE_FAILOVER`) hoặc `BROWSER_AUTH_REQUIRED`:
+     - Chạy `inspect-diagnostics.mjs --limits --provider <provider>` để xem ngay profile nào đang `ready`, profile nào đang dính `model_limit` (kèm mốc reset), và profile nào bị `signed_out` khiến failover bỏ qua.
+     - Chạy `inspect-diagnostics.mjs --recent 30 --provider <provider> --category quota` để đối chiếu chuỗi failover theo thời gian.
 2. **Xem bối cảnh cả lượt chạy:** Lấy `traceId` hoặc `traceFilePath` từ kết quả bước 1, chạy `inspect-diagnostics.mjs --trace <traceId> --full` và `inspect-turn-trace.mjs --trace <traceId>` để kiểm tra đủ các attempt, độ dài prompt (`metrics`) và `rawWebResponse` của từng attempt.
 3. **Tra tiền sử lỗi tương tự:** Kiểm tra [docs/troubleshooting/README.md](../../../docs/troubleshooting/README.md) trước khi sửa code.
 

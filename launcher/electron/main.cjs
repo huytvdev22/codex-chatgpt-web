@@ -514,6 +514,10 @@ async function start() {
           ...(Array.isArray(stateObj.autoSwitchProviders)
             ? { autoSwitchProviders: stateObj.autoSwitchProviders }
             : {}),
+          loadBalanceProfiles: stateObj.loadBalanceProfiles === true,
+          ...(Array.isArray(stateObj.loadBalanceProviders)
+            ? { loadBalanceProviders: stateObj.loadBalanceProviders }
+            : {}),
           updatedAt: new Date().toISOString(),
         }, null, 2)}\n`,
       );

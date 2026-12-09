@@ -41,6 +41,8 @@ const DEFAULT_STATE = Object.freeze({
   autoSwitchProfileOnQuotaLimit: false,
   autoSwitchProfileOnAuthError: false,
   autoSwitchProviders: [...AUTO_SWITCH_PROVIDERS],
+  loadBalanceProfiles: false,
+  loadBalanceProviders: [...AUTO_SWITCH_PROVIDERS],
   experimentalBiggerContext: false,
   experimentalSkillAttachments: false,
   experimentalFreshConversationPerTurn: false,
@@ -161,6 +163,7 @@ function readState(filePath, { defaultProvider = DEFAULT_STATE.selectedProvider,
       delete state.providerProfiles;
     }
     state.autoSwitchProviders = sanitizeAutoSwitchProviders(parsed.autoSwitchProviders);
+    state.loadBalanceProviders = sanitizeAutoSwitchProviders(parsed.loadBalanceProviders);
     for (const key of [
       "onboardingComplete",
       "githubOpened",
@@ -171,6 +174,7 @@ function readState(filePath, { defaultProvider = DEFAULT_STATE.selectedProvider,
       "muteAllAudio",
       "autoSwitchProfileOnQuotaLimit",
       "autoSwitchProfileOnAuthError",
+      "loadBalanceProfiles",
       "experimentalBiggerContext",
       "experimentalSkillAttachments",
       "experimentalFreshConversationPerTurn",
@@ -245,6 +249,9 @@ function createStateStore(filePath, options = {}) {
       }
       if (patch && Object.hasOwn(patch, "autoSwitchProviders")) {
         next.autoSwitchProviders = sanitizeAutoSwitchProviders(patch.autoSwitchProviders);
+      }
+      if (patch && Object.hasOwn(patch, "loadBalanceProviders")) {
+        next.loadBalanceProviders = sanitizeAutoSwitchProviders(patch.loadBalanceProviders);
       }
       writeState(filePath, next);
       state = next;

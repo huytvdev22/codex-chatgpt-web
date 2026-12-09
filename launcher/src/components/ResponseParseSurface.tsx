@@ -639,7 +639,7 @@ export function ResponseParseSurface({
                           {formatTime(item.timestamp)}
                         </button>
                       </th>
-                      <td>{item.providerId}</td>
+                      <td>{item.profileId ? `${item.providerId} (${item.profileId})` : item.providerId}</td>
                       <td>
                         <span className="response-parse-category-badge">
                           {item.category || "parse"}
@@ -745,6 +745,10 @@ export function ResponseParseSurface({
                               <div>
                                 <dt>Provider</dt>
                                 <dd>{detailRecord.providerId}</dd>
+                              </div>
+                              <div>
+                                <dt>Profile</dt>
+                                <dd><code>{detailRecord.profileId || "—"}</code></dd>
                               </div>
                               <div>
                                 <dt>Category / Severity</dt>

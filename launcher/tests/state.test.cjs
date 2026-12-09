@@ -30,6 +30,8 @@ test("launcher state persists onboarding, language, and autostart atomically", (
       autoSwitchProfileOnQuotaLimit: false,
       autoSwitchProfileOnAuthError: false,
       autoSwitchProviders: [...AUTO_SWITCH_PROVIDERS],
+      loadBalanceProfiles: false,
+      loadBalanceProviders: [...AUTO_SWITCH_PROVIDERS],
       experimentalBiggerContext: false,
       experimentalSkillAttachments: false,
       experimentalFreshConversationPerTurn: false,
@@ -63,6 +65,8 @@ test("launcher state persists onboarding, language, and autostart atomically", (
       autoSwitchProfileOnQuotaLimit: false,
       autoSwitchProfileOnAuthError: false,
       autoSwitchProviders: [...AUTO_SWITCH_PROVIDERS],
+      loadBalanceProfiles: false,
+      loadBalanceProviders: [...AUTO_SWITCH_PROVIDERS],
       experimentalBiggerContext: false,
       experimentalSkillAttachments: false,
       experimentalFreshConversationPerTurn: false,
@@ -145,6 +149,8 @@ test("persisted sidebar corruption is repaired without changing the rest of laun
       autoSwitchProfileOnQuotaLimit: false,
       autoSwitchProfileOnAuthError: false,
       autoSwitchProviders: [...AUTO_SWITCH_PROVIDERS],
+      loadBalanceProfiles: false,
+      loadBalanceProviders: [...AUTO_SWITCH_PROVIDERS],
       experimentalBiggerContext: false,
       experimentalSkillAttachments: false,
       experimentalFreshConversationPerTurn: false,
@@ -213,6 +219,16 @@ test("sanitizeAutoSwitchProviders và stateStore giữ tương thích ngược v
     const reloaded = createStateStore(file).read();
     assert.equal(reloaded.autoSwitchProfileOnAuthError, true);
     assert.deepEqual(reloaded.autoSwitchProviders, ["ai-studio", "chatgpt"]);
+
+    const lbUpdated = store.update({
+      loadBalanceProfiles: true,
+      loadBalanceProviders: ["ai-studio", "invalid-provider"],
+    });
+    assert.equal(lbUpdated.loadBalanceProfiles, true);
+    assert.deepEqual(lbUpdated.loadBalanceProviders, ["ai-studio"]);
+    const lbReloaded = createStateStore(file).read();
+    assert.equal(lbReloaded.loadBalanceProfiles, true);
+    assert.deepEqual(lbReloaded.loadBalanceProviders, ["ai-studio"]);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

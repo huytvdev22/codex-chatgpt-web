@@ -360,6 +360,8 @@ export class GeminiAdapter extends WebProviderAdapter {
     const endpoint = isEdit ? "/v1/images/edits" : "/v1/images/generations";
     const baseImageKey = request.conversationKey || `image:${randomUUID()}`;
     const failoverModelId = request.modelId || GEMINI_DEFAULT_MODEL_SLUG;
+    const isIndependentImage =
+      !profileId && !requiresExistingConversation && !request.conversationKey;
     return await this.engine.runEphemeralSurfaceTask(
       incoming,
       async ({ page, signal, heartbeat, failoverAttempt }) => {
@@ -393,6 +395,8 @@ export class GeminiAdapter extends WebProviderAdapter {
           modelId: failoverModelId,
           ...(request.conversationKey ? { threadId: request.conversationKey } : {}),
           pinned: requiresExistingConversation,
+          allowLoadBalance: isIndependentImage,
+          estimateTokens: () => 0,
         },
         trace: {
           endpoint,

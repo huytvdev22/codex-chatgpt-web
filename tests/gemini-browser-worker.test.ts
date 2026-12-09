@@ -12,7 +12,10 @@ import {
 } from "../src/adapters/gemini";
 import { BaseWebBrowserWorker } from "../src/adapters/web/browser";
 import { BrowserIdleTimeoutError } from "../src/adapters/web/browser/base-browser-worker";
-import { focusGeminiComposer } from "../src/adapters/gemini/composer-input";
+import {
+  dismissGeminiDiscoveryDialogIfVisible,
+  focusGeminiComposer,
+} from "../src/adapters/gemini/composer-input";
 
 class TestableGeminiWorker extends GeminiBrowserWorker {
   public async callNavigate(
@@ -1359,5 +1362,132 @@ describe("GeminiBrowserWorker, DomObserver & ClipboardSalvage", () => {
 
     expect(result).toEqual({ modelSelected: true, thinkingSelected: true });
     expect(touchedDom).toBe(false);
+  });
+
+  test("dismissGeminiDiscoveryDialogIfVisible trả về false ngay khi không có discovery-card-dialog", async () => {
+    let evaluateCalled = false;
+    const fakePage = {
+      locator: (selector: string) => {
+        expect(selector).toBe(GEMINI_SELECTORS.discoveryCardDialog);
+        return {
+          first: () => ({
+            isVisible: async () => false,
+          }),
+        };
+      },
+      evaluate: async () => {
+        evaluateCalled = true;
+        return false;
+      },
+    } as unknown as Page;
+
+    const dismissed = await dismissGeminiDiscoveryDialogIfVisible(fakePage);
+    expect(dismissed).toBe(false);
+    expect(evaluateCalled).toBe(false);
+  });
+
+  test("dismissGeminiDiscoveryDialogIfVisible tự bấm Not now trên discovery-card-dialog và đóng popup", async () => {
+    let dialogVisible = true;
+    let dismissClicked = false;
+
+    const fakePage = {
+      waitForTimeout: async () => {},
+      mouse: { move: async () => {}, click: async () => {} },
+      keyboard: { press: async () => {} },
+      locator: (selector: string) => {
+        if (selector === GEMINI_SELECTORS.discoveryCardDialog) {
+          return {
+            first: () => ({
+              isVisible: async () => dialogVisible,
+              waitFor: async () => {
+                if (dialogVisible) throw new Error("still visible");
+              },
+            }),
+          };
+        }
+        if (selector === GEMINI_SELECTORS.discoveryCardDismissButton) {
+          const btnLoc = {
+            isVisible: async () => dialogVisible,
+            getAttribute: async (attr: string) =>
+              attr === "aria-disabled" ? "false" : null,
+            scrollIntoViewIfNeeded: async () => {},
+            boundingBox: async () => ({ x: 100, y: 100, width: 64, height: 32 }),
+            hover: async () => {},
+            click: async () => {
+              dismissClicked = true;
+              dialogVisible = false;
+            },
+          };
+          return {
+            count: async () => (dialogVisible ? 1 : 0),
+            nth: () => btnLoc,
+            first: () => btnLoc,
+          };
+        }
+        return {
+          count: async () => 0,
+          first: () => ({ isVisible: async () => false }),
+        };
+      },
+    } as unknown as Page;
+
+    const dismissed = await dismissGeminiDiscoveryDialogIfVisible(fakePage);
+    expect(dismissed).toBe(true);
+    expect(dismissClicked).toBe(true);
+    expect(dialogVisible).toBe(false);
+  });
+
+  test("dismissGeminiDiscoveryDialogIfVisible fallback qua DOM click nếu Playwright click không đóng được popup", async () => {
+    let dialogVisible = true;
+    let domFallbackCalled = false;
+
+    const fakePage = {
+      waitForTimeout: async () => {},
+      mouse: { move: async () => {}, click: async () => {} },
+      keyboard: { press: async () => {} },
+      evaluate: async () => {
+        domFallbackCalled = true;
+        dialogVisible = false;
+        return true;
+      },
+      locator: (selector: string) => {
+        if (selector === GEMINI_SELECTORS.discoveryCardDialog) {
+          return {
+            first: () => ({
+              isVisible: async () => dialogVisible,
+              waitFor: async () => {
+                if (dialogVisible) throw new Error("still visible");
+              },
+            }),
+          };
+        }
+        if (selector === GEMINI_SELECTORS.discoveryCardDismissButton) {
+          const btnLoc = {
+            isVisible: async () => dialogVisible,
+            getAttribute: async () => "false",
+            scrollIntoViewIfNeeded: async () => {},
+            boundingBox: async () => ({ x: 100, y: 100, width: 64, height: 32 }),
+            hover: async () => {},
+            click: async () => {
+              throw new Error("intercepted by overlay");
+            },
+          };
+          return {
+            count: async () => (dialogVisible ? 1 : 0),
+            nth: () => btnLoc,
+            first: () => btnLoc,
+          };
+        }
+        return {
+          count: async () => 0,
+          first: () => ({ isVisible: async () => false }),
+        };
+      },
+    } as unknown as Page;
+
+    const dismissed = await dismissGeminiDiscoveryDialogIfVisible(fakePage);
+    expect(dismissed).toBe(true);
+    expect(domFallbackCalled).toBe(true);
+    expect(dialogVisible).toBe(false);
   });
 });

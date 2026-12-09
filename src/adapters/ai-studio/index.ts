@@ -292,9 +292,13 @@ export class AiStudioAdapter extends WebProviderAdapter {
       resolveRequestedProfileId(incoming.headers);
     const explicitConversationKey =
       incoming.headers.get("x-codex-conversation-key")?.trim() || undefined;
-    const slotLease: SpeechSurfaceSlotLease | undefined = explicitConversationKey
-      ? undefined
-      : this.speechSlotPool.acquire(`${profileId || "__auto__"}:${cleanModel}`);
+    const isIndependentSpeech = !profileId && !explicitConversationKey;
+    const shouldLoadBalanceSpeech =
+      isIndependentSpeech && this.engine.isLoadBalanceEnabled();
+    const slotLease: SpeechSurfaceSlotLease | undefined =
+      explicitConversationKey || shouldLoadBalanceSpeech
+        ? undefined
+        : this.speechSlotPool.acquire(`${profileId || "__auto__"}:${cleanModel}`);
     const baseSpeechThreadId = `speech:${cleanModel}`;
     const speechThreadKey = buildSpeechConversationKeySource({
       profileId,
@@ -331,12 +335,15 @@ export class AiStudioAdapter extends WebProviderAdapter {
               slotIndex: slotLease?.slotIndex,
             }),
           ...(profileId ? { profileId } : {}),
-          retainOnCompleted: true,
+          retainOnCompleted: ({ loadBalanced }) => !loadBalanced,
           omitConnectorIdentity: true,
           failover: {
             modelId: cleanModel,
             ...(!profileId ? { threadId: baseSpeechThreadId } : {}),
             pinned: false,
+            allowLoadBalance: isIndependentSpeech,
+            ignoreStickyForLoadBalance: isIndependentSpeech,
+            estimateTokens: () => 0,
           },
           trace: {
             endpoint: "/v1beta/models/:model:generateContent",

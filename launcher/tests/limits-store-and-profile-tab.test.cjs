@@ -190,6 +190,8 @@ test("limits UI, preload, and IPC wiring are connected", () => {
   assert.match(appSource, /profile-limit-pill/);
   assert.match(appSource, /autoSwitchProfileOnAuthError/);
   assert.match(appSource, /autoSwitchProviders/);
+  assert.match(appSource, /loadBalanceProfiles/);
+  assert.match(appSource, /loadBalanceProviders/);
 });
 
 test("TurnTabManager.endTurn gọi host.markProfileSignedOut khi nhận authenticationRequired và limitsStore.clearSignedOut xóa bản ghi cũ", async () => {
