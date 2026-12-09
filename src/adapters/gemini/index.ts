@@ -393,6 +393,7 @@ export class GeminiAdapter extends WebProviderAdapter {
           modelId: failoverModelId,
           ...(request.conversationKey ? { threadId: request.conversationKey } : {}),
           pinned: requiresExistingConversation,
+          estimateTokens: () => 0,
         },
         trace: {
           endpoint,

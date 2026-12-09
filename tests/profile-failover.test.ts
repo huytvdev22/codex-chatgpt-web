@@ -1906,4 +1906,65 @@ describe("Profile Failover & Passive Quota Cooldown", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  test("recordTurnSuccess với tokensUsed: 0 vẫn tăng turnsUsed cho tác vụ TTS/Image", () => {
+    const dir = mkdtempSync(join(tmpdir(), "failover-zero-tokens-"));
+    try {
+      const settingsStore = new ProfileFailoverSettingsStore(
+        join(dir, "profile-failover-settings.json"),
+      );
+      const cooldownStore = new ProfileCooldownStore(
+        join(dir, "profile-cooldowns.json"),
+      );
+      const threadProfileStore = new ThreadProfileBindingStore({
+        filePath: join(dir, "thread-profile-bindings.json"),
+      });
+      const limitStore = new LimitStore(join(dir, "provider-limits.json"));
+      const cycleStore = new ProfileQuotaCycleStore(
+        join(dir, "profile-quota-cycles.json"),
+      );
+      const coordinator = new ProfileFailoverCoordinator(
+        settingsStore,
+        cooldownStore,
+        threadProfileStore,
+        limitStore,
+        () => null,
+        cycleStore,
+      );
+
+      coordinator.recordTurnSuccess({
+        providerId: "ai-studio",
+        modelId: "gemini-2.5-pro-preview-tts",
+        profileId: "p5",
+        tokensUsed: 0,
+        nowMs: 1_796_790_000_000,
+      });
+      coordinator.recordTurnSuccess({
+        providerId: "ai-studio",
+        modelId: "gemini-2.5-pro-preview-tts",
+        profileId: "p5",
+        tokensUsed: 0,
+        nowMs: 1_796_790_010_000,
+      });
+
+      const summaries = cycleStore.listUsageForProfile(
+        "ai-studio",
+        "p5",
+        1_796_790_020_000,
+      );
+      expect(summaries).toEqual([
+        {
+          providerId: "ai-studio",
+          profileId: "p5",
+          modelSlug: "gemini-2.5-pro-preview-tts",
+          tokensUsed: 0,
+          turnsUsed: 2,
+          cycleStartedAt: new Date(1_796_790_000_000).toISOString(),
+          lastResetAt: null,
+        },
+      ]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

@@ -103,6 +103,7 @@ export class ResponseParseDiagnostics {
 
     return this.recordRuntimeEvent({
       providerId: context.providerId,
+      ...(context.profileId?.trim() ? { profileId: context.profileId.trim() } : {}),
       category: classified.category,
       severity: context.severity ?? "error",
       errorCode: classified.errorCode,

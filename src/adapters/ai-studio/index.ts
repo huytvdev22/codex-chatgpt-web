@@ -337,6 +337,7 @@ export class AiStudioAdapter extends WebProviderAdapter {
             modelId: cleanModel,
             ...(!profileId ? { threadId: baseSpeechThreadId } : {}),
             pinned: false,
+            estimateTokens: () => 0,
           },
           trace: {
             endpoint: "/v1beta/models/:model:generateContent",

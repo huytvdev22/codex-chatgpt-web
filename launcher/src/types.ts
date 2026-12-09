@@ -41,6 +41,7 @@ export interface ResponseParseLogListItem {
   id: string;
   timestamp: string;
   providerId: string;
+  profileId?: string;
   category?: DiagnosticsEventCategory;
   severity?: DiagnosticsSeverity;
   traceId?: string;

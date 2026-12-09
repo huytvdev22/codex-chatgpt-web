@@ -650,6 +650,7 @@ export class AssistantResponsesService {
             structuredFormat,
             {
               providerId: effectiveProviderId,
+              ...(currentProfileId ? { profileId: currentProfileId } : {}),
               traceId: requestId,
               conversationId: activeConversationId,
               attempt: formatRetryCount + 1,
@@ -680,6 +681,7 @@ export class AssistantResponsesService {
 
         const parsedResp = this.responseParser.parse(turnResult.rawResponse, {
           providerId: effectiveProviderId,
+          ...(currentProfileId ? { profileId: currentProfileId } : {}),
           traceId: requestId,
           conversationId: activeConversationId,
           attempt: formatRetryCount + 1,
@@ -703,6 +705,7 @@ export class AssistantResponsesService {
             responseParseDiagnostics.record(
               {
                 providerId: effectiveProviderId,
+                ...(currentProfileId ? { profileId: currentProfileId } : {}),
                 traceId: requestId,
                 conversationId: activeConversationId,
                 attempt: formatRetryCount + 1,

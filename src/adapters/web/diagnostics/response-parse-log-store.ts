@@ -160,6 +160,7 @@ export class ResponseParseLogStore {
       id: `rp_${randomUUID()}`,
       timestamp,
       providerId: context.providerId.trim(),
+      ...(context.profileId?.trim() ? { profileId: context.profileId.trim() } : {}),
       category: context.category ?? "parse",
       severity:
         context.severity ??
@@ -225,6 +226,7 @@ export class ResponseParseLogStore {
       id: `rp_${randomUUID()}`,
       timestamp,
       providerId: input.providerId.trim(),
+      ...(input.profileId?.trim() ? { profileId: input.profileId.trim() } : {}),
       category: input.category,
       severity,
       ...(input.traceId ? { traceId: input.traceId } : {}),

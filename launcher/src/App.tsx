@@ -42,7 +42,12 @@ function runtimeProviderIdFor(providerId: string): string {
 
 function limitAlertBadgeText(entry: ProfileLimitEntry | undefined): string | null {
   if (!entry) return null;
-  if (entry.status === "exhausted") return "Limit reached";
+  if (entry.status === "exhausted") {
+    const modelOnly =
+      entry.buckets.length > 0 &&
+      entry.buckets.every((bucket) => bucket.id.startsWith("cooldown:"));
+    return modelOnly ? "Model limit" : "Limit reached";
+  }
   if (entry.status === "warning") return "Near limit";
   if (entry.status === "challenge") return "Verify";
   return null;

@@ -8,3 +8,4 @@
 | Ngày | Skill / Đề xuất mới | Điểm hụt / Ma sát thực tế | Hướng cải thiện | Trạng thái |
 | :--- | :--- | :--- | :--- | :--- |
 | 2026-12-07 | `diagnostics-analyzer` | Mục 4 chưa có nhánh `category: browser` (`BROWSER_IDLE_TIMEOUT`); `inspect-turn-trace.mjs` chưa in `endpoint`, `operation`, `reasoning`, `stream` | Thêm checklist `BROWSER_IDLE_TIMEOUT` vào `SKILL.md` và in `Request:` metadata trong `inspect-turn-trace.mjs` | `✅ applied` |
+| 2026-12-09 | `diagnostics-analyzer` | Thiếu lệnh xem `provider-limits.json`/`profile-cooldowns.json` và chưa lọc/hiển thị `profileId` theo từng profile | Thêm `--limits` (`--quotas`), `--profile <id>` cho `inspect-diagnostics.mjs`, hiện `profileId` trong `inspect-turn-trace.mjs` & nhánh `quota` trong `SKILL.md` | `✅ applied` |

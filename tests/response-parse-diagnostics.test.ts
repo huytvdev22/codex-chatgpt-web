@@ -722,4 +722,51 @@ describe("Diagnostics & Turn Trace cho /v2/responses, /v1/images/* và TTS Speec
     expect(imageTrace.meta.endpoint).toBe("/v1/images/generations");
     expect(imageTrace.meta.finalStatus).toBe("failed");
   });
+
+  test("lưu profileId trong record(), recordRuntimeEvent() và recordRuntimeError()", () => {
+    const dir = makeTempDir();
+    const store = new ResponseParseLogStore({
+      filePath: join(dir, "diagnostics", "response-parse.jsonl"),
+    });
+    const diagnostics = new ResponseParseDiagnostics(store);
+
+    const parsedRec = diagnostics.record(
+      {
+        providerId: "ai-studio",
+        profileId: "p5",
+        traceId: "trace-prof-1",
+        source: "web",
+      },
+      {
+        kind: "final_answer",
+        content: "OK",
+        rawResponse: "OK",
+      },
+    );
+    const eventRec = diagnostics.recordRuntimeEvent({
+      providerId: "ai-studio",
+      profileId: "p2",
+      category: "quota",
+      severity: "warn",
+      errorCode: "QUOTA_PROFILE_FAILOVER",
+      errorMessage: "Switched profile",
+      traceId: "trace-prof-2",
+    });
+    const errRec = diagnostics.recordRuntimeError(
+      new Error("[AI Studio Web Error] Quota exceeded: you have reached the daily limit"),
+      {
+        providerId: "ai-studio",
+        profileId: "p6",
+        traceId: "trace-prof-3",
+        source: "web",
+      },
+    );
+
+    expect(parsedRec?.profileId).toBe("p5");
+    expect(eventRec?.profileId).toBe("p2");
+    expect(errRec?.profileId).toBe("p6");
+
+    const snapshot = store.snapshot(10);
+    expect(snapshot.records.map((r) => r.profileId)).toEqual(["p6", "p2", "p5"]);
+  });
 });

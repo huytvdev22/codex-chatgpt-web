@@ -242,4 +242,71 @@ describe("TurnTraceRecorder", () => {
     expect(saved.meta.finalStatus).toBe("aborted");
     expect(saved.meta.error).toBe("Aborted");
   });
+
+  test("ghi meta.profileId trong beginTurn, beginApiTurn và recordEarlyTermination", () => {
+    const traceRoot = makeTempDir();
+    const recorder = new TurnTraceRecorder({ enabled: true, outputDir: traceRoot });
+    const parsed = parseRequest({
+      model: "ai-studio/gemini-4-hydrogen",
+      metadata: { thread_id: "thread_profile_meta" },
+      input: [{ type: "message", role: "user", content: [{ type: "input_text", text: "Hi" }] }],
+    });
+
+    const turnSession = recorder.beginTurn({
+      providerId: "ai-studio",
+      profileId: "p5",
+      assistantName: "Gemini",
+      modelId: "ai-studio/gemini-4-hydrogen",
+      threadId: "thread_profile_meta",
+      turnTraceId: "trace-meta-1",
+      launcherReused: false,
+      isNewConversation: true,
+      usedCustomCompilePrompt: false,
+      parsed,
+      normalized: {
+        collaborationMode: "default",
+        activeCodingTools: [],
+        priorHistory: [],
+        trailingToolResults: [],
+      } as unknown as Parameters<TurnTraceRecorder["beginTurn"]>[0]["normalized"],
+    });
+    turnSession?.finalize("completed");
+
+    const apiSession = recorder.beginApiTurn({
+      providerId: "ai-studio",
+      profileId: "p6",
+      assistantName: "Gemini",
+      modelId: "gemini-2.5-pro-preview-tts",
+      endpoint: "/v1beta/models/:model:generateContent",
+      operation: "SPEECH_TTS",
+      threadId: "thread_profile_meta",
+      turnTraceId: "trace-meta-2",
+      launcherReused: false,
+      isNewConversation: true,
+      rawRequest: { text: "hello" },
+    });
+    apiSession?.finalize("completed");
+
+    recorder.recordEarlyTermination({
+      providerId: "ai-studio",
+      profileId: "p4",
+      assistantName: "Gemini",
+      modelId: "gemini-2.5-pro-preview-tts",
+      threadId: "thread_profile_meta",
+      turnTraceId: "trace-meta-3",
+      isNewConversation: true,
+      usedCustomCompilePrompt: false,
+      endpoint: "/v1beta/models/:model:generateContent",
+      operation: "SPEECH_TTS",
+      status: "failed",
+      error: new Error("Acquire failed"),
+    });
+
+    const sessionDir = join(traceRoot, "thread_profile_meta");
+    const records = readdirSync(sessionDir)
+      .sort()
+      .map((f) => JSON.parse(readFileSync(join(sessionDir, f), "utf-8")));
+    expect(records.length).toBe(3);
+    expect(records.map((r) => r.meta.profileId)).toEqual(["p5", "p6", "p4"]);
+  });
 });

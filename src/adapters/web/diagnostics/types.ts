@@ -23,6 +23,7 @@ export type ResponseParseSource =
 
 export interface ResponseParseLogContext {
   providerId: string;
+  profileId?: string;
   category?: DiagnosticsEventCategory;
   severity?: DiagnosticsSeverity;
   traceId?: string;
@@ -37,6 +38,7 @@ export interface ResponseParseLogContext {
 
 export interface RuntimeDiagnosticEventInput {
   providerId: string;
+  profileId?: string;
   category: Exclude<DiagnosticsEventCategory, "parse">;
   severity?: DiagnosticsSeverity;
   errorCode: string;
@@ -56,6 +58,7 @@ export interface ResponseParseLogRecord {
   id: string;
   timestamp: string;
   providerId: string;
+  profileId?: string;
   category?: DiagnosticsEventCategory;
   severity?: DiagnosticsSeverity;
   traceId?: string;

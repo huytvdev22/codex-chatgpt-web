@@ -3897,8 +3897,9 @@ dialog.models-edit-dialog::backdrop {
   background: var(--color-background-control);
 }
 
-.usage-limit-card.is-warning {
-  border-color: rgb(255 133 73 / 35%);
+.usage-limit-card.is-warning,
+.usage-limit-card.is-model-limited {
+  border-color: rgb(255 133 73 / 38%);
 }
 
 .usage-limit-card.is-exhausted {
@@ -3951,6 +3952,7 @@ dialog.models-edit-dialog::backdrop {
 }
 
 .usage-limit-status-pill.is-warning,
+.usage-limit-status-pill.is-model-limited,
 .usage-limit-status-pill.is-busy {
   background: var(--color-background-status-warning);
   color: var(--color-text-warning);

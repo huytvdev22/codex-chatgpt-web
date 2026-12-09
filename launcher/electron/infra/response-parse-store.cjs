@@ -348,6 +348,7 @@ class ResponseParseDiagnosticsStore {
           record.errorMessage,
           record.preview,
           record.providerId,
+          record.profileId,
         ]
           .filter(Boolean)
           .join("\n")

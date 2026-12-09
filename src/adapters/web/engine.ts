@@ -244,6 +244,7 @@ export class WebTurnEngine {
       if (failover.shouldFailover && failover.nextProfileId) {
         this.diagnostics.recordRuntimeEvent({
           providerId: this.definition.id,
+          ...(params.profileId?.trim() ? { profileId: params.profileId.trim() } : {}),
           category: "quota",
           severity: "warn",
           errorCode: "QUOTA_PROFILE_FAILOVER",
@@ -282,6 +283,7 @@ export class WebTurnEngine {
       ) {
         this.diagnostics.recordRuntimeEvent({
           providerId: this.definition.id,
+          ...(params.profileId?.trim() ? { profileId: params.profileId.trim() } : {}),
           category: "browser",
           severity: "warn",
           errorCode: "AUTH_PROFILE_FAILOVER",
@@ -412,6 +414,7 @@ export class WebTurnEngine {
           if (this.traceRecorder.isEnabled()) {
             this.traceRecorder.recordEarlyTermination({
               providerId: this.definition.id,
+              ...(currentProfileId ? { profileId: currentProfileId } : {}),
               assistantName: this.definition.assistantName,
               modelId: parsed.modelId,
               threadId,
@@ -602,6 +605,7 @@ export class WebTurnEngine {
 
       const traceSession = this.traceRecorder.beginTurn({
         providerId: this.definition.id,
+        ...(currentProfileId ? { profileId: currentProfileId } : {}),
         assistantName: this.definition.assistantName,
         modelId: parsed.modelId,
         threadId,
@@ -769,6 +773,7 @@ export class WebTurnEngine {
 
                 const parseDiagContext = {
                   providerId: this.definition.id,
+                  ...(currentProfileId ? { profileId: currentProfileId } : {}),
                   traceId: turnTraceId,
                   traceFilePath: traceSession?.getFilePath(),
                   conversationId: activeConversationId,
@@ -925,6 +930,7 @@ export class WebTurnEngine {
                     attemptError,
                     {
                       providerId: this.definition.id,
+                      ...(currentProfileId ? { profileId: currentProfileId } : {}),
                       traceId: turnTraceId,
                       traceFilePath: traceSession?.getFilePath(),
                       conversationId: activeConversationId,
@@ -1001,6 +1007,7 @@ export class WebTurnEngine {
               );
               this.diagnostics.recordRuntimeEvent({
                 providerId: this.definition.id,
+                ...(currentProfileId ? { profileId: currentProfileId } : {}),
                 category: "loop_guard",
                 severity: "warn",
                 errorCode: "REPEATED_FAILED_TOOL_NUDGE",
@@ -1170,6 +1177,7 @@ export class WebTurnEngine {
         ) {
           this.diagnostics.recordRuntimeEvent({
             providerId: this.definition.id,
+            ...(currentProfileId ? { profileId: currentProfileId } : {}),
             category: "loop_guard",
             severity: "error",
             errorCode: "LOOP_GUARD_ABORTED",
@@ -1322,6 +1330,7 @@ export class WebTurnEngine {
         if (!turnRegistration.signal.aborted && !recordedAttemptRuntimeError) {
           this.diagnostics.recordRuntimeError(error, {
             providerId: this.definition.id,
+            ...(currentProfileId ? { profileId: currentProfileId } : {}),
             traceId: turnTraceId,
             traceFilePath: traceSession?.getFilePath(),
             conversationId: activeConversationId,
@@ -1481,6 +1490,7 @@ export class WebTurnEngine {
           if (this.traceRecorder.isEnabled()) {
             this.traceRecorder.recordEarlyTermination({
               providerId: this.definition.id,
+              ...(currentProfileId ? { profileId: currentProfileId } : {}),
               assistantName: this.definition.assistantName,
               modelId: request.modelId,
               threadId: request.conversationKey,
@@ -1500,6 +1510,7 @@ export class WebTurnEngine {
           if (!turnRegistration.signal.aborted) {
             this.diagnostics.recordRuntimeError(acquireErr, {
               providerId: this.definition.id,
+              ...(currentProfileId ? { profileId: currentProfileId } : {}),
               traceId: turnTraceId,
               conversationId: effectiveExistingId,
               attempt: failoverAttempt + 1,
@@ -1536,6 +1547,7 @@ export class WebTurnEngine {
 
         const traceSession = this.traceRecorder.beginApiTurn({
           providerId: this.definition.id,
+          ...(currentProfileId ? { profileId: currentProfileId } : {}),
           assistantName: this.definition.assistantName,
           modelId: request.modelId,
           endpoint: "/v2/responses",
@@ -1616,6 +1628,7 @@ export class WebTurnEngine {
           this.diagnostics.record(
             {
               providerId: this.definition.id,
+              ...(currentProfileId ? { profileId: currentProfileId } : {}),
               category: "bridge",
               severity: "info",
               traceId: turnTraceId,
@@ -1665,6 +1678,7 @@ export class WebTurnEngine {
             if (!turnRegistration.signal.aborted) {
               this.diagnostics.recordRuntimeError(error, {
                 providerId: this.definition.id,
+                ...(currentProfileId ? { profileId: currentProfileId } : {}),
                 traceId: turnTraceId,
                 traceFilePath: traceSession?.getFilePath(),
                 conversationId: activeConversationId,
@@ -2083,6 +2097,7 @@ export class WebTurnEngine {
             if (this.traceRecorder.isEnabled()) {
               this.traceRecorder.recordEarlyTermination({
                 providerId: this.definition.id,
+                ...(currentProfileId ? { profileId: currentProfileId } : {}),
                 assistantName: this.definition.assistantName,
                 modelId: traceSpec.modelId,
                 threadId: traceSpec.threadId,
@@ -2106,6 +2121,7 @@ export class WebTurnEngine {
             if (!turnSignal.aborted) {
               this.diagnostics.recordRuntimeError(acquireErr, {
                 providerId: this.definition.id,
+                ...(currentProfileId ? { profileId: currentProfileId } : {}),
                 traceId: turnTraceId,
                 conversationId: traceSpec.conversationId,
                 attempt: failoverAttempt + 1,
@@ -2123,6 +2139,7 @@ export class WebTurnEngine {
           if (traceSpec && !turnSignal.aborted) {
             this.diagnostics.recordRuntimeError(noPageErr, {
               providerId: this.definition.id,
+              ...(currentProfileId ? { profileId: currentProfileId } : {}),
               traceId: turnTraceId,
               conversationId: traceSpec.conversationId,
               attempt: failoverAttempt + 1,
@@ -2135,6 +2152,7 @@ export class WebTurnEngine {
         const traceSession = traceSpec
           ? this.traceRecorder.beginApiTurn({
               providerId: this.definition.id,
+              ...(currentProfileId ? { profileId: currentProfileId } : {}),
               assistantName: this.definition.assistantName,
               modelId: traceSpec.modelId,
               endpoint: traceSpec.endpoint,
@@ -2199,6 +2217,7 @@ export class WebTurnEngine {
             this.diagnostics.record(
               {
                 providerId: this.definition.id,
+                ...(currentProfileId ? { profileId: currentProfileId } : {}),
                 category: "bridge",
                 severity: "info",
                 traceId: turnTraceId,
@@ -2245,6 +2264,7 @@ export class WebTurnEngine {
             if (traceSpec && !turnSignal.aborted) {
               this.diagnostics.recordRuntimeError(error, {
                 providerId: this.definition.id,
+                ...(currentProfileId ? { profileId: currentProfileId } : {}),
                 traceId: turnTraceId,
                 traceFilePath: traceSession?.getFilePath(),
                 conversationId: resolvedConvId,
