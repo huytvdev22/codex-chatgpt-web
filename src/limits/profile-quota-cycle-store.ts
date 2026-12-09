@@ -274,19 +274,33 @@ export class ProfileQuotaCycleStore {
     return sanitized;
   }
 
+  public getUsageInCurrentCycle(
+    providerId: string,
+    profileId: string,
+    modelSlug: string,
+    nowMs = Date.now(),
+  ): { turnsUsed: number; tokensUsed: number } {
+    if (this.shouldSkipImplicitTestWrite()) {
+      return { turnsUsed: 0, tokensUsed: 0 };
+    }
+    const key = buildProfileCooldownKey(providerId, profileId, modelSlug);
+    const entry = this.readFile().entries[key];
+    if (!entry) return { turnsUsed: 0, tokensUsed: 0 };
+    const normalized = normalizeEntryForTime(entry, nowMs, this.cycleWindowMs).entry;
+    return {
+      turnsUsed: normalized.turnsUsed,
+      tokensUsed: normalized.tokensUsed,
+    };
+  }
+
   public getTokensUsedInCurrentCycle(
     providerId: string,
     profileId: string,
     modelSlug: string,
     nowMs = Date.now(),
   ): number {
-    if (this.shouldSkipImplicitTestWrite()) {
-      return 0;
-    }
-    const key = buildProfileCooldownKey(providerId, profileId, modelSlug);
-    const entry = this.readFile().entries[key];
-    if (!entry) return 0;
-    return normalizeEntryForTime(entry, nowMs, this.cycleWindowMs).entry.tokensUsed;
+    return this.getUsageInCurrentCycle(providerId, profileId, modelSlug, nowMs)
+      .tokensUsed;
   }
 
   public recordTurnUsage(options: {

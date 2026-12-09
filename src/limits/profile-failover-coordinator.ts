@@ -8,6 +8,7 @@ import {
 } from "../launcher-browser-host";
 import { LimitStore } from "./limit-store";
 import {
+  buildProfileCooldownKey,
   formatResetRemainingText,
   parseQuotaResetDelayMs,
   ProfileCooldownStore,
@@ -29,6 +30,7 @@ export interface InitialProfileResolution {
   profileId: string | undefined;
   pinnedByCaller: boolean;
   switchedFromStickyOrActive: boolean;
+  loadBalanced?: boolean;
   eligibleProfileIds: string[];
 }
 
@@ -102,6 +104,8 @@ function defaultResolveDescriptorProfiles(
  */
 export class ProfileFailoverCoordinator {
   private static readonly defaultInstance = new ProfileFailoverCoordinator();
+  private readonly inFlightCounts = new Map<string, number>();
+  private readonly lastLoadBalancedProfileByModel = new Map<string, string>();
 
   constructor(
     private readonly settingsStore: ProfileFailoverSettingsStore = ProfileFailoverSettingsStore.getInstance(),
@@ -127,12 +131,53 @@ export class ProfileFailoverCoordinator {
     return this.settingsStore.isAuthFailoverEnabled(providerId);
   }
 
+  public isLoadBalanceEnabled(providerId?: string): boolean {
+    return this.settingsStore.isLoadBalanceEnabled(providerId);
+  }
+
+  public acquireInFlight(
+    providerId: string,
+    profileId: string | undefined,
+    modelId: string,
+  ): () => void {
+    const cleanProfile = profileId?.trim().toLowerCase();
+    if (!cleanProfile) return () => {};
+    const modelSlug = normalizeFailoverModelSlug(providerId, modelId);
+    const key = buildProfileCooldownKey(providerId, cleanProfile, modelSlug);
+    this.inFlightCounts.set(key, (this.inFlightCounts.get(key) ?? 0) + 1);
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      const next = (this.inFlightCounts.get(key) ?? 0) - 1;
+      if (next <= 0) {
+        this.inFlightCounts.delete(key);
+      } else {
+        this.inFlightCounts.set(key, next);
+      }
+    };
+  }
+
+  public getInFlightCount(
+    providerId: string,
+    profileId: string,
+    modelId: string,
+  ): number {
+    const cleanProfile = profileId.trim().toLowerCase();
+    if (!cleanProfile) return 0;
+    const modelSlug = normalizeFailoverModelSlug(providerId, modelId);
+    const key = buildProfileCooldownKey(providerId, cleanProfile, modelSlug);
+    return this.inFlightCounts.get(key) ?? 0;
+  }
+
   public resolveInitialProfile(params: {
     providerId: string;
     modelId: string;
     threadId?: string;
     explicitProfileId?: string;
     descriptorPath?: string;
+    allowLoadBalance?: boolean;
+    ignoreStickyForLoadBalance?: boolean;
     nowMs?: number;
   }): InitialProfileResolution {
     const cleanExplicit = params.explicitProfileId?.trim().toLowerCase();
@@ -216,6 +261,53 @@ export class ProfileFailoverCoordinator {
       ? group.activeProfileId
       : eligibleProfileIds[0];
     const candidateProfileId = stickyValid ?? activeValid;
+
+    const loadBalanceEnabled =
+      params.allowLoadBalance === true &&
+      this.settingsStore.isLoadBalanceEnabled(params.providerId);
+    const canLoadBalance =
+      loadBalanceEnabled &&
+      (!stickyValid || params.ignoreStickyForLoadBalance === true);
+
+    if (canLoadBalance) {
+      const rrKey = `${params.providerId.trim().toLowerCase()}:${modelSlug}`;
+      const anchorProfileId =
+        this.lastLoadBalancedProfileByModel.get(rrKey) ??
+        group.activeProfileId ??
+        eligibleProfileIds[0];
+      const bestProfileId = this.pickNextAvailableProfile(
+        params.providerId,
+        modelSlug,
+        eligibleProfileIds,
+        new Set(),
+        anchorProfileId,
+        nowMs,
+        {
+          checkQuota: true,
+          checkAuth: true,
+          descriptorCreatedAt: group.descriptorCreatedAt,
+          profileAuthById,
+        },
+      );
+      if (bestProfileId) {
+        this.lastLoadBalancedProfileByModel.set(rrKey, bestProfileId);
+        if (params.threadId && !params.ignoreStickyForLoadBalance) {
+          this.threadProfileStore.bind(
+            params.threadId,
+            params.providerId,
+            bestProfileId,
+            modelSlug,
+          );
+        }
+        return {
+          profileId: bestProfileId,
+          pinnedByCaller: false,
+          switchedFromStickyOrActive: false,
+          loadBalanced: true,
+          eligibleProfileIds,
+        };
+      }
+    }
 
     const candidateQuotaUnavailable =
       quotaSwitchEnabled &&
@@ -680,6 +772,8 @@ export class ProfileFailoverCoordinator {
     if (eligibleProfileIds.length === 0) return undefined;
     const startIdx = Math.max(0, eligibleProfileIds.indexOf(anchorProfileId));
     let bestCandidate: string | undefined;
+    let bestInFlight = Number.POSITIVE_INFINITY;
+    let bestTurns = Number.POSITIVE_INFINITY;
     let bestTokens = Number.POSITIVE_INFINITY;
     for (let offset = 1; offset <= eligibleProfileIds.length; offset += 1) {
       const candidate =
@@ -695,14 +789,22 @@ export class ProfileFailoverCoordinator {
       ) {
         continue;
       }
-      const tokensUsed = this.cycleStore.getTokensUsedInCurrentCycle(
+      const inFlight = this.getInFlightCount(providerId, candidate, modelSlug);
+      const usage = this.cycleStore.getUsageInCurrentCycle(
         providerId,
         candidate,
         modelSlug,
         nowMs,
       );
-      if (tokensUsed < bestTokens) {
-        bestTokens = tokensUsed;
+      const isBetter =
+        inFlight < bestInFlight ||
+        (inFlight === bestInFlight &&
+          (usage.turnsUsed < bestTurns ||
+            (usage.turnsUsed === bestTurns && usage.tokensUsed < bestTokens)));
+      if (isBetter) {
+        bestInFlight = inFlight;
+        bestTurns = usage.turnsUsed;
+        bestTokens = usage.tokensUsed;
         bestCandidate = candidate;
       }
     }

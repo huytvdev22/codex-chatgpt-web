@@ -464,11 +464,18 @@ export class AssistantResponsesService {
     const conversationKey = createHash("sha256").update(conversationKeySeed).digest("hex");
     const connectorIdentity = `${effectiveProviderId}:assistant`;
     const failoverThreadKey = isEphemeral ? undefined : conversationKey;
+    const hasExistingContext =
+      !isEphemeral &&
+      Boolean(
+        this.conversationIdByKey.get(conversationKey) ||
+          this.sessionStore.get(conversationKey),
+      );
     const initialProfile = this.failoverCoordinator.resolveInitialProfile({
       providerId: effectiveProviderId,
       modelId: effectiveModel,
       threadId: failoverThreadKey,
       explicitProfileId: profileId,
+      allowLoadBalance: isEphemeral || !hasExistingContext,
     });
     let currentProfileId = initialProfile.profileId;
     const attemptedProfileIds = new Set<string>();
@@ -551,6 +558,11 @@ export class AssistantResponsesService {
 
         attemptPrompts.push(attemptPrompt);
         let turnResult!: Awaited<ReturnType<NonNullable<typeof adapter.runManagedTurn>>>;
+        const releaseInFlight = this.failoverCoordinator.acquireInFlight(
+          effectiveProviderId,
+          currentProfileId,
+          effectiveModel,
+        );
         try {
           turnResult = await adapter.runManagedTurn!(
             {
@@ -628,6 +640,8 @@ export class AssistantResponsesService {
             }
           }
           throw error;
+        } finally {
+          releaseInFlight();
         }
 
         this.failoverCoordinator.recordTurnSuccess({

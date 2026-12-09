@@ -200,6 +200,10 @@ export class WebTurnEngine {
     this.diagnostics = diagnostics ?? responseParseDiagnostics;
   }
 
+  public isLoadBalanceEnabled(): boolean {
+    return this.failoverCoordinator.isLoadBalanceEnabled(this.definition.id);
+  }
+
   private tryHandleFailoverError(params: {
     error: unknown;
     aborted: boolean;
@@ -382,6 +386,7 @@ export class WebTurnEngine {
         threadId,
         explicitProfileId: resolveRequestedProfileId(incoming.headers),
         descriptorPath: resolvedDescriptorPath,
+        allowLoadBalance: !hasPriorAssistantReply,
       });
       let currentProfileId = initialProfile.profileId;
       let forceNewConversation = initialProfile.switchedFromStickyOrActive;
@@ -391,6 +396,12 @@ export class WebTurnEngine {
       }
 
       for (let failoverAttempt = 0; ; failoverAttempt += 1) {
+        const releaseInFlight = this.failoverCoordinator.acquireInFlight(
+          this.definition.id,
+          currentProfileId,
+          parsed.modelId,
+        );
+        try {
         const initialUrl = this.definition.browser.resolveInitialUrl?.({
           modelId: parsed.modelId,
         });
@@ -1389,6 +1400,9 @@ export class WebTurnEngine {
         continue;
       }
       break;
+        } finally {
+          releaseInFlight();
+        }
       }
     } finally {
       turnRegistration.finish();
@@ -1447,6 +1461,7 @@ export class WebTurnEngine {
         threadId: request.conversationKey,
         explicitProfileId: explicitProfile,
         descriptorPath: resolvedDescriptorPath,
+        allowLoadBalance: !request.existingConversationId,
       });
       let currentProfileId = initialProfile.profileId;
       let forceNewConversation = initialProfile.switchedFromStickyOrActive;
@@ -1466,6 +1481,12 @@ export class WebTurnEngine {
       };
 
       for (let failoverAttempt = 0; ; failoverAttempt += 1) {
+        const releaseInFlight = this.failoverCoordinator.acquireInFlight(
+          this.definition.id,
+          currentProfileId,
+          request.modelId,
+        );
+        try {
         const effectiveExistingId = forceNewConversation
           ? undefined
           : request.existingConversationId;
@@ -1721,6 +1742,9 @@ export class WebTurnEngine {
           continue;
         }
         throw new Error(`[${this.definition.logPrefix}] Raw turn exited unexpectedly without result`);
+        } finally {
+          releaseInFlight();
+        }
       }
     } finally {
       turnRegistration.finish();
@@ -1772,6 +1796,8 @@ export class WebTurnEngine {
         threadId: request.conversationKey,
         explicitProfileId: request.profileId,
         descriptorPath: resolvedDescriptorPath,
+        allowLoadBalance:
+          !request.existingConversationId && request.isNewConversation !== false,
       });
       let currentProfileId = initialProfile.profileId;
       let forceNewConversation = initialProfile.switchedFromStickyOrActive;
@@ -1781,6 +1807,12 @@ export class WebTurnEngine {
       }
 
       for (let failoverAttempt = 0; ; failoverAttempt += 1) {
+        const releaseInFlight = this.failoverCoordinator.acquireInFlight(
+          this.definition.id,
+          currentProfileId,
+          request.modelId,
+        );
+        try {
         const effectiveExistingId = forceNewConversation
           ? undefined
           : request.existingConversationId;
@@ -1961,6 +1993,9 @@ export class WebTurnEngine {
           continue;
         }
         throw new Error(`[${this.definition.logPrefix}] Raw turn exited unexpectedly without result`);
+        } finally {
+          releaseInFlight();
+        }
       }
     } finally {
       turnRegistration.finish();
@@ -1995,7 +2030,12 @@ export class WebTurnEngine {
             profileId?: string;
             failoverAttempt: number;
           }) => string);
-      retainOnCompleted?: boolean;
+      retainOnCompleted?:
+        | boolean
+        | ((context: {
+            profileId?: string;
+            loadBalanced: boolean;
+          }) => boolean);
       omitConnectorIdentity?: boolean;
       suppressDownloads?: boolean;
       trace?: EphemeralTaskTraceOptions<T>;
@@ -2003,6 +2043,8 @@ export class WebTurnEngine {
         modelId: string;
         threadId?: string;
         pinned?: boolean;
+        allowLoadBalance?: boolean;
+        ignoreStickyForLoadBalance?: boolean;
         estimateTokens?: (result: T) => number | undefined;
       };
     },
@@ -2041,11 +2083,14 @@ export class WebTurnEngine {
           threadId: failoverConfig.threadId,
           explicitProfileId: options?.profileId,
           descriptorPath: resolvedDescriptorPath,
+          allowLoadBalance: failoverConfig.allowLoadBalance,
+          ignoreStickyForLoadBalance: failoverConfig.ignoreStickyForLoadBalance,
         })
       : {
           profileId: options?.profileId,
           pinnedByCaller: Boolean(options?.profileId),
           switchedFromStickyOrActive: false,
+          loadBalanced: false,
           eligibleProfileIds: options?.profileId ? [options.profileId] : [],
         };
 
@@ -2057,6 +2102,14 @@ export class WebTurnEngine {
 
     try {
       for (let failoverAttempt = 0; ; failoverAttempt += 1) {
+        const releaseInFlight = failoverConfig
+          ? this.failoverCoordinator.acquireInFlight(
+              this.definition.id,
+              currentProfileId,
+              failoverConfig.modelId,
+            )
+          : () => {};
+        try {
         const resolvedInitialUrl =
           typeof options?.initialUrl === "function"
             ? options.initialUrl({
@@ -2199,7 +2252,11 @@ export class WebTurnEngine {
               providerId: this.definition.id,
               modelId: failoverConfig.modelId,
               profileId: currentProfileId,
-              threadId: failoverConfig.threadId,
+              threadId:
+                failoverConfig.ignoreStickyForLoadBalance &&
+                initialProfile.loadBalanced
+                  ? undefined
+                  : failoverConfig.threadId,
               tokensUsed: failoverConfig.estimateTokens?.(result),
             });
           }
@@ -2276,6 +2333,13 @@ export class WebTurnEngine {
           }
         } finally {
           traceSession?.finalize(finalStatus, resolvedConvId, traceError);
+          const shouldRetainCompleted =
+            typeof options?.retainOnCompleted === "function"
+              ? options.retainOnCompleted({
+                  profileId: currentProfileId,
+                  loadBalanced: Boolean(initialProfile.loadBalanced),
+                })
+              : Boolean(options?.retainOnCompleted);
           await releaseWebTurnSurface({
             definition: this.definition,
             acquired,
@@ -2284,7 +2348,7 @@ export class WebTurnEngine {
             conversationKey,
             retainOverride: retryNextProfileId
               ? false
-              : Boolean(options?.retainOnCompleted && finalStatus === "completed"),
+              : Boolean(shouldRetainCompleted && finalStatus === "completed"),
             ...(isAuthFailure ? { authenticationRequired: true } : {}),
             abortSignal: turnSignal,
             ops: this.lifecycleOps,
@@ -2304,6 +2368,9 @@ export class WebTurnEngine {
           continue;
         }
         break;
+        } finally {
+          releaseInFlight();
+        }
       }
       throw new Error(
         `[${this.definition.logPrefix}] Ephemeral task exited unexpectedly without result`,

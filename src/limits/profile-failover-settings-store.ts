@@ -23,6 +23,8 @@ export interface ProfileFailoverSettings {
   autoSwitchProfileOnQuotaLimit: boolean;
   autoSwitchProfileOnAuthError: boolean;
   autoSwitchProviders: FailoverConfigurableProviderId[];
+  loadBalanceProfiles: boolean;
+  loadBalanceProviders: FailoverConfigurableProviderId[];
   updatedAt: string | null;
 }
 
@@ -62,6 +64,8 @@ function createDefaultSettings(): ProfileFailoverSettings {
     autoSwitchProfileOnQuotaLimit: false,
     autoSwitchProfileOnAuthError: false,
     autoSwitchProviders: [...FAILOVER_CONFIGURABLE_PROVIDERS],
+    loadBalanceProfiles: false,
+    loadBalanceProviders: [...FAILOVER_CONFIGURABLE_PROVIDERS],
     updatedAt: null,
   };
 }
@@ -80,6 +84,10 @@ export function sanitizeProfileFailoverSettings(
   const autoSwitchProviders = sanitizeAutoSwitchProviders(
     record.autoSwitchProviders,
   );
+  const loadBalanceProfiles = record.loadBalanceProfiles === true;
+  const loadBalanceProviders = sanitizeAutoSwitchProviders(
+    record.loadBalanceProviders,
+  );
   const updatedAt =
     typeof record.updatedAt === "string" &&
     Number.isFinite(Date.parse(record.updatedAt))
@@ -90,6 +98,8 @@ export function sanitizeProfileFailoverSettings(
     autoSwitchProfileOnQuotaLimit,
     autoSwitchProfileOnAuthError,
     autoSwitchProviders,
+    loadBalanceProfiles,
+    loadBalanceProviders,
     updatedAt,
   };
 }
@@ -168,6 +178,24 @@ export class ProfileFailoverSettingsStore {
     );
   }
 
+  public isProviderEligibleForLoadBalance(providerId?: string): boolean {
+    if (!providerId) return true;
+    const normalized = toRuntimeProviderId(providerId);
+    if (!FAILOVER_CONFIGURABLE_PROVIDER_SET.has(normalized)) {
+      return false;
+    }
+    return this.read().loadBalanceProviders.includes(
+      normalized as FailoverConfigurableProviderId,
+    );
+  }
+
+  public isLoadBalanceEnabled(providerId?: string): boolean {
+    return (
+      this.read().loadBalanceProfiles === true &&
+      this.isProviderEligibleForLoadBalance(providerId)
+    );
+  }
+
   public save(
     patch: Partial<
       Pick<
@@ -175,6 +203,8 @@ export class ProfileFailoverSettingsStore {
         | "autoSwitchProfileOnQuotaLimit"
         | "autoSwitchProfileOnAuthError"
         | "autoSwitchProviders"
+        | "loadBalanceProfiles"
+        | "loadBalanceProviders"
       >
     >,
   ): ProfileFailoverSettings {

@@ -412,6 +412,10 @@ function buildLimitsReport(opts) {
       autoSwitchProviders: Array.isArray(failoverSettings.autoSwitchProviders)
         ? failoverSettings.autoSwitchProviders
         : [],
+      loadBalanceProfiles: failoverSettings.loadBalanceProfiles ?? null,
+      loadBalanceProviders: Array.isArray(failoverSettings.loadBalanceProviders)
+        ? failoverSettings.loadBalanceProviders
+        : [],
     },
     providers,
   };
@@ -421,6 +425,9 @@ function printLimitsReport(report) {
   console.log(`ConfigDir: ${report.configDir}`);
   console.log(
     `Failover:  quota=${report.failoverSettings.autoSwitchProfileOnQuotaLimit ?? "-"} | auth=${report.failoverSettings.autoSwitchProfileOnAuthError ?? "-"} | providers=[${report.failoverSettings.autoSwitchProviders.join(", ")}]`,
+  );
+  console.log(
+    `LoadBal:   enabled=${report.failoverSettings.loadBalanceProfiles ?? "-"} | providers=[${report.failoverSettings.loadBalanceProviders.join(", ")}]`,
   );
   if (report.providers.length === 0) {
     console.log("No matching provider limits or profiles found.");
