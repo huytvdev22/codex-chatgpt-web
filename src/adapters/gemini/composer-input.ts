@@ -76,6 +76,113 @@ export async function waitForGeminiComposerIdle(page: Page): Promise<void> {
   }
 }
 
+const DISCOVERY_DISMISS_TEXT_PATTERN =
+  /^(not now|no thanks|dismiss|skip|close|cancel|maybe later|để sau|không phải bây giờ|bỏ qua|đóng)$/i;
+
+/**
+ * Tự động đóng hộp thoại quảng bá / discovery card (`<discovery-card-dialog>`,
+ * ví dụ popup "Get quick info from your email, calendar and photos" với nút "Not now" / "Try it")
+ * nếu đang hiển thị che giao diện Gemini Web.
+ * Trả về `true` nếu đã đóng (chi phí ~0ms khi không có dialog).
+ */
+export async function dismissGeminiDiscoveryDialogIfVisible(
+  page: Page,
+  signal?: AbortSignal,
+  driver: HumanInteractionDriver = geminiHumanDriver,
+): Promise<boolean> {
+  if (signal?.aborted) return false;
+  if (typeof (page as { locator?: unknown }).locator !== "function") {
+    return false;
+  }
+
+  const dialog = page.locator(GEMINI_SELECTORS.discoveryCardDialog).first();
+  const dialogVisible = await dialog.isVisible().catch(() => false);
+  if (!dialogVisible) return false;
+
+  console.log(
+    "[gemini] Phát hiện hộp thoại discovery-card-dialog trên Gemini Web — tự động bấm nút từ chối.",
+  );
+
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    if (signal?.aborted) return false;
+    const stillVisible = await dialog.isVisible().catch(() => false);
+    if (!stillVisible) return true;
+
+    const dismissBtn = await findVisibleGeminiLocator(
+      page,
+      GEMINI_SELECTORS.discoveryCardDismissButton,
+    );
+    if (dismissBtn) {
+      const ariaDisabled = await dismissBtn
+        .getAttribute?.("aria-disabled")
+        .catch(() => null);
+      if (ariaDisabled !== "true") {
+        await driver
+          .click(page, dismissBtn, {
+            timeoutMs: 1_500,
+            allowForceFallback: true,
+            allowDomClickFallback: true,
+            signal,
+          })
+          .catch(() => {});
+      }
+    }
+
+    const hiddenAfterClick = await dialog
+      .waitFor?.({ state: "hidden", timeout: 1_500 })
+      .then(() => true)
+      .catch(() => false);
+    if (hiddenAfterClick) return true;
+
+    const visibleAfterClick = await dialog.isVisible().catch(() => false);
+    if (!visibleAfterClick) return true;
+
+    if (typeof (page as { evaluate?: unknown }).evaluate === "function") {
+      await page
+        .evaluate((textPatternSource) => {
+          const host = document.querySelector("discovery-card-dialog");
+          if (!host) return false;
+          const pattern = new RegExp(textPatternSource, "i");
+          const buttons = Array.from(
+            host.querySelectorAll<HTMLButtonElement>(
+              "mat-dialog-actions button",
+            ),
+          );
+          const candidate =
+            buttons.find((btn) => {
+              if (btn.disabled || btn.getAttribute("aria-disabled") === "true") {
+                return false;
+              }
+              const gemButton = btn.closest("gem-button");
+              if (
+                gemButton?.getAttribute("type") === "accent" ||
+                gemButton?.classList.contains("gem-button-type-accent")
+              ) {
+                return false;
+              }
+              const label = (btn.textContent || "").trim();
+              return pattern.test(label);
+            }) ||
+            host.querySelector<HTMLButtonElement>(
+              'mat-dialog-actions gem-button[type="onSurface"] button:not([disabled]):not([aria-disabled="true"]), mat-dialog-actions gem-button.gem-button-type-on-surface button:not([disabled]):not([aria-disabled="true"])',
+            );
+          if (!candidate) return false;
+          candidate.click();
+          return true;
+        }, DISCOVERY_DISMISS_TEXT_PATTERN.source)
+        .catch(() => false);
+    }
+
+    const visibleAfterDom = await dialog.isVisible().catch(() => false);
+    if (!visibleAfterDom) return true;
+
+    await page.keyboard?.press?.("Escape").catch(() => {});
+    await driver.pause(page, 120, 220, signal).catch(() => {});
+  }
+
+  return !(await dialog.isVisible().catch(() => false));
+}
+
 /**
  * Click và focus vào ô nhập liệu Gemini, tự thoát overlay/tooltip `.cdk-overlay-container`
  * nếu đang che pointer events thay vì fail timeout sau 3s.
@@ -102,6 +209,9 @@ export async function focusGeminiComposer(
     });
   } catch (error) {
     if (signal?.aborted) throw error;
+    await dismissGeminiDiscoveryDialogIfVisible(page, signal, driver).catch(
+      () => false,
+    );
     await page.keyboard.press("Escape").catch(() => {});
     await driver.pause(page, 90, 160, signal);
     try {

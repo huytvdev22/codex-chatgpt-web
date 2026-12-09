@@ -5,6 +5,7 @@
 
 | ID | Vấn đề / Lỗi | Providers | Trạng thái | File chi tiết |
 | :--- | :--- | :--- | :--- | :--- |
+| **189** | Tự động bấm `Not now` đóng popup `discovery-card-dialog` (*"Get quick info from your email, calendar and photos"*) trên Gemini Web | `gemini`, `web`, `images` | ⏳ Chờ User Test & Confirm | [189-gemini-auto-dismiss-discovery-card-dialog.md](./189-gemini-auto-dismiss-discovery-card-dialog.md) |
 | **188** | Lưu `profileId` vào Diagnostics/Turn Traces, thêm `--limits` cho `/diagnostics-analyzer`, làm rõ `Model limit` trên Tab Usage & đếm lượt TTS/Image | `all-providers`, `ai-studio`, `gemini`, `diagnostics`, `limits`, `launcher`, `usage` | ⏳ Chờ User Test & Confirm | [188-diagnostics-profile-id-limits-view-and-usage-model-limit-ux.md](./188-diagnostics-profile-id-limits-view-and-usage-model-limit-ux.md) |
 | **187** | Tự động failover profile khi mất phiên đăng nhập (`signed_out`), cấu hình theo Provider & đồng bộ 2 chiều với Launcher | `ai-studio`, `gemini`, `chatgpt`, `limits`, `launcher` | ⏳ Chờ User Test & Confirm | [187-profile-failover-auth-signed-out-and-provider-config.md](./187-profile-failover-auth-signed-out-and-provider-config.md) |
 | **186** | Văng màn hình đăng nhập Google (`accounts.google.com`) nhưng báo `Timeout 15000ms exceeded` thay vì lỗi xác thực `401` trên AI Studio & TTS | `ai-studio`, `speech`, `web`, `server`, `launcher` | ✅ Đã Confirm | [186-ai-studio-login-redirect-timeout-to-auth-error.md](./186-ai-studio-login-redirect-timeout-to-auth-error.md) |

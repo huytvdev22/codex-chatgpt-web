@@ -17,6 +17,7 @@ import { GeminiAttachments } from "./attachments";
 import { GeminiCapabilityPicker } from "./capability-picker";
 import { GeminiDomObserver } from "./gemini-dom-observer";
 import {
+  dismissGeminiDiscoveryDialogIfVisible,
   findVisibleGeminiLocator,
   geminiImageHumanDriver,
   insertGeminiPrompt,
@@ -169,6 +170,11 @@ export class GeminiImageWorker {
     this.assertNotAuthRedirect(page.url());
 
     await this.waitForVisibleComposer(page, 20_000, options.signal);
+    await dismissGeminiDiscoveryDialogIfVisible(
+      page,
+      options.signal,
+      geminiImageHumanDriver,
+    );
     await this.waitForComposerIdle(page);
 
     // Đồng bộ model & thinking effort khớp với phiên Gemini đang chat, KHÔNG bật Temporary Chat

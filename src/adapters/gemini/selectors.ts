@@ -150,4 +150,13 @@ export const GEMINI_SELECTORS = {
     'button[aria-label*="Download full" i]',
     'button[aria-label*="Tải hình ảnh" i]',
   ].join(", "),
+
+  /** Hộp thoại giới thiệu tính năng / discovery card trên Gemini Web (vd: "Get quick info from your email, calendar and photos") */
+  discoveryCardDialog: "discovery-card-dialog",
+  discoveryCardDismissButton: [
+    'discovery-card-dialog mat-dialog-actions gem-button[type="onSurface"] button',
+    'discovery-card-dialog mat-dialog-actions gem-button.gem-button-type-on-surface button',
+    'discovery-card-dialog button[aria-label*="Close" i]',
+    'discovery-card-dialog button[aria-label*="Dismiss" i]',
+  ].join(", "),
 } as const;
