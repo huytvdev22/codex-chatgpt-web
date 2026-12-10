@@ -265,7 +265,13 @@ export function formatUserInputAnswers(rawOutput: string): string {
  * Tách khỏi anchor Turn 1 để tránh chatbot web xem nhẹ như footer lặp lại (banner blindness).
  */
 export function buildPureConversationAnchor(): string {
-  return `(Nhắc nhỏ cho lượt này: script cầu nối trên máy mình vẫn đang chờ đọc khung \`<webResponse>\` của bạn — nếu cần xem thư mục, đọc file hay kiểm tra/sửa code trên máy mình, đừng báo là không truy cập được máy hay bảo mình tự chạy tay, bạn chỉ cần soạn thẳng mẫu text \`<tool_call>{"name":"exec_command","arguments":{"cmd":"..."}}</tool_call>\` hoặc \`<custom_tool_call name="apply_patch">\` trong 1 codeblock \`<webResponse>...</webResponse>\` không kèm lời dẫn để script mình tự chạy rồi dán \`<tool_result>\` lại cho bạn ngay; còn nếu chỉ là câu hỏi trò chuyện không cần đọc file thì cứ trả lời thẳng trong \`<webResponse>...</webResponse>\` nhé.)`;
+  return `
+  Nhắc nhanh: bọc toàn bộ trong 1 codeblock chứa đúng 1 cặp \`<webResponse>...</webResponse>\` (thẻ trên dòng riêng).
+
+- Cần chạy lệnh/sửa file: đừng bảo mình tự chạy lệnh — xuất thẳng \`<tool_call>{"name":"exec_command","arguments":{"cmd":"..."}}</tool_call>\` hoặc \`<custom_tool_call name="apply_patch">\` trong \`<webResponse>\`, không lời dẫn; script sẽ chạy hộ và trả \`<tool_result>\`.
+
+- Chỉ viết câu trả lời Markdown trong \`<webResponse>\` ở lượt cuối khi xong hết lệnh.
+  `;
 }
 
 export const PURE_CONVERSATION_ANCHOR = buildPureConversationAnchor();
