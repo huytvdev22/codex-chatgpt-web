@@ -174,8 +174,11 @@ function unwrapTransportFence(rawResponse: string): string {
   }
 
   // 2. Tự động làm sạch trailing backticks còn sót lại ở cuối sau </webResponse>
-  // Thường xảy ra khi copy từ giao diện web / code block bị dính các dấu backtick đóng (ví dụ: </webResponse>```)
-  const trailingFenceMatch = trimmed.match(/^([\s\S]*<\/webResponse>)[ \t\r\n]*`{1,4}[ \t\r\n]*$/);
+  // Thường xảy ra khi copy từ giao diện web / code block bị dính dấu backtick đóng (</webResponse>```)
+  // hoặc token nhiễu ngắn dính liền fence đóng trên Gemini Web (ví dụ: </webResponse>\n```` Grok\n\n``` hoặc ````Gro).
+  const trailingFenceMatch = trimmed.match(
+    /^([\s\S]*<\/webResponse>)[ \t\r\n]*(?:`{1,4}[ \t\r\n]*|`{3,4}[ \t]*[A-Za-z0-9_.-]{1,24}(?:[ \t\r\n]*`{1,4})?[ \t\r\n]*)$/,
+  );
   if (trailingFenceMatch) {
     trimmed = trailingFenceMatch[1].trim();
   }
@@ -893,6 +896,90 @@ function normalizeFinalAnswerContent(content: string): string {
 }
 
 /**
+ * Cứu hộ an toàn cho trường hợp final answer thuần Markdown mở transport fence 3-backtick
+ * (` ```markdown\n<webResponse>\n... `) và bên trong chứa codeblock con (` ```ts ... ``` `):
+ * trình render Markdown/HTML của Gemini Web đóng sớm fence ngoài rồi nuốt thẻ `</webResponse>`
+ * ở cuối, để lại các dòng fence đóng mồ côi (` ``` `).
+ *
+ * Fail-closed tuyệt đối: chỉ áp dụng khi KHÔNG có bất kỳ control marker thực thi nào
+ * (`<tool_call>`, `<custom_tool_call>`, `*** Begin Patch`, `<thought>`...) và có ít nhất 1
+ * codeblock lồng bên trong.
+ */
+function salvageSwallowedClosingEnvelopeForFinalAnswer(
+  rawResponse: string,
+  framed: string,
+): string | null {
+  const rawTrimmed = rawResponse.trim();
+  if (!/^`{3,4}[\w+-]*[ \t]*\r?\n[ \t]*<webResponse>[ \t]*\r?\n/.test(rawTrimmed)) {
+    return null;
+  }
+  if (!/\r?\n[ \t]*`{3,4}[ \t]*$/.test(rawTrimmed)) {
+    return null;
+  }
+  if (!framed.startsWith(ROOT_OPEN) || framed.includes(ROOT_CLOSE)) {
+    return null;
+  }
+
+  const body = framed.slice(ROOT_OPEN.length).trim();
+  if (!body) return null;
+
+  const lines = body.split(/\r?\n/);
+  let openFence: { char: "`" | "~"; length: number } | null = null;
+  let sawNestedCodeBlock = false;
+  let cutIndex = lines.length;
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i]!;
+    if (openFence) {
+      const closeMatch = line.match(/^[ \t]*(`{3,}|~{3,})[ \t]*$/);
+      if (
+        closeMatch &&
+        closeMatch[1]![0] === openFence.char &&
+        closeMatch[1]!.length >= openFence.length
+      ) {
+        openFence = null;
+      }
+      continue;
+    }
+
+    if (/^[ \t]*`{3,4}[ \t]*$/.test(line)) {
+      const restOnlyFencesOrBlank = lines
+        .slice(i)
+        .every(restLine => restLine.trim() === "" || /^[ \t]*`{3,4}[ \t]*$/.test(restLine));
+      if (restOnlyFencesOrBlank) {
+        cutIndex = i;
+        break;
+      }
+    }
+
+    const fenceMatch = line.match(/^[ \t]*(`{3,}|~{3,})(.*)$/);
+    if (fenceMatch) {
+      const marker = fenceMatch[1]!;
+      const info = fenceMatch[2] || "";
+      if (marker[0] !== "`" || !info.includes("`")) {
+        openFence = { char: marker[0] as "`" | "~", length: marker.length };
+        sawNestedCodeBlock = true;
+      }
+    }
+  }
+
+  if (!sawNestedCodeBlock || openFence !== null) {
+    return null;
+  }
+
+  const cleanedBody = lines.slice(0, cutIndex).join("\n").trim();
+  if (!cleanedBody) return null;
+  if (detectReservedControlMarkers(stripMarkdownCode(cleanedBody)).length > 0) {
+    return null;
+  }
+  if (hasExecutableToolAction(cleanedBody)) {
+    return null;
+  }
+
+  return normalizeFinalAnswerContent(cleanedBody);
+}
+
+/**
  * Parser fail-closed cho response Web protocol (`<webResponse>`).
  *
  * Đây là framed protocol parser, không phải XML DOM parser tổng quát: phần final answer là Markdown
@@ -925,6 +1012,18 @@ export function parseStrictWebResponse(rawResponse: string): StrictWebResponseRe
   //   expose a malformed action as a harmless answer and hide a failed tool invocation.
   if (!hasOpeningEnvelope || !hasClosingEnvelope) {
     const detectedMarkers = detectReservedControlMarkers(framed);
+    if (
+      detectedMarkers.length === 1 &&
+      detectedMarkers[0] === "ROOT_OPEN"
+    ) {
+      const salvagedFinalAnswer = salvageSwallowedClosingEnvelopeForFinalAnswer(
+        effectiveResponse,
+        framed,
+      );
+      if (salvagedFinalAnswer) {
+        return { kind: "final_answer", content: salvagedFinalAnswer, rawResponse };
+      }
+    }
     if (detectedMarkers.length > 0) {
       return protocolError(
         rawResponse,
