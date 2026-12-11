@@ -575,8 +575,8 @@ export class AiStudioBrowserWorker extends BaseWebBrowserWorker<
     const lastSettledAt = this.botGuardSettledAt.get(page);
     if (!this.botGuardSettledPages.has(page)) {
       this.botGuardSettledPages.add(page);
-      await waitForBotGuardReady(page, 2_800, 5_000).catch(() => {});
-      await humanPause(page, 1_100, 1_600);
+      await waitForBotGuardReady(page, 1_000, 4_000).catch(() => {});
+      await humanPause(page, 200, 350);
     } else if (lastSettledAt !== undefined && Date.now() - lastSettledAt >= 15_000) {
       // Đánh thức vòng paint & BotGuard sau khi tab nằm nền bị backgroundThrottling
       if (typeof page.evaluate === "function") {
@@ -593,11 +593,10 @@ export class AiStudioBrowserWorker extends BaseWebBrowserWorker<
           )
           .catch(() => {});
       }
-      await humanPause(page, 650, 1_100);
+      await humanPause(page, 120, 220);
     }
     this.botGuardSettledAt.set(page, Date.now());
     await dismissAiStudioWelcomeDialogs(page);
-    await humanPause(page, 350, 580);
   }
 
   /**
@@ -713,12 +712,12 @@ export class AiStudioBrowserWorker extends BaseWebBrowserWorker<
     await composer
       .hover({ ...(position ? { position } : {}), timeout: 1_000 })
       .catch(() => { });
-    await humanPause(page, 180, 340, options.signal);
+    await humanPause(page, 40, 80, options.signal);
     await composer
       .click({ ...(position ? { position } : {}), timeout: 2_500 })
       .catch(() => { });
     // Nhịp nghỉ tự nhiên sau khi focus trước khi điền prompt
-    await humanPause(page, 260, 460, options.signal);
+    await humanPause(page, 60, 110, options.signal);
 
     const minAcceptableLen =
       promptText.length > 0 ? Math.max(1, Math.floor(promptText.length * 0.9)) : 0;
@@ -727,7 +726,7 @@ export class AiStudioBrowserWorker extends BaseWebBrowserWorker<
       if (typeof page.keyboard?.type === "function") {
         const primerChar = pickBotGuardPrimerChar(promptText);
         await page.keyboard.type(primerChar, { delay: 0 }).catch(() => {});
-        await humanPause(page, 50, 110, options.signal);
+        await humanPause(page, 30, 65, options.signal);
       }
 
       await this.setComposerValueViaDom(page, promptText);
@@ -775,7 +774,7 @@ export class AiStudioBrowserWorker extends BaseWebBrowserWorker<
     }
 
     // Chờ Angular + BotGuard xử lý input event tự nhiên trước khi bấm Run
-    await humanPause(page, 550, 950, options.signal);
+    await humanPause(page, 150, 250, options.signal);
   }
 
   private async attachImages(
@@ -898,13 +897,12 @@ export class AiStudioBrowserWorker extends BaseWebBrowserWorker<
       if (status.hasPrimaryBtn && !status.isDisabled) {
         const submitShortcut = resolveAiStudioSubmitShortcut();
         if (attempt === 0) {
-          await humanPause(page, 320, 580, options.signal);
           await clickResilient(runBtn, 2_500, { signal: options.signal }).catch(async () => {
             await composer.press(submitShortcut).catch(() => { });
           });
         } else if (attempt === 1) {
           await this.dismissObstructingNudges(page);
-          await humanPause(page, 220, 380, options.signal);
+          await humanPause(page, 120, 200, options.signal);
           await composer.press(submitShortcut).catch(async () => {
             await runBtn.click({ force: true, timeout: 1_500 }).catch(() => { });
           });
@@ -919,7 +917,7 @@ export class AiStudioBrowserWorker extends BaseWebBrowserWorker<
         clickedAtLeastOnce = true;
       }
 
-      await humanPause(page, 260, 420, options.signal);
+      await humanPause(page, 120, 200, options.signal);
     }
 
     if (!submitted) {

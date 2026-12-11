@@ -2,10 +2,19 @@ import type { Locator, Page } from "playwright-core";
 import { HumanInteractionDriver } from "../web/browser/human-interaction-driver";
 
 /**
- * Driver tương tác người dùng chế độ chặt (`strict`) dùng riêng cho Google AI Studio
- * để vượt qua BotGuard/WAA với quỹ đạo chuột cong, nhịp gõ có jitter và độ trễ tam giác.
+ * Driver tương tác người dùng chế độ tinh gọn (lean) dùng riêng cho Google AI Studio:
+ * giữ đủ tín hiệu chuột Bézier, jitter tọa độ và nhịp gõ tự nhiên cho BotGuard/WAA
+ * nhưng loại bỏ các khoảng nghỉ dài dư thừa trên từng turn.
  */
-export const aiStudioHumanDriver = new HumanInteractionDriver("strict");
+export const aiStudioHumanDriver = new HumanInteractionDriver({
+  delayScale: 1,
+  mouseCurveSteps: [3, 5],
+  mouseStepDelayMs: [5, 10],
+  preClickPauseMs: [45, 95],
+  typingCharDelayMs: [10, 22],
+  punctuationPauseMs: [15, 35],
+  shortTypeThreshold: 24,
+});
 
 /**
  * Nghỉ ngẫu nhiên theo phân phối tam giác trong khoảng `[minMs, maxMs]`, hỗ trợ hủy tức thì qua `AbortSignal`.
