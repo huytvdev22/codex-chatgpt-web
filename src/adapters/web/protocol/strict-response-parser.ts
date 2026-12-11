@@ -584,6 +584,9 @@ const SIBLING_ENVELOPE_REGEX =
 const COMMENTARY_TAG_REGEX = /<\/?commentary\s*>/gi;
 const COMMENTARY_OPEN_REGEX = /<commentary\s*>/i;
 const COMMENTARY_CLOSE_REGEX = /<\/commentary\s*>/i;
+const STEP_NOTE_TAG_REGEX = /<\/?step_note\s*>/gi;
+const STEP_NOTE_OPEN_REGEX = /<step_note\s*>/i;
+const STEP_NOTE_CLOSE_REGEX = /<\/step_note\s*>/i;
 
 /**
  * Tìm tool frame đầu tiên nằm ngoài Markdown fenced code block.
@@ -683,7 +686,13 @@ function mergeSplitResponseEnvelopes(rawResponse: string): string | null {
     text => detectReservedControlMarkers(stripMarkdownCode(text)).length > 0,
   );
   if (hasControlInLeading) return null;
-  if (leadingTexts.some(text => isReportLikeCommentary(text))) return null;
+  if (
+    leadingTexts.some(text =>
+      isReportLikeCommentary(stripStepNoteBlocksOutsideMarkdownCode(text)),
+    )
+  ) {
+    return null;
+  }
 
   return [
     "````markdown",
@@ -758,11 +767,15 @@ function unwrapCommentary(text: string): string {
  * Xóa trọn khối `<commentary>...</commentary>` (đơn dòng hoặc đa dòng) ngoài Markdown code fence/span
  * để commentary không hiển thị trong `final_answer`.
  */
-function stripCommentaryBlocksOutsideMarkdownCode(content: string): string {
+function stripTagBlocksOutsideMarkdownCode(
+  content: string,
+  openRegex: RegExp,
+  closeRegex: RegExp,
+): string {
   const lines = content.split(/\r?\n/);
   const resultLines: string[] = [];
   let activeFence: { char: "`" | "~"; length: number } | null = null;
-  let inCommentaryBlock = false;
+  let inTaggedBlock = false;
 
   const stripFromPlainSegment = (plain: string): string => {
     let out = "";
@@ -770,22 +783,22 @@ function stripCommentaryBlocksOutsideMarkdownCode(content: string): string {
 
     while (cursor < plain.length) {
       const rest = plain.slice(cursor);
-      if (inCommentaryBlock) {
-        const closeMatch = COMMENTARY_CLOSE_REGEX.exec(rest);
+      if (inTaggedBlock) {
+        const closeMatch = closeRegex.exec(rest);
         if (!closeMatch) {
           return out;
         }
         cursor += closeMatch.index + closeMatch[0].length;
-        inCommentaryBlock = false;
+        inTaggedBlock = false;
       } else {
-        const openMatch = COMMENTARY_OPEN_REGEX.exec(rest);
+        const openMatch = openRegex.exec(rest);
         if (!openMatch) {
           out += rest;
           break;
         }
         out += rest.slice(0, openMatch.index);
         cursor += openMatch.index + openMatch[0].length;
-        inCommentaryBlock = true;
+        inTaggedBlock = true;
       }
     }
 
@@ -806,7 +819,7 @@ function stripCommentaryBlocksOutsideMarkdownCode(content: string): string {
       continue;
     }
 
-    if (!inCommentaryBlock) {
+    if (!inTaggedBlock) {
       const fenceMatch = line.match(/^\s*(`{3,}|~{3,})(.*)$/);
       if (fenceMatch) {
         const marker = fenceMatch[1];
@@ -819,7 +832,7 @@ function stripCommentaryBlocksOutsideMarkdownCode(content: string): string {
       }
     }
 
-    const startedLineInCommentary = inCommentaryBlock;
+    const startedLineInTaggedBlock = inTaggedBlock;
     const wasEmptyBefore = line.trim().length === 0;
     const transformed = mapNonCodeInLine(line, {
       dropCode: false,
@@ -828,7 +841,7 @@ function stripCommentaryBlocksOutsideMarkdownCode(content: string): string {
 
     if (
       transformed.trim().length === 0 &&
-      (startedLineInCommentary || !wasEmptyBefore)
+      (startedLineInTaggedBlock || !wasEmptyBefore)
     ) {
       continue;
     }
@@ -838,13 +851,45 @@ function stripCommentaryBlocksOutsideMarkdownCode(content: string): string {
   return resultLines.join("\n").replace(/\n{3,}/g, "\n\n").trim();
 }
 
-/** Final answer ẩn các khối `<commentary>...</commentary>` ngoài code, trừ trường hợp toàn bộ nội dung chỉ nằm trong `<commentary>`. */
-function normalizeFinalAnswerContent(content: string): string {
-  if (!/<\/?commentary\s*>/i.test(content)) {
+function stripCommentaryBlocksOutsideMarkdownCode(content: string): string {
+  return stripTagBlocksOutsideMarkdownCode(
+    content,
+    COMMENTARY_OPEN_REGEX,
+    COMMENTARY_CLOSE_REGEX,
+  );
+}
+
+/**
+ * Xóa trọn khối `<step_note>...</step_note>` ngoài Markdown code fence/span
+ * để ghi chú tiến độ nội bộ của web model luôn được ẩn hoàn toàn khỏi Codex UI.
+ */
+function stripStepNoteBlocksOutsideMarkdownCode(content: string): string {
+  if (!/<\/?step_note\s*>/i.test(content)) {
     return content;
   }
-  const stripped = stripCommentaryBlocksOutsideMarkdownCode(content);
-  return stripped.length > 0 ? unwrapCommentary(stripped) : unwrapCommentary(content);
+  const stripped = stripTagBlocksOutsideMarkdownCode(
+    content,
+    STEP_NOTE_OPEN_REGEX,
+    STEP_NOTE_CLOSE_REGEX,
+  );
+  return transformOutsideMarkdownCode(stripped, {
+    dropCode: false,
+    dropEmptyTransformedLines: true,
+    mapPlain: plain => plain.replace(STEP_NOTE_TAG_REGEX, ""),
+  })
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
+/** Final answer ẩn các khối `<commentary>...</commentary>` ngoài code, trừ trường hợp toàn bộ nội dung chỉ nằm trong `<commentary>`. */
+function normalizeFinalAnswerContent(content: string): string {
+  const withoutStepNote = stripStepNoteBlocksOutsideMarkdownCode(content);
+  const effective = withoutStepNote.length > 0 ? withoutStepNote : content;
+  if (!/<\/?commentary\s*>/i.test(effective)) {
+    return effective;
+  }
+  const stripped = stripCommentaryBlocksOutsideMarkdownCode(effective);
+  return stripped.length > 0 ? unwrapCommentary(stripped) : unwrapCommentary(effective);
 }
 
 /**
@@ -950,14 +995,15 @@ export function parseStrictWebResponse(rawResponse: string): StrictWebResponseRe
           "Commentary trước tool call chứa control frame/tool syntax không đúng chuẩn; hủy toàn bộ atomic batch."
         );
       }
-      if (isReportLikeCommentary(leading)) {
+      const visibleLeading = stripStepNoteBlocksOutsideMarkdownCode(leading);
+      if (isReportLikeCommentary(visibleLeading)) {
         return protocolError(
           rawResponse,
           "MIXED_TOOL_AND_TEXT_CONTENT",
           "Không được viết báo cáo từng phần (heading/bảng/đoạn dài) chung với tool call; hãy chỉ xuất <tool_call> gọn hoặc để toàn bộ báo cáo ở lượt final answer cuối cùng."
         );
       }
-      commentary = unwrapCommentary(leading) || undefined;
+      commentary = visibleLeading ? unwrapCommentary(visibleLeading) || undefined : undefined;
       offset = frameStart;
     }
   }

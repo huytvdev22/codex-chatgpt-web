@@ -58,6 +58,7 @@ export interface ScenarioBuilderInput {
   systemPromptText?: string;
   priorHistoryText?: string;
   toolResultsText?: string;
+  taskAnchorText?: string;
   userInstructionText?: string;
   hasImages?: boolean;
 }
@@ -346,6 +347,9 @@ export class ConversationScenarioBuilder {
     }
     if (input.actionContractText) {
       sections.push(input.actionContractText);
+    }
+    if (options.includeToolResults && input.taskAnchorText) {
+      sections.push(input.taskAnchorText);
     }
     if (options.includeToolResults && input.toolResultsText) {
       sections.push(input.toolResultsText);

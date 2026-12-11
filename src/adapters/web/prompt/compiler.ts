@@ -14,6 +14,7 @@ import {
   formatUserInputAnswers,
 } from "./templates";
 import { conversationScenarioBuilder, type ConversationScenario } from "./conversation-scenario-builder";
+import { taskAnchorBuilder } from "./task-anchor-builder";
 import { sanitizeCodexBoilerplate } from "../normalization/instruction-sanitizer";
 import { WebToolRegistry } from "../tools/web-tool-registry";
 import {
@@ -486,6 +487,14 @@ export class WebPromptCompiler {
     const includeEnvironment = input.includeEnvironment ?? (isNewConversation || !hasToolResults);
     const includeUserInstruction = input.includeUserInstruction ?? true;
     const includePersonalization = input.includePersonalization ?? true;
+    const taskAnchorText = structuredOutputFormat
+      ? ""
+      : taskAnchorBuilder.build({
+          normalized,
+          isNewConversation,
+          isImplementingPlan,
+          hasToolResults,
+        });
 
     let personalizationText = "";
     let workspaceMemoryHintText = "";
@@ -589,6 +598,7 @@ export class WebPromptCompiler {
         systemPromptText: systemInstructionsContent,
         priorHistoryText: historyOverride,
         toolResultsText,
+        taskAnchorText,
         userInstructionText,
         hasImages: Boolean(normalized.images && normalized.images.length > 0),
       });
