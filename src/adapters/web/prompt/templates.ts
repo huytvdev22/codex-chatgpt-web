@@ -134,9 +134,9 @@ Bạn quan sát trực tiếp hình ảnh đính kèm để phân tích giao di�
  */
 export function buildShortOutputFormatAnchor(): string {
   return `---
-Nhắc nhanh: bọc toàn bộ trong 1 codeblock chứa đúng 1 cặp \`<webResponse>...</webResponse>\` (thẻ trên dòng riêng).
-- Cần chạy lệnh/sửa file: đừng bảo mình tự chạy lệnh — xuất thẳng \`<tool_call>{"name":"exec_command","arguments":{"cmd":"..."}}</tool_call>\` hoặc \`<custom_tool_call name="apply_patch">\` trong \`<webResponse>\`, không lời dẫn chỉ kèm <step_note> ngắn khi chạy nhiều bước.; script sẽ chạy hộ và trả \`<tool_result>\`.
-- Chỉ viết câu trả lời Markdown trong \`<webResponse>\` ở lượt cuối khi xong hết lệnh.`;
+Nhắc nhanh: bọc toàn bộ trong 1 codeblock chứa đúng 1 cặp thẻ webResponse (thẻ trên dòng riêng).
+- Cần chạy lệnh/sửa file: đừng bảo mình tự chạy lệnh — xuất thẳng tool_call: {"name":"exec_command","arguments":{"cmd":"..."}}.
+- Chỉ viết câu trả lời Markdown trong cặp thẻ webResponse ở lượt cuối khi xong hết lệnh.`;
 }
 
 export const SHORT_OUTPUT_FORMAT_ANCHOR = buildShortOutputFormatAnchor();
@@ -150,7 +150,7 @@ export const FIRST_HANDSHAKE_ACTION_ANCHOR =
 
 export function buildShortOutputFormatPlanAnchor(): string {
   return `---
-Format Plan Mode: bọc toàn bộ trong codeblock chứa \`<webResponse>...</webResponse>\` (khảo sát thì đặt \`<tool_call>\`, chốt kế hoạch thì đặt \`<proposed_plan>...</proposed_plan>\`, chưa sửa file).`;
+Format Plan Mode: bọc toàn bộ trong codeblock chứa 1 cặp thẻ webResponse (khảo sát thì đặt tool_call, chốt kế hoạch thì đặt trong cặp thẻ proposed_plan() chưa sửa file).`;
 }
 
 export const SHORT_OUTPUT_FORMAT_PLAN_ANCHOR = buildShortOutputFormatPlanAnchor();
@@ -158,7 +158,7 @@ export const SHORT_OUTPUT_FORMAT_PLAN_ANCHOR = buildShortOutputFormatPlanAnchor(
 /**
  * Lời nhắc khi đang tiếp tục các bước kế tiếp của một kế hoạch đã được duyệt (Turn 4+)
  */
-export const IMPLEMENT_PLAN_CONTINUATION_PROMPT = `Kết quả bước vừa rồi nằm trong \`<tool_result>\` (mã thoát \`0\` hoặc output trống = thành công). Bạn cập nhật ngắn \`<step_note>\` (Mục tiêu / Tiến độ / Bước trước / Bước này) rồi tiếp tục bước kế tiếp của kế hoạch (mỗi lượt tối đa 1 file qua \`apply_patch\`, hoặc chạy check bằng \`exec_command\`), xong hết thì tổng kết kèm link [tên_file](đường_dẫn).`;
+export const IMPLEMENT_PLAN_CONTINUATION_PROMPT = `Kết quả bước vừa rồi nằm trong cặp thẻ tool_result trả ra 0 hoặc trống thì là thành công. Bạn cập nhật ngắn trong cặp thẻ step_note (Mục tiêu / Tiến độ / Bước trước / Bước này) rồi tiếp tục bước kế tiếp của kế hoạch (mỗi lượt tối đa 1 file qua \`apply_patch\`, hoặc chạy check bằng \`exec_command\`), xong hết thì tổng kết kèm link [tên_file](đường_dẫn).`;
 
 /**
  * Lời báo khi công cụ hoặc câu lệnh kiểm thử trên máy bị lỗi
@@ -193,22 +193,22 @@ export function buildRepeatedFailedToolRecoveryPrompt(options: {
 ${specificAction}
 
 Vui lòng trả lời lại ngay theo đúng khung sau trong 1 khối codeblock:
-<webResponse>
+trong cặp thẻ webResponse
 ... gọi tool kiểm tra/đọc lại file hoặc patch đã sửa mới (KHÔNG lặp lại tham số cũ), HOẶC kết luận Markdown ...
-</webResponse>
+webResponse
 `;
 }
 
 /**
  * Lời nhắc khi người dùng vừa trả lời wizard khảo sát trong Plan Mode
  */
-export const PLAN_USER_INPUT_ANSWER_PROMPT = `[MÌNH ĐÃ CHỌN XONG CÁC PHƯƠNG ÁN - BẮT ĐẦU XUẤT BẢN KẾ HOẠCH]
+export const PLAN_USER_INPUT_ANSWER_PROMPT = `MÌNH ĐÃ CHỌN XONG CÁC PHƯƠNG ÁN - BẮT ĐẦU XUẤT BẢN KẾ HOẠCH
 Cảm ơn bạn đã hỏi ý kiến! Mình vừa hoàn thành chọn các phương án trên wizard giao diện rồi nhé. Dưới đây là các lựa chọn cụ thể của mình:`;
 
 /**
  * Lời nhắc khi người dùng trả lời câu hỏi trong Default Mode
  */
-export const USER_INPUT_ANSWER_PROMPT = `[CÂU TRẢ LỜI CỦA MÌNH CHO CÂU HỎI CỦA BẠN]
+export const USER_INPUT_ANSWER_PROMPT = `CÂU TRẢ LỜI CỦA MÌNH CHO CÂU HỎI CỦA BẠN
 Mình gửi bạn các câu trả lời / phương án mình đã chọn qua hộp thoại giao diện:`;
 
 /**
@@ -219,7 +219,7 @@ Mình gửi bạn kết quả đọc file / khảo sát lệnh trên máy trong 
 Lưu ý là tụi mình vẫn đang ở CHẾ ĐỘ LẬP KẾ HOẠCH (PLAN MODE) nên chưa sửa code (chưa dùng apply_patch/write_file).
 - Nếu cần khảo sát tiếp: Bạn chủ động dùng các công cụ phù hợp trong inventory hoặc exec_command để thu thập đầy đủ ngữ cảnh.
 - Nếu cần mình chốt phương án thiết kế: Hãy gọi request_user_input để mở wizard cho mình chọn.
-- Nếu đã đủ thông tin: Bạn xuất bản kế hoạch hoàn chỉnh bọc trong cặp thẻ <proposed_plan>...</proposed_plan> và Đặt trọn trong <webResponse>...</webResponse> bằng tiếng Việt để mình duyệt nhé!`;
+- Nếu đã đủ thông tin: Bạn xuất bản kế hoạch hoàn chỉnh bọc trong cặp thẻ proposed_plan và Đặt trọn trong cặp thẻ bằng webResponse tiếng Việt để mình duyệt nhé!`;
 
 /**
  * Bóc tách và định dạng đẹp câu trả lời của người dùng từ wizard request_user_input
@@ -267,9 +267,9 @@ export function formatUserInputAnswers(rawOutput: string): string {
  */
 export function buildPureConversationAnchor(): string {
   return `
-  Nhắc nhanh: bọc toàn bộ trong 1 codeblock chứa đúng 1 cặp \`<webResponse>...</webResponse>\` (thẻ trên dòng riêng).
+  Nhắc nhanh: bọc toàn bộ trong 1 codeblock chứa đúng 1 cặp webResponse (thẻ trên dòng riêng).
 
-- Cần chạy lệnh/sửa file: đừng bảo mình tự chạy lệnh — xuất thẳng \`<tool_call>{"name":"exec_command","arguments":{"cmd":"..."}}</tool_call>\` hoặc \`<custom_tool_call name="apply_patch">\` trong \`<webResponse>\`, không lời dẫn chỉ kèm <step_note> ngắn khi chạy nhiều bước.; script sẽ chạy hộ và trả \`<tool_result>\`.
+- Cần chạy lệnh/sửa file: đừng bảo mình tự chạy lệnh — xuất thẳng \`<tool_call>{"name":"exec_command","arguments":{"cmd":"..."}}</tool_call>\` hoặc \`<custom_tool_call name="apply_patch">\` trong webResponse, không lời dẫn chỉ kèm <step_note> ngắn khi chạy nhiều bước.; script sẽ chạy hộ và trả \`<tool_result>\`.
 
 - Chỉ viết câu trả lời Markdown trong \`<webResponse>\` ở lượt cuối khi xong hết lệnh.
   `;
@@ -349,9 +349,9 @@ export function buildFormatRetryPrompt(options: FormatRetryOptions): string {
 
 Bạn vui lòng chỉ dùng đúng tên mẫu lệnh trong danh sách script máy mình hỗ trợ (hoặc gọi \`tools.describe\` / \`tool_search\` nếu cần xem tham số hay mở khóa). Không gọi tên lệnh không tồn tại, rồi gửi lại theo đúng response sau nhé, nhớ trả lời vào codeblock nhé:
 
-<webResponse>
-... chỉ đặt các khối <tool_call> / <custom_tool_call name="apply_patch"> hoàn chỉnh (không kèm lời dẫn, không kèm <thought>), HOẶC nội dung câu trả lời dạng Markdown cuối cùng ...
-</webResponse>
+trong cặp thẻ webResponse
+... chỉ đặt các khối tool_call / <custom_tool_call name="apply_patch"> hoàn chỉnh (không kèm lời dẫn, không kèm <thought>), HOẶC nội dung câu trả lời dạng Markdown cuối cùng ...
+
 `;
   }
 
@@ -362,9 +362,8 @@ Bạn vui lòng chỉ dùng đúng tên mẫu lệnh trong danh sách script má
 Lệnh đọc nhiều file bằng wildcard (ví dụ \`Get-Content *.ts\`, \`cat *.ts\`) không được phép.
 Hãy liệt kê đường dẫn file cụ thể, hoặc dùng công cụ semantic phù hợp nếu công cụ đó có trong inventory hiện tại; sau đó gửi lại theo đúng response sau và cho vào codeblock nhé:
 
-<webResponse>
+trong cặp thẻ webResponse
 ... chỉ đặt các khối <tool_call> / <custom_tool_call name="apply_patch"> hoàn chỉnh (không kèm lời dẫn, không kèm <thought>), HOẶC nội dung câu trả lời Markdown cuối cùng ...
-</webResponse>
 `;
   }
 
