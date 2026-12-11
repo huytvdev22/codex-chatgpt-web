@@ -11,6 +11,7 @@ Options:
   --limits, --quotas    Inspect live account limits, active model cooldowns, and cycle usage
   --id <id1,id2>        Lookup record(s) by exact ID or prefix (repeatable, e.g. rp_f4601c76)
   --trace <traceId>     Show all records sharing a traceId (chronological order)
+  --conversation <id>   Show all records sharing a conversationId (alias: --conv)
   --recent [N]          Show latest N records (default: 15)
   --provider <id>       Filter by providerId (duck-ai, chatgpt, gemini, ai-studio, m365-copilot...)
   --profile <id>        Filter by profileId (e.g. default, p2, p5)
@@ -29,6 +30,7 @@ function parseArgs(argv) {
     limits: false,
     ids: [],
     trace: undefined,
+    conversation: undefined,
     recent: undefined,
     provider: undefined,
     profile: undefined,
@@ -55,6 +57,8 @@ function parseArgs(argv) {
       }
     } else if (arg === "--trace" && argv[i + 1]) {
       opts.trace = argv[++i].trim();
+    } else if ((arg === "--conversation" || arg === "--conv") && argv[i + 1]) {
+      opts.conversation = argv[++i].trim();
     } else if (arg === "--recent") {
       const next = argv[i + 1];
       if (next && /^\d+$/.test(next)) {
@@ -82,7 +86,7 @@ function parseArgs(argv) {
     }
   }
 
-  if (!opts.limits && opts.ids.length === 0 && !opts.trace && !opts.summary && opts.recent === undefined) {
+  if (!opts.limits && opts.ids.length === 0 && !opts.trace && !opts.conversation && !opts.summary && opts.recent === undefined) {
     opts.recent = 15;
   }
   return opts;
@@ -528,6 +532,12 @@ function main() {
   } else if (opts.trace) {
     matched = filterRecords(allRecords, opts).filter(
       (rec) => rec.traceId === opts.trace || (rec.traceId && rec.traceId.startsWith(opts.trace)),
+    );
+  } else if (opts.conversation) {
+    matched = filterRecords(allRecords, opts).filter(
+      (rec) =>
+        rec.conversationId === opts.conversation ||
+        (rec.conversationId && rec.conversationId.startsWith(opts.conversation)),
     );
   } else {
     const filtered = filterRecords(allRecords, opts);

@@ -9,3 +9,4 @@
 | :--- | :--- | :--- | :--- | :--- |
 | 2026-12-07 | `diagnostics-analyzer` | Mục 4 chưa có nhánh `category: browser` (`BROWSER_IDLE_TIMEOUT`); `inspect-turn-trace.mjs` chưa in `endpoint`, `operation`, `reasoning`, `stream` | Thêm checklist `BROWSER_IDLE_TIMEOUT` vào `SKILL.md` và in `Request:` metadata trong `inspect-turn-trace.mjs` | `✅ applied` |
 | 2026-12-09 | `diagnostics-analyzer` | Thiếu lệnh xem `provider-limits.json`/`profile-cooldowns.json` và chưa lọc/hiển thị `profileId` theo từng profile | Thêm `--limits` (`--quotas`), `--profile <id>` cho `inspect-diagnostics.mjs`, hiện `profileId` trong `inspect-turn-trace.mjs` & nhánh `quota` trong `SKILL.md` | `✅ applied` |
+| 2026-12-11 | `diagnostics-analyzer` | Chưa hỗ trợ lọc trực tiếp theo `conversationId`, phải grep tay khi user chỉ cung cấp mã hội thoại | Thêm cờ `--conversation <id>` (`--conv`) cho cả `inspect-diagnostics.mjs` và `inspect-turn-trace.mjs` & cập nhật `SKILL.md` | `✅ applied` |

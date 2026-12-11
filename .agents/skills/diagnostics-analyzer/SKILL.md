@@ -29,6 +29,9 @@ node .agents/skills/diagnostics-analyzer/scripts/inspect-diagnostics.mjs --id rp
 # Xem toàn bộ chuỗi sự kiện cùng traceId theo thứ tự thời gian
 node .agents/skills/diagnostics-analyzer/scripts/inspect-diagnostics.mjs --trace B49a2pFKV17xut-T --full
 
+# Xem toàn bộ sự kiện thuộc cùng 1 conversationId (exact hoặc prefix)
+node .agents/skills/diagnostics-analyzer/scripts/inspect-diagnostics.mjs --conversation eaa8c700e5e8b1af
+
 # Xem N bản ghi gần nhất theo provider / profile / category / chỉ lỗi
 node .agents/skills/diagnostics-analyzer/scripts/inspect-diagnostics.mjs --recent 15 --provider duck-ai --errors-only
 node .agents/skills/diagnostics-analyzer/scripts/inspect-diagnostics.mjs --recent 20 --provider ai-studio --profile p5
@@ -40,7 +43,7 @@ node .agents/skills/diagnostics-analyzer/scripts/inspect-diagnostics.mjs --limit
 node .agents/skills/diagnostics-analyzer/scripts/inspect-diagnostics.mjs --summary
 ```
 
-Tùy chọn thêm: `--dir <path>`, `--profile <id>`, `--limits` (`--quotas`), `--category <parse|browser|quota|loop_guard|bridge>`, `--full`, `--json`.
+Tùy chọn thêm: `--dir <path>`, `--conversation <id>` (`--conv`), `--profile <id>`, `--limits` (`--quotas`), `--category <parse|browser|quota|loop_guard|bridge>`, `--full`, `--json`.
 
 ## 3. Soi Turn Trace & Prompt từng Attempt (`inspect-turn-trace.mjs`)
 
@@ -50,6 +53,9 @@ node .agents/skills/diagnostics-analyzer/scripts/inspect-turn-trace.mjs --latest
 
 # Tìm turn trace theo traceId từ response-parse.jsonl
 node .agents/skills/diagnostics-analyzer/scripts/inspect-turn-trace.mjs --trace B49a2pFKV17xut-T
+
+# Soi toàn bộ chuỗi turn trace theo conversationId (sắp xếp theo thời gian tăng dần)
+node .agents/skills/diagnostics-analyzer/scripts/inspect-turn-trace.mjs --conversation eaa8c700e5e8b1af
 
 # Soi trực tiếp theo đường dẫn file traceFilePath
 node .agents/skills/diagnostics-analyzer/scripts/inspect-turn-trace.mjs /path/to/turn.json

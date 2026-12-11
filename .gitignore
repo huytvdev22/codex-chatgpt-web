@@ -24,6 +24,7 @@ reference-old-code/
 scratch/
 .txt
 codex-extension/
+.codex-copilot/
 
 .agents/*
 !.agents/skills/

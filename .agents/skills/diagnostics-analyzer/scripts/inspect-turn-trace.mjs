@@ -9,6 +9,7 @@ function printHelp() {
 Options:
   --dir <path>            Root config dir (default: $CODEX_CHATGPT_WEB_HOME or ~/.codex-m365-copilot)
   --trace <turnTraceId>   Find turn trace JSON matching meta.turnTraceId (exact or prefix)
+  --conversation <id>     Inspect all turn traces matching conversationId (alias: --conv)
   --latest                Inspect the most recent turn trace file
   --provider <id>         Filter --latest / --trace search by meta.providerId
   --show-prompt <index>   Print full prompt text for attempt index (matches entry.attempt or 0-based index)
@@ -22,6 +23,7 @@ function parseArgs(argv) {
     dir: process.env.CODEX_CHATGPT_WEB_HOME || path.join(os.homedir(), ".codex-m365-copilot"),
     filePath: undefined,
     trace: undefined,
+    conversation: undefined,
     latest: false,
     provider: undefined,
     showPrompt: undefined,
@@ -37,6 +39,8 @@ function parseArgs(argv) {
       opts.dir = argv[++i];
     } else if (arg === "--trace" && argv[i + 1]) {
       opts.trace = argv[++i].trim();
+    } else if ((arg === "--conversation" || arg === "--conv") && argv[i + 1]) {
+      opts.conversation = argv[++i].trim();
     } else if (arg === "--latest") {
       opts.latest = true;
     } else if (arg === "--provider" && argv[i + 1]) {
@@ -50,7 +54,7 @@ function parseArgs(argv) {
     }
   }
 
-  if (!opts.filePath && !opts.trace) {
+  if (!opts.filePath && !opts.trace && !opts.conversation) {
     opts.latest = true;
   }
   return opts;
@@ -122,6 +126,47 @@ function resolveTraceFile(opts) {
   );
 }
 
+function matchesConversationId(meta, needle) {
+  const candidates = [meta?.activeConversationId, meta?.existingConversationId]
+    .filter((v) => typeof v === "string" && v.trim().length > 0)
+    .map((v) => v.trim());
+  return candidates.some((id) => id === needle || id.startsWith(needle));
+}
+
+function resolveConversationTraceFiles(opts) {
+  const tracesRoot = path.join(opts.dir, "diagnostics", "turn-traces");
+  const candidates = listTurnTraceFiles(tracesRoot);
+  if (candidates.length === 0) {
+    throw new Error(`No turn trace files found under: ${tracesRoot}`);
+  }
+
+  const matched = [];
+  for (const candidate of candidates) {
+    try {
+      const data = JSON.parse(fs.readFileSync(candidate.filePath, "utf8"));
+      const meta = data?.meta || {};
+      if (opts.provider && meta.providerId !== opts.provider) continue;
+      if (!matchesConversationId(meta, opts.conversation)) continue;
+      const capturedMs = meta.capturedAt ? Date.parse(meta.capturedAt) : Number.NaN;
+      matched.push({
+        filePath: candidate.filePath,
+        data,
+        sortMs: Number.isFinite(capturedMs) ? capturedMs : candidate.mtimeMs,
+      });
+    } catch {
+      // Ignore malformed trace files
+    }
+  }
+
+  if (matched.length === 0) {
+    throw new Error(
+      `No turn traces found matching conversationId=${opts.conversation}${opts.provider ? ` for provider=${opts.provider}` : ""}`,
+    );
+  }
+
+  return matched.sort((a, b) => a.sortMs - b.sortMs);
+}
+
 function summarizeAttempts(attempts) {
   if (!Array.isArray(attempts)) return [];
   return attempts.map((item, idx) => ({
@@ -136,31 +181,10 @@ function summarizeAttempts(attempts) {
   }));
 }
 
-function main() {
-  const opts = parseArgs(process.argv.slice(2));
-  if (opts.help) {
-    printHelp();
-    process.exit(0);
-  }
-
-  const targetFile = resolveTraceFile(opts);
-  const data = JSON.parse(fs.readFileSync(targetFile, "utf8"));
+function buildTraceSummary(targetFile, data) {
   const attempts = Array.isArray(data.cookedPromptsByAttempt)
     ? data.cookedPromptsByAttempt
     : [];
-
-  if (opts.showPrompt !== undefined && Number.isFinite(opts.showPrompt)) {
-    const match =
-      attempts.find((a) => a.attempt === opts.showPrompt) ||
-      attempts[opts.showPrompt];
-    if (!match) {
-      console.error(`Attempt ${opts.showPrompt} not found (total attempts: ${attempts.length})`);
-      process.exit(1);
-    }
-    console.log(match.prompt || "");
-    return;
-  }
-
   const rawReq = data.rawCodexRequest && typeof data.rawCodexRequest === "object"
     ? data.rawCodexRequest
     : {};
@@ -177,23 +201,20 @@ function main() {
     launcherReused: typeof meta.launcherReused === "boolean" ? meta.launcherReused : undefined,
   };
 
-  const summary = {
+  return {
     filePath: targetFile,
     meta,
     requestMeta,
     normalizedSummary: data.normalizedSummary || {},
     attempts: summarizeAttempts(attempts),
   };
+}
 
-  if (opts.json) {
-    console.log(JSON.stringify(summary, null, 2));
-    return;
-  }
-
+function printTraceSummary(summary) {
   const m = summary.meta;
   const r = summary.requestMeta;
   const n = summary.normalizedSummary;
-  console.log(`TraceFile:   ${targetFile}`);
+  console.log(`TraceFile:   ${summary.filePath}`);
   console.log(`CapturedAt:  ${m.capturedAt || "-"} | Status: ${m.finalStatus || "-"} | Duration: ${m.durationMs ?? "-"}ms`);
   console.log(`Provider:    ${m.providerId || "-"} (${m.modelId || "-"})${m.profileId ? ` | Profile: ${m.profileId}` : ""}`);
   console.log(`TraceId:     ${m.turnTraceId || "-"} | ConvId: ${m.activeConversationId || m.existingConversationId || "-"}`);
@@ -217,6 +238,55 @@ function main() {
       console.log(`    sanitizedWebResponse: ${JSON.stringify(att.sanitizedWebResponse)}`);
     }
   }
+}
+
+function main() {
+  const opts = parseArgs(process.argv.slice(2));
+  if (opts.help) {
+    printHelp();
+    process.exit(0);
+  }
+
+  if (opts.conversation) {
+    const entries = resolveConversationTraceFiles(opts);
+    const summaries = entries.map((e) => buildTraceSummary(e.filePath, e.data));
+    if (opts.json) {
+      console.log(JSON.stringify(summaries, null, 2));
+      return;
+    }
+    console.log(`Conversation: ${opts.conversation} | Matched turns: ${summaries.length}`);
+    summaries.forEach((summary, idx) => {
+      console.log(`\n================ Turn ${idx + 1}/${summaries.length} ================`);
+      printTraceSummary(summary);
+    });
+    return;
+  }
+
+  const targetFile = resolveTraceFile(opts);
+  const data = JSON.parse(fs.readFileSync(targetFile, "utf8"));
+  const attempts = Array.isArray(data.cookedPromptsByAttempt)
+    ? data.cookedPromptsByAttempt
+    : [];
+
+  if (opts.showPrompt !== undefined && Number.isFinite(opts.showPrompt)) {
+    const match =
+      attempts.find((a) => a.attempt === opts.showPrompt) ||
+      attempts[opts.showPrompt];
+    if (!match) {
+      console.error(`Attempt ${opts.showPrompt} not found (total attempts: ${attempts.length})`);
+      process.exit(1);
+    }
+    console.log(match.prompt || "");
+    return;
+  }
+
+  const summary = buildTraceSummary(targetFile, data);
+  if (opts.json) {
+    console.log(JSON.stringify(summary, null, 2));
+    return;
+  }
+
+  printTraceSummary(summary);
 }
 
 main();
