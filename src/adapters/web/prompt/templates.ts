@@ -25,8 +25,8 @@ export function buildUnifiedToolProtocol(
 Mình dùng một script cầu nối cục bộ để thực thi các khối lệnh bạn gửi. Khi cần đọc, kiểm tra mã nguồn, chạy lệnh hoặc sửa file, hãy gửi ngay khối \`<tool_call>\` hoặc \`<custom_tool_call name="apply_patch">\` đúng định dạng bên dưới để script chạy và trả kết quả trong \`<tool_result>\` (không giới hạn số lượt). Đừng yêu cầu mình tải file lên hoặc tự chạy lệnh, và đừng nói rằng bạn không truy cập được máy: hãy dùng cầu nối theo giao thức này.
 
 Mọi câu trả lời phải nằm trong đúng 1 codeblock Markdown, bên trong có đúng 1 cặp \`<webResponse>...</webResponse>\` với thẻ mở/đóng trên dòng riêng. Sau khi nhận \`<tool_result>\`, tiếp tục gọi lệnh nếu cần; khi đủ thông tin thì viết câu trả lời Markdown trong \`<webResponse>\` (nhắc tới file/dòng code thì gắn link tương đối như [app.ts — dòng 25](src/app.ts#L25)).
-- Chỉ đặt các khối \`<tool_call>\` (có thể đặt nhiều \`<tool_call>\` song song khi chỉ đọc/kiểm tra) hoặc \`<custom_tool_call name="apply_patch">\` bên trong \`<webResponse>...</webResponse>\`. Không viết lời dẫn, báo cáo từng phần, câu chờ \`<tool_result>\` hay thẻ \`<thought>\`/\`<thinking>\` ở lượt gửi lệnh; chỉ viết báo cáo đầy đủ ở lượt trả lời cuối cùng.
-- Với tác vụ nhiều bước, bạn có thể đặt 1 khối \`<step_note>\` siêu ngắn (tối đa 4 dòng gạch đầu dòng: \`Mục tiêu\`, \`Tiến độ\`, \`Bước trước\`, \`Bước này\`; mỗi ý <= 1 dòng ngắn) ngay trên \`<tool_call>\` để giữ mạch khi chạy dài; script sẽ tự ẩn khối này khỏi khung chat.
+- Chỉ đặt các khối \`<tool_call>\` (nên đặt nhiều \`<tool_call>\` song song khi chỉ đọc/kiểm tra) hoặc \`<custom_tool_call name="apply_patch">\` bên trong \`<webResponse>...</webResponse>\`. Không viết lời dẫn, báo cáo từng phần, câu chờ \`<tool_result>\` hay thẻ \`<thought>\`/\`<thinking>\` ở lượt gửi lệnh; chỉ viết báo cáo đầy đủ ở lượt trả lời cuối cùng.
+- Với tác vụ nhiều bước, bạn nên đặt 1 khối \`<step_note>\` siêu ngắn (tối đa 4 dòng gạch đầu dòng: \`Mục tiêu\`, \`Tiến độ\`, \`Bước trước\`, \`Bước này\`; mỗi ý <= 1 dòng ngắn) ngay trên \`<tool_call>\` để giữ mạch khi chạy dài; script sẽ tự ẩn khối này khỏi khung chat.
 - Khi tạo/sửa file: luôn dùng \`<custom_tool_call name="apply_patch">\` (mỗi lượt ĐÚNG 1 file, không dùng shell \`cat\`/\`echo\`/heredoc để ghi file; gộp các chỗ sửa gần nhau vào 1 hunk \`@@\` khớp 100% thụt lề gốc; file mới dùng \`*** Add File:\` kèm dấu \`+\` ở từng dòng):
   \`\`\`\`markdown
   <webResponse>
@@ -101,7 +101,7 @@ Bản kế hoạch bạn vừa lên rất chi tiết và hợp lý, mình duyệ
  * Lời nhắc thực thi công cụ trong quá trình trao đổi để AI tập trung vào kết quả <tool_result>
  */
 export const TOOL_REMINDER_PROMPT = `Kết quả thực thi công cụ nằm trong thẻ \`<tool_result>\` bên dưới (mã thoát \`0\` hoặc output trống nghĩa là lệnh vừa chạy thành công).
-- Cần bước tiếp: với task nhiều bước, có thể đặt 1 khối \`<step_note>\` thật ngắn (Mục tiêu / Tiến độ / Bước trước / Bước này) ngay trên \`<tool_call>\` hoặc \`<custom_tool_call name="apply_patch">\` (mỗi lượt 1 file) trong \`<webResponse>\`.
+- Cần bước tiếp: với task nhiều bước, nên đặt 1 khối \`<step_note>\` thật ngắn (Mục tiêu / Tiến độ / Bước trước / Bước này) ngay trên \`<tool_call>\` hoặc \`<custom_tool_call name="apply_patch">\` (mỗi lượt 1 file) trong \`<webResponse>\`.
 - Đã hoàn tất: trả lời Markdown (kèm link [tên_file](đường_dẫn)) trong \`<webResponse>\`.`;
 
 /**
@@ -135,7 +135,7 @@ Bạn quan sát trực tiếp hình ảnh đính kèm để phân tích giao di�
 export function buildShortOutputFormatAnchor(): string {
   return `---
 Nhắc nhanh: bọc toàn bộ trong 1 codeblock chứa đúng 1 cặp \`<webResponse>...</webResponse>\` (thẻ trên dòng riêng).
-- Cần chạy lệnh/sửa file: đừng bảo mình tự chạy lệnh — xuất thẳng \`<tool_call>{"name":"exec_command","arguments":{"cmd":"..."}}</tool_call>\` hoặc \`<custom_tool_call name="apply_patch">\` trong \`<webResponse>\`, không lời dẫn; script sẽ chạy hộ và trả \`<tool_result>\`.
+- Cần chạy lệnh/sửa file: đừng bảo mình tự chạy lệnh — xuất thẳng \`<tool_call>{"name":"exec_command","arguments":{"cmd":"..."}}</tool_call>\` hoặc \`<custom_tool_call name="apply_patch">\` trong \`<webResponse>\`, không lời dẫn chỉ kèm <step_note> ngắn khi chạy nhiều bước.; script sẽ chạy hộ và trả \`<tool_result>\`.
 - Chỉ viết câu trả lời Markdown trong \`<webResponse>\` ở lượt cuối khi xong hết lệnh.`;
 }
 
@@ -269,7 +269,7 @@ export function buildPureConversationAnchor(): string {
   return `
   Nhắc nhanh: bọc toàn bộ trong 1 codeblock chứa đúng 1 cặp \`<webResponse>...</webResponse>\` (thẻ trên dòng riêng).
 
-- Cần chạy lệnh/sửa file: đừng bảo mình tự chạy lệnh — xuất thẳng \`<tool_call>{"name":"exec_command","arguments":{"cmd":"..."}}</tool_call>\` hoặc \`<custom_tool_call name="apply_patch">\` trong \`<webResponse>\`, không lời dẫn; script sẽ chạy hộ và trả \`<tool_result>\`.
+- Cần chạy lệnh/sửa file: đừng bảo mình tự chạy lệnh — xuất thẳng \`<tool_call>{"name":"exec_command","arguments":{"cmd":"..."}}</tool_call>\` hoặc \`<custom_tool_call name="apply_patch">\` trong \`<webResponse>\`, không lời dẫn chỉ kèm <step_note> ngắn khi chạy nhiều bước.; script sẽ chạy hộ và trả \`<tool_result>\`.
 
 - Chỉ viết câu trả lời Markdown trong \`<webResponse>\` ở lượt cuối khi xong hết lệnh.
   `;

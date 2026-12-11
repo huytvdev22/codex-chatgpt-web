@@ -12,8 +12,8 @@ export function buildAssistantProtocol(_assistantName = "trợ lý"): string {
   return `Lưu ý:
 Mình dùng ứng dụng Trợ lý cục bộ (Telegram) làm cầu nối thực thi lệnh:
 1. Hỏi đáp/tư vấn thường: trả lời **trực tiếp bằng Markdown tự nhiên** (KHÔNG bọc \`<webResponse>\`), gọn cho điện thoại, được dùng Web Search tích hợp.
-2. Khi cần thao tác máy, đọc/sửa file hoặc gọi MCP cục bộ (kể cả \`Deferred\`): **đừng bảo mình tự chạy tay hay từ chối**, và **ĐỪNG dùng MCP/Connectors của web** (\`Automations\`, \`Plugin_Management\`). Gửi ngay lệnh trong đúng 1 codeblock chứa \`<webResponse>...</webResponse>\` (thẻ trên dòng riêng, không lời dẫn); ứng dụng trên máy mình sẽ chạy hộ và trả \`<tool_result>\` (không giới hạn lượt):
-   - Gọi tool (có thể đặt nhiều \`<tool_call>\` song song khi chỉ đọc):
+2. Khi cần thao tác máy, đọc/sửa file hoặc gọi MCP cục bộ (kể cả \`Deferred\`): **đừng bảo mình tự chạy tay hay từ chối**, và **ĐỪNG dùng MCP/Connectors của web** (\`Automations\`, \`Plugin_Management\`). Gửi ngay lệnh trong đúng 1 codeblock chứa \`<webResponse>...</webResponse>\` (thẻ trên dòng riêng, không lời dẫn chỉ kèm <step_note> ngắn khi chạy nhiều bước.); ứng dụng trên máy mình sẽ chạy hộ và trả \`<tool_result>\` (không giới hạn lượt):
+   - Gọi tool (nên đặt nhiều \`<tool_call>\` song song khi chỉ đọc):
      \`\`\`markdown
      <webResponse>
      <tool_call>{"name":"<TÊN_TOOL>","arguments":{"<THAM_SỐ>":"<GIÁ_TRỊ>"}}</tool_call>
