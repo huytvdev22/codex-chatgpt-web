@@ -251,6 +251,7 @@ class ExternalChromeLoginService {
     this.onAutoCompleted = onAutoCompleted;
     this.onUnexpectedExit = onUnexpectedExit;
     this.activeSession = null;
+    this.silentRefreshPromises = new Map();
   }
 
   getState() {
@@ -274,6 +275,141 @@ class ExternalChromeLoginService {
     const safeProvider = normalizeProfileSegment(providerId, "providerId");
     const safeProfile = normalizeProfileSegment(profileId || "default", "profileId");
     return path.join(this.profilesRoot, safeProvider, safeProfile);
+  }
+
+  hasPersistentProfile(providerId, profileId = "default") {
+    if (!this.profilesRoot) return false;
+    let profileDir;
+    try {
+      profileDir = this.resolvePersistentProfileDir(providerId, profileId);
+    } catch {
+      return false;
+    }
+    if (!profileDir || !fs.existsSync(profileDir)) return false;
+    const defaultDir = path.join(profileDir, "Default");
+    return fs.existsSync(defaultDir);
+  }
+
+  async silentRefresh({
+    providerId,
+    providerDisplayName,
+    profileId = "default",
+    profileName = "",
+    targetUrl,
+    validateCookies,
+    refreshWaitMs = 8_000,
+  }) {
+    if (!this.profilesRoot) {
+      return { ok: false, reason: "no_persistent_profile" };
+    }
+    let safeProvider;
+    let safeProfile;
+    let profileDir;
+    try {
+      safeProvider = normalizeProfileSegment(providerId, "providerId");
+      safeProfile = normalizeProfileSegment(profileId || "default", "profileId");
+      profileDir = path.join(this.profilesRoot, safeProvider, safeProfile);
+    } catch (error) {
+      return {
+        ok: false,
+        reason: "invalid_profile",
+        message: error instanceof Error ? error.message : String(error),
+      };
+    }
+    if (!fs.existsSync(path.join(profileDir, "Default"))) {
+      return { ok: false, reason: "no_persistent_profile" };
+    }
+    if (this.activeSession && this.activeSession.profileDir === profileDir) {
+      return { ok: false, reason: "interactive_login_active" };
+    }
+    const chromeExecutablePath = this.resolveChromePath();
+    if (!chromeExecutablePath) {
+      return { ok: false, reason: "chrome_not_found" };
+    }
+
+    const key = `${safeProvider}::${safeProfile}`;
+    if (this.silentRefreshPromises.has(key)) {
+      return await this.silentRefreshPromises.get(key);
+    }
+
+    const operation = (async () => {
+      this.logger?.info?.("browser.external_login_silent_refresh_started", {
+        providerId: safeProvider,
+        profileId: safeProfile,
+      });
+      try {
+        cleanupStaleChromeState(profileDir);
+        const extracted = await this.runExtractor({
+          providerId: safeProvider,
+          profileDir,
+          chromeExecutablePath,
+          targetUrl,
+          refreshOnline: true,
+          refreshWaitMs,
+        });
+        if (extracted?.authenticated === false) {
+          this.logger?.warn?.("browser.external_login_silent_refresh_failed", {
+            providerId: safeProvider,
+            profileId: safeProfile,
+            reason: "chrome_signed_out",
+          });
+          return {
+            ok: false,
+            reason: "chrome_signed_out",
+            finalUrl: extracted.finalUrl || null,
+          };
+        }
+        const cookies = Array.isArray(extracted?.cookies) ? extracted.cookies : [];
+        const hasSessionCookies = typeof validateCookies === "function"
+          ? validateCookies
+          : hasGoogleAuthSessionCookies;
+        if (!hasSessionCookies(cookies)) {
+          this.logger?.warn?.("browser.external_login_silent_refresh_failed", {
+            providerId: safeProvider,
+            profileId: safeProfile,
+            reason: "no_session_cookies",
+          });
+          return { ok: false, reason: "no_session_cookies" };
+        }
+        const electronCookies = cookies.map(toElectronCookieDetails).filter(Boolean);
+        const localStorage = Array.isArray(extracted?.localStorage) ? extracted.localStorage : [];
+        this.logger?.info?.("browser.external_login_silent_refresh_succeeded", {
+          providerId: safeProvider,
+          profileId: safeProfile,
+          cookieCount: electronCookies.length,
+        });
+        return {
+          ok: true,
+          session: {
+            providerId: safeProvider,
+            providerDisplayName: providerDisplayName || safeProvider,
+            profileId: safeProfile,
+            profileName,
+            origin: extracted?.origin || new URL(targetUrl).origin,
+            cookies: electronCookies,
+            localStorage,
+            finalUrl: extracted?.finalUrl || null,
+          },
+        };
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        this.logger?.warn?.("browser.external_login_silent_refresh_failed", {
+          providerId: safeProvider,
+          profileId: safeProfile,
+          reason: "extractor_error",
+          message,
+        });
+        return { ok: false, reason: "extractor_error", message };
+      }
+    })();
+
+    const tracked = operation.finally(() => {
+      if (this.silentRefreshPromises.get(key) === tracked) {
+        this.silentRefreshPromises.delete(key);
+      }
+    });
+    this.silentRefreshPromises.set(key, tracked);
+    return await tracked;
   }
 
   _prepareProfileDir(providerId, profileId) {

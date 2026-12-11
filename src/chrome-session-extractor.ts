@@ -1,7 +1,9 @@
 import { existsSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { chromium, type BrowserContext } from "playwright-core";
+import { chromium, type BrowserContext, type Page } from "playwright-core";
 import { defaultChromeExecutable } from "./config";
+
+export type ExtractedCookieSameSite = "Strict" | "Lax" | "None" | "Unspecified";
 
 export interface ExtractedCookieRecord {
   name: string;
@@ -11,7 +13,7 @@ export interface ExtractedCookieRecord {
   expires: number;
   httpOnly: boolean;
   secure: boolean;
-  sameSite: "Strict" | "Lax" | "None";
+  sameSite: ExtractedCookieSameSite;
 }
 
 export interface ExtractedLocalStorageEntry {
@@ -23,6 +25,21 @@ export interface ChromeSessionExtractionResult {
   origin: string;
   cookies: ExtractedCookieRecord[];
   localStorage: ExtractedLocalStorageEntry[];
+  finalUrl?: string;
+  authenticated?: boolean;
+}
+
+export interface CdpCookieRecord {
+  name: string;
+  value: string;
+  domain: string;
+  path: string;
+  expires: number;
+  httpOnly: boolean;
+  secure: boolean;
+  session?: boolean;
+  sameSite?: string;
+  partitionKey?: unknown;
 }
 
 export const DEFAULT_CHROME_COOKIE_ROOT_DOMAINS = [
@@ -115,24 +132,85 @@ export function removeStaleChromeLockfiles(profileDir: string): void {
   }
 }
 
-export function filterExtractedStorageState(
-  storageState: Awaited<ReturnType<BrowserContext["storageState"]>>,
-  targetOrigin: string,
+export function normalizeCdpSameSite(raw?: string): ExtractedCookieSameSite {
+  if (raw === "Strict") return "Strict";
+  if (raw === "Lax") return "Lax";
+  if (raw === "None") return "None";
+  return "Unspecified";
+}
+
+export function isInteractiveExternalLoginUrl(rawUrl: string, providerId?: string): boolean {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== "https:") return false;
+  const normalizedProvider = providerId?.trim().toLowerCase() || "ai-studio";
+  if (normalizedProvider === "chatgpt") {
+    return parsed.hostname === "auth.openai.com"
+      || parsed.hostname === "auth0.openai.com"
+      || /^\/auth(?:\/|$)/i.test(parsed.pathname);
+  }
+  const googleAuthHosts = new Set([
+    "accounts.google.com",
+    "accounts.youtube.com",
+    "myaccount.google.com",
+    "gds.google.com",
+    "consent.google.com",
+  ]);
+  if (!googleAuthHosts.has(parsed.hostname)) return false;
+  if (parsed.hostname === "accounts.google.com" && parsed.searchParams.get("passive") === "true") {
+    return false;
+  }
+  return true;
+}
+
+export function filterExtractedCdpCookies(
+  cdpCookies: readonly CdpCookieRecord[],
   allowedRootDomains: readonly string[] = DEFAULT_CHROME_COOKIE_ROOT_DOMAINS,
-): ChromeSessionExtractionResult {
-  const cookies: ExtractedCookieRecord[] = (storageState.cookies || [])
-    .filter((cookie) => !Object.prototype.hasOwnProperty.call(cookie, "partitionKey")
+): ExtractedCookieRecord[] {
+  return (cdpCookies || [])
+    .filter((cookie) => cookie
+      && typeof cookie.name === "string"
+      && typeof cookie.value === "string"
+      && typeof cookie.domain === "string"
+      && !cookie.partitionKey
       && isAllowedChromeSessionHost(cookie.domain, allowedRootDomains))
     .map((cookie) => ({
       name: cookie.name,
       value: cookie.value,
       domain: cookie.domain,
-      path: cookie.path,
-      expires: cookie.expires,
-      httpOnly: cookie.httpOnly,
-      secure: cookie.secure,
-      sameSite: cookie.sameSite,
+      path: typeof cookie.path === "string" && cookie.path.startsWith("/") ? cookie.path : "/",
+      expires: cookie.session === true || !Number.isFinite(cookie.expires) ? -1 : cookie.expires,
+      httpOnly: Boolean(cookie.httpOnly),
+      secure: Boolean(cookie.secure),
+      sameSite: normalizeCdpSameSite(cookie.sameSite),
     }));
+}
+
+export function filterExtractedStorageState(
+  storageState: Awaited<ReturnType<BrowserContext["storageState"]>>,
+  targetOrigin: string,
+  allowedRootDomains: readonly string[] = DEFAULT_CHROME_COOKIE_ROOT_DOMAINS,
+  cdpCookies?: readonly CdpCookieRecord[] | null,
+): ChromeSessionExtractionResult {
+  const cookies: ExtractedCookieRecord[] = Array.isArray(cdpCookies)
+    ? filterExtractedCdpCookies(cdpCookies, allowedRootDomains)
+    : (storageState.cookies || [])
+        .filter((cookie) => !Object.prototype.hasOwnProperty.call(cookie, "partitionKey")
+          && isAllowedChromeSessionHost(cookie.domain, allowedRootDomains))
+        .map((cookie) => ({
+          name: cookie.name,
+          value: cookie.value,
+          domain: cookie.domain,
+          path: cookie.path,
+          expires: cookie.expires,
+          httpOnly: cookie.httpOnly,
+          secure: cookie.secure,
+          sameSite: cookie.sameSite,
+        }));
 
   const originEntry = (storageState.origins || []).find((entry) => entry.origin === targetOrigin);
   const localStorage: ExtractedLocalStorageEntry[] = originEntry
@@ -146,12 +224,56 @@ export function filterExtractedStorageState(
   };
 }
 
+async function readAllCdpCookies(
+  context: BrowserContext,
+  existingPage?: Page,
+): Promise<CdpCookieRecord[] | null> {
+  let page = existingPage;
+  let createdPage = false;
+  try {
+    if (!page || page.isClosed()) {
+      page = context.pages().find((candidate) => !candidate.isClosed());
+    }
+    if (!page) {
+      page = await context.newPage();
+      createdPage = true;
+    }
+    const cdpSession = await context.newCDPSession(page);
+    try {
+      const response = await cdpSession.send("Storage.getCookies") as {
+        cookies?: CdpCookieRecord[];
+      };
+      if (Array.isArray(response?.cookies)) {
+        return response.cookies;
+      }
+    } catch {
+      const fallback = await cdpSession.send("Network.getAllCookies") as {
+        cookies?: CdpCookieRecord[];
+      };
+      if (Array.isArray(fallback?.cookies)) {
+        return fallback.cookies;
+      }
+    } finally {
+      await cdpSession.detach().catch(() => {});
+    }
+  } catch {
+    return null;
+  } finally {
+    if (createdPage && page && !page.isClosed()) {
+      await page.close().catch(() => {});
+    }
+  }
+  return null;
+}
+
 export async function extractChromeProfileSession(options: {
   profileDir: string;
   targetUrl: string;
   providerId?: string;
   chromeExecutablePath?: string;
   timeoutMs?: number;
+  refreshOnline?: boolean;
+  refreshWaitMs?: number;
 }): Promise<ChromeSessionExtractionResult> {
   const profileDir = options.profileDir.trim();
   if (!profileDir || !existsSync(profileDir) || !statSync(profileDir).isDirectory()) {
@@ -172,14 +294,16 @@ export async function extractChromeProfileSession(options: {
   removeTemporaryChromeTabSessions(profileDir);
 
   const timeoutMs = options.timeoutMs ?? 30_000;
+  const refreshOnline = options.refreshOnline === true;
+  const refreshWaitMs = Math.max(2_000, Math.min(options.refreshWaitMs ?? 8_000, timeoutMs));
   let context: BrowserContext | undefined;
   try {
     context = await chromium.launchPersistentContext(profileDir, {
       executablePath,
       headless: true,
       chromiumSandbox: true,
-      offline: true,
-      serviceWorkers: "block",
+      offline: !refreshOnline,
+      serviceWorkers: refreshOnline ? "allow" : "block",
       ignoreDefaultArgs: [
         "--no-sandbox",
         "--enable-automation",
@@ -188,16 +312,68 @@ export async function extractChromeProfileSession(options: {
       ],
       args: [
         "--disable-background-mode",
-        "--disable-background-networking",
+        ...(refreshOnline ? [] : ["--disable-background-networking"]),
         "--no-first-run",
         "--no-default-browser-check",
-        "--restore-last-session",
+        ...(refreshOnline ? [] : ["--restore-last-session"]),
       ],
       timeout: timeoutMs,
     });
-    await context.setOffline(true);
+
+    let activePage: Page | undefined;
+    let finalUrl: string | undefined;
+    let authenticated: boolean | undefined;
+
+    if (refreshOnline) {
+      activePage = context.pages().find((candidate) => !candidate.isClosed()) ?? await context.newPage();
+      await activePage.goto(options.targetUrl, {
+        waitUntil: "domcontentloaded",
+        timeout: refreshWaitMs,
+      }).catch(() => {});
+      const settleDeadline = Date.now() + Math.min(refreshWaitMs, 4_500);
+      let reachedTargetAt: number | null = null;
+      while (Date.now() < settleDeadline && !activePage.isClosed()) {
+        const currentUrl = activePage.url() || "";
+        if (isInteractiveExternalLoginUrl(currentUrl, options.providerId)) {
+          break;
+        }
+        try {
+          if (new URL(currentUrl).origin === targetParsed.origin) {
+            if (reachedTargetAt === null) {
+              reachedTargetAt = Date.now();
+            } else if (Date.now() - reachedTargetAt >= 1_500) {
+              break;
+            }
+          }
+        } catch {}
+        await new Promise((resolve) => setTimeout(resolve, 250));
+      }
+      finalUrl = activePage.url() || "";
+      const onTargetOrigin = (() => {
+        try {
+          return new URL(finalUrl).origin === targetParsed.origin;
+        } catch {
+          return false;
+        }
+      })();
+      authenticated = onTargetOrigin && !isInteractiveExternalLoginUrl(finalUrl, options.providerId);
+    } else {
+      await context.setOffline(true);
+    }
+
+    const cdpCookies = await readAllCdpCookies(context, activePage);
     const storageState = await context.storageState();
-    return filterExtractedStorageState(storageState, targetParsed.origin, allowedRootDomains);
+    const result = filterExtractedStorageState(
+      storageState,
+      targetParsed.origin,
+      allowedRootDomains,
+      cdpCookies,
+    );
+    return {
+      ...result,
+      ...(finalUrl !== undefined ? { finalUrl } : {}),
+      ...(authenticated !== undefined ? { authenticated } : {}),
+    };
   } finally {
     if (context) {
       await context.close().catch(() => {});

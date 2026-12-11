@@ -315,7 +315,14 @@ async function requestQuit() {
   }
 }
 
-function runChromeSessionExtractor({ providerId, profileDir, chromeExecutablePath, targetUrl }) {
+function runChromeSessionExtractor({
+  providerId,
+  profileDir,
+  chromeExecutablePath,
+  targetUrl,
+  refreshOnline = false,
+  refreshWaitMs = null,
+}) {
   return new Promise((resolve, reject) => {
     const invocation = embeddedRuntimeInvocation({
       app,
@@ -329,6 +336,10 @@ function runChromeSessionExtractor({ providerId, profileDir, chromeExecutablePat
         targetUrl,
         ...(providerId ? ["--provider", providerId] : []),
         ...(chromeExecutablePath ? ["--chrome", chromeExecutablePath] : []),
+        ...(refreshOnline === true ? ["--refresh-online"] : []),
+        ...(Number.isFinite(refreshWaitMs) && refreshWaitMs > 0
+          ? ["--refresh-wait-ms", String(Math.round(refreshWaitMs))]
+          : []),
         "--json",
       ],
     });

@@ -7,6 +7,7 @@ const {
 const {
   allowedAiStudioNavigation,
   bindAiStudioTurnContents,
+  isInteractiveAiStudioAuthUrl,
   markAiStudioTurnSurface,
 } = require("./ai-studio-turn-surface.cjs");
 const { AiStudioSmokeTester } = require("./ai-studio-smoke-tester.cjs");
@@ -154,6 +155,10 @@ class AiStudioBrowserProvider extends BaseBrowserProvider {
 
   isAuthOrAppUrl(value) {
     return isAiStudioAuthOrAppUrl(value);
+  }
+
+  isInteractiveAuthUrl(rawUrl) {
+    return isInteractiveAiStudioAuthUrl(rawUrl);
   }
 
   allowedAuthUrl(rawUrl) {

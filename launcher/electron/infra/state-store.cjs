@@ -91,10 +91,12 @@ function sanitizeProviderProfiles(rawValue) {
       seen.add(id);
       const rawName = typeof item.name === "string" ? item.name.trim() : "";
       const name = rawName ? rawName.slice(0, 40) : (id === DEFAULT_PROVIDER_PROFILE_ID ? "Default" : id);
+      const authenticated = item.authenticated === true;
       sanitizedList.push({
         id,
         name,
-        authenticated: item.authenticated === true,
+        authenticated,
+        ...(!authenticated && item.signedOut === true ? { signedOut: true } : {}),
       });
     }
 

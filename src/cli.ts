@@ -421,16 +421,28 @@ async function main(): Promise<void> {
       const targetUrl = takeOption(args, "--target-url");
       const providerId = takeOption(args, "--provider");
       const chromePath = takeOption(args, "--chrome");
+      const refreshOnline = takeFlag(args, "--refresh-online");
+      const rawRefreshWaitMs = takeOption(args, "--refresh-wait-ms");
       takeFlag(args, "--json");
       assertNoArgs(args);
       if (!profileDir || !targetUrl) {
         throw new Error("browser extract-chrome-session requires --profile-dir and --target-url");
+      }
+      let refreshWaitMs: number | undefined;
+      if (rawRefreshWaitMs !== undefined) {
+        const parsedWait = Number.parseInt(rawRefreshWaitMs, 10);
+        if (!Number.isFinite(parsedWait) || parsedWait <= 0) {
+          throw new Error("--refresh-wait-ms must be a positive integer");
+        }
+        refreshWaitMs = parsedWait;
       }
       const extracted = await extractChromeProfileSession({
         profileDir,
         targetUrl,
         ...(providerId ? { providerId } : {}),
         ...(chromePath ? { chromeExecutablePath: chromePath } : {}),
+        ...(refreshOnline ? { refreshOnline: true } : {}),
+        ...(refreshWaitMs !== undefined ? { refreshWaitMs } : {}),
       });
       stdout.write(`${JSON.stringify(extracted)}\n`);
       return;

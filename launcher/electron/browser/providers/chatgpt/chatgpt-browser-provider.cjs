@@ -2,6 +2,7 @@ const { BaseBrowserProvider, sanitizeChromeUserAgent } = require("../base-browse
 const {
   allowedChatGptNavigation,
   bindChatGptTurnContents,
+  isInteractiveChatGptAuthUrl,
   markChatGptTurnSurface,
 } = require("./chatgpt-turn-surface.cjs");
 const { ChatGptSmokeTester } = require("./chatgpt-smoke-tester.cjs");
@@ -176,6 +177,10 @@ class ChatGptBrowserProvider extends BaseBrowserProvider {
 
   isAuthOrAppUrl(value) {
     return isChatGptAuthOrAppUrl(value);
+  }
+
+  isInteractiveAuthUrl(rawUrl) {
+    return isInteractiveChatGptAuthUrl(rawUrl);
   }
 
   allowedAuthUrl(rawUrl) {
