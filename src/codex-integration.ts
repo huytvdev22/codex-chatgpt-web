@@ -3,6 +3,7 @@ import { dirname } from "node:path";
 import type { AppConfig } from "./config";
 import { getConfigPath, loadConfig, saveConfig } from "./config";
 import { installCodexInterruptHook, installCodexInterruptHookCommand } from "./codex-interrupt-hook";
+import { installCodexScheduleMcp, type InstalledCodexScheduleMcp } from "./codex-schedule-mcp";
 import {
   CODEX_REALTIME_WEBRTC_CALL_BASE_URL,
   getCodexConfigPath,
@@ -62,7 +63,10 @@ function installConfiguredRoute(
   baseline: string,
   installedUrl: string,
   config: Pick<AppConfig, "subagentProtocol"> & (
-    Pick<AppConfig, "runtimeCommand"> | { interruptHookCommand: string }
+    Pick<AppConfig, "runtimeCommand"> | {
+      interruptHookCommand: string;
+      existingScheduleMcp?: InstalledCodexScheduleMcp;
+    }
   ),
   replaceExistingRoute: boolean,
   replaceExistingRealtimeRoute: boolean,
@@ -75,6 +79,7 @@ function installConfiguredRoute(
   previousAgentMaxDepth?: CodexIntegrationJournal["previousAgentMaxDepth"];
   installedAgentMaxDepth?: number;
   interruptHook: CodexIntegrationJournal["interruptHook"];
+  scheduleMcp?: CodexIntegrationJournal["scheduleMcp"];
 } {
   const route = installRoute(
     baseline,
@@ -99,7 +104,26 @@ function installConfiguredRoute(
   const hook = "interruptHookCommand" in config
     ? installCodexInterruptHookCommand(configured.text, getCodexConfigPath(), config.interruptHookCommand)
     : installCodexInterruptHook(configured.text, getCodexConfigPath(), config);
-  return { ...configured, text: hook.text, interruptHook: hook.installed };
+  const scheduleMcp = "runtimeCommand" in config
+    ? installCodexScheduleMcp(hook.text, { runtimeCommand: config.runtimeCommand })
+    : config.existingScheduleMcp
+      ? installCodexScheduleMcp(hook.text, {
+          scheduleMcpCommand: {
+            command: config.existingScheduleMcp.command,
+            args: config.existingScheduleMcp.args,
+          },
+        })
+      : installCodexScheduleMcp(hook.text, {
+          runtimeCommand: existsSync(getConfigPath())
+            ? loadConfig().runtimeCommand
+            : [process.execPath, ...(process.argv[1] ? [process.argv[1]] : [])],
+        });
+  return {
+    ...configured,
+    text: scheduleMcp.text,
+    interruptHook: hook.installed,
+    ...(scheduleMcp.installed ? { scheduleMcp: scheduleMcp.installed } : {}),
+  };
 }
 
 function journalProtocol(journal: Exclude<AnyCodexIntegrationJournal, { version: 2 }>): AppConfig["subagentProtocol"] {
@@ -301,6 +325,7 @@ export function installCodexIntegration(
         ? existing.previousRealtimeWebrtcCallBaseUrl
         : patched.previousRealtimeWebrtcCallBaseUrl,
       interruptHook: patched.interruptHook,
+      ...(patched.scheduleMcp ? { scheduleMcp: patched.scheduleMcp } : {}),
       ...(config.subagentProtocol === "compatibility-v1" ? {
         previousMultiAgent: patched.previousMultiAgent,
         previousMultiAgentV2: patched.previousMultiAgentV2,
@@ -346,6 +371,7 @@ export function installCodexIntegration(
     previous: patched.previous,
     previousRealtimeWebrtcCallBaseUrl: patched.previousRealtimeWebrtcCallBaseUrl,
     interruptHook: patched.interruptHook,
+    ...(patched.scheduleMcp ? { scheduleMcp: patched.scheduleMcp } : {}),
     ...(config.subagentProtocol === "compatibility-v1" ? {
       previousMultiAgent: patched.previousMultiAgent,
       previousMultiAgentV2: patched.previousMultiAgentV2,
@@ -419,7 +445,10 @@ export function activateCodexIntegration(): SetCodexIntegrationActiveResult {
   }
   const protocol = journalProtocol(existing);
   const hookConfig = existing.version === 10
-    ? { interruptHookCommand: existing.interruptHook.command }
+    ? {
+        interruptHookCommand: existing.interruptHook.command,
+        ...(existing.scheduleMcp ? { existingScheduleMcp: existing.scheduleMcp } : {}),
+      }
     : { runtimeCommand: loadConfig().runtimeCommand };
   const route = installConfiguredRoute(
     baseline,
@@ -452,6 +481,7 @@ export function activateCodexIntegration(): SetCodexIntegrationActiveResult {
       ? existing.previousRealtimeWebrtcCallBaseUrl
       : route.previousRealtimeWebrtcCallBaseUrl,
     interruptHook: route.interruptHook,
+    ...(route.scheduleMcp ? { scheduleMcp: route.scheduleMcp } : {}),
     ...(protocol === "compatibility-v1" ? {
       previousMultiAgent: route.previousMultiAgent,
       previousMultiAgentV2: route.previousMultiAgentV2,

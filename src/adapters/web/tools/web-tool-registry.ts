@@ -95,6 +95,9 @@ const CORE_TIER_TOOL_NAMES: ReadonlySet<string> = new Set([
   "view_image",
   "image_gen.imagegen",
   "tool_search",
+  "schedule",
+  "codex_schedule.schedule",
+  "mcp__codex_schedule__schedule",
 ]);
 
 const CANONICAL_CURATED_DESCRIPTIONS: Readonly<Record<string, string>> = {
@@ -126,6 +129,12 @@ const CANONICAL_CURATED_DESCRIPTIONS: Readonly<Record<string, string>> = {
     "Tạo hoặc chỉnh sửa hình ảnh khi người dùng yêu cầu.",
   tool_search:
     "Tìm và nạp thêm các deferred tools (như multi_agent_v1 hoặc extra MCP) cho lượt tiếp theo.",
+  schedule:
+    "Hẹn giờ chờ bất đồng bộ (1–3600 giây) trước khi tự đánh thức lượt tiếp theo để kiểm tra tiến độ tác vụ nền. Ưu tiên dùng thay cho sleep trong shell.",
+  "codex_schedule.schedule":
+    "Hẹn giờ chờ bất đồng bộ (1–3600 giây) trước khi tự đánh thức lượt tiếp theo để kiểm tra tiến độ tác vụ nền. Ưu tiên dùng thay cho sleep trong shell.",
+  mcp__codex_schedule__schedule:
+    "Hẹn giờ chờ bất đồng bộ (1–3600 giây) trước khi tự đánh thức lượt tiếp theo để kiểm tra tiến độ tác vụ nền. Ưu tiên dùng thay cho sleep trong shell.",
 };
 
 const MAX_COMPACT_DESCRIPTION_CHARS = 240;
