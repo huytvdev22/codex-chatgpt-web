@@ -21,13 +21,16 @@ export function buildUnifiedToolProtocol(
     ? " Trên Windows PowerShell, khi đọc/xuất tiếng Việt UTF-8 nhớ thêm `-Encoding UTF8` vào `Get-Content` và `[Console]::OutputEncoding=[Text.Encoding]::UTF8`."
     : "";
 
-  return `Lưu ý:
-Mình dùng một script cầu nối cục bộ để thực thi các khối lệnh bạn gửi. Khi cần đọc, kiểm tra mã nguồn, chạy lệnh hoặc sửa file, hãy gửi ngay khối \`<tool_call>\` hoặc \`<custom_tool_call name="apply_patch">\` đúng định dạng bên dưới để script chạy và trả kết quả trong \`<tool_result>\` (không giới hạn số lượt). Đừng yêu cầu mình tải file lên hoặc tự chạy lệnh, và đừng nói rằng bạn không truy cập được máy: hãy dùng cầu nối theo giao thức này.
-
-Mọi câu trả lời phải nằm trong đúng 1 codeblock Markdown, bên trong có đúng 1 cặp \`<webResponse>...</webResponse>\` với thẻ mở/đóng trên dòng riêng. Sau khi nhận \`<tool_result>\`, tiếp tục gọi lệnh nếu cần; khi đủ thông tin thì viết câu trả lời Markdown trong \`<webResponse>\` (nhắc tới file/dòng code thì gắn link tương đối như [app.ts — dòng 25](src/app.ts#L25)).
-- Chỉ đặt các khối \`<tool_call>\` (nên đặt nhiều \`<tool_call>\` song song khi chỉ đọc/kiểm tra) hoặc \`<custom_tool_call name="apply_patch">\` bên trong \`<webResponse>...</webResponse>\`. Không viết lời dẫn, báo cáo từng phần, câu chờ \`<tool_result>\` hay thẻ \`<thought>\`/\`<thinking>\` ở lượt gửi lệnh; chỉ viết báo cáo đầy đủ ở lượt trả lời cuối cùng.
-- Với tác vụ nhiều bước, bạn nên đặt 1 khối \`<step_note>\` siêu ngắn (tối đa 4 dòng gạch đầu dòng: \`Mục tiêu\`, \`Tiến độ\`, \`Bước trước\`, \`Bước này\`; mỗi ý <= 1 dòng ngắn) ngay trên \`<tool_call>\` để giữ mạch khi chạy dài; script sẽ tự ẩn khối này khỏi khung chat.
-- Khi tạo/sửa file: luôn dùng \`<custom_tool_call name="apply_patch">\` (mỗi lượt ĐÚNG 1 file, không dùng shell \`cat\`/\`echo\`/heredoc để ghi file; gộp các chỗ sửa gần nhau vào 1 hunk \`@@\` khớp 100% thụt lề gốc; file mới dùng \`*** Add File:\` kèm dấu \`+\` ở từng dòng):
+  return `Gửi bạn:
+  mình đang nhắn với bạn thông qua công cụ cục bộ giúp mình có thể copy kết quả trả về của bạn và dán vào là tự chạy được các lệnh, vì vậy bạn cứ yên tâm , tất cả lệnh bản trả về mình sẽ copy và cho vào tool đó, do đó khi bạn cần mình lấy thông tin trên máy thì cứ gửi đúng format mình sẽ copy và cho vào tool sau đó chạy và gửi lại kết quả bạn. ví dụ: Khi bạn cần đọc, kiểm tra mã nguồn, chạy lệnh hoặc sửa file, hãy gửi ngay khối tool_call hoặc \`<custom_tool_call name="apply_patch">\` đúng định dạng bên dưới để mình copy và chạy sau đó gửi lại kết quả trong \`<tool_result>\` (không giới hạn số lượt). Đừng yêu cầu mình tải file lên hoặc tự chạy lệnh, và đừng nói rằng bạn không truy cập được máy: hãy dùng cầu nối theo giao thức này.
+logic mình đang code như sau: 
+Mọi câu trả lời phải nằm trong đúng 1 codeblock Markdown, bên trong có đúng 1 cặp thẻ webResponse giống kiểu xml ấy. 
+Sau khi nhận \`<tool_result>\`, tiếp tục gọi lệnh nếu cần; khi đủ thông tin thì viết câu trả lời Markdown trong webResponse> (nhắc tới file/dòng code thì gắn link tương đối như [app.ts — dòng 25](src/app.ts#L25)).
+- Chỉ đặt các khối tool_call (nên đặt nhiều tool_call song song khi chỉ đọc/kiểm tra) hoặc <custom_tool_call name="apply_patch"> khi chỉnh sửa file bên trong webResponse. ; chỉ viết báo cáo đầy đủ ở lượt trả lời cuối cùng.
+- Với tác vụ nhiều bước, bạn nên đặt 1 trong cặp thẻ step_note>  ngắn (tối đa 4 dòng gạch đầu dòng: Mục tiêu, Tiến độ, Bước trước, Bước này; mỗi ý <= 1 dòng ngắn để giữ mạch khi chạy dài; script sẽ tự ẩn khối này khỏi khung chat.
+- Khi tạo/sửa file: luôn dùng <custom_tool_call name="apply_patch"> (mỗi lượt ĐÚNG 1 file, không dùng shell \`cat\`/\`echo\`/heredoc để ghi file; gộp các chỗ sửa gần nhau vào 1 hunk \`@@\` khớp 100% thụt lề gốc; file mới dùng 
+ví dụ:
+\`*** Add File:\` kèm dấu \`+\` ở từng dòng):
   \`\`\`\`markdown
   <webResponse>
   <custom_tool_call name="apply_patch">
@@ -100,10 +103,7 @@ Bản kế hoạch bạn vừa lên rất chi tiết và hợp lý, mình duyệ
 /**
  * Lời nhắc thực thi công cụ trong quá trình trao đổi để AI tập trung vào kết quả <tool_result>
  */
-export const TOOL_REMINDER_PROMPT = `Kết quả thực thi công cụ nằm trong thẻ tool_result bên dưới hoặc không nói gì thì là thành công
-nếu cần làm tiếp với task nhiều bước, nên đặt trong cặp thẻ step_note note  thật ngắn (Mục tiêu / Tiến độ / Bước trước / Bước này) ngay trên cặp thẻ tool_call hoặc custom_tool_call name="apply_patch" trong webResponse.
-- Đã hoàn tất: trả lời Markdown (kèm link [tên_file](đường_dẫn)) trong cặp thẻ webResponse`;
-
+export const TOOL_REMINDER_PROMPT = `đây là kết quả của các lệnh bạn gửi mình nhé: `;
 /**
  * Các lời nhắc kèm theo kết quả tool_result
  */
@@ -119,7 +119,10 @@ export const TOOL_RESULT_HINTS = {
 export const OUTPUT_FORMAT_HINTS = {
   planMode: `[Yêu cầu đầu ra - Plan Mode]: Đang ở chế độ Plan Mode. Nếu cần mình chốt phương án kỹ thuật, hãy gọi request_user_input khi công cụ này có trong inventory. Nếu cần khảo sát thêm, chỉ sử dụng công cụ đọc hoặc tìm kiếm đang thực sự xuất hiện trong danh sách AVAILABLE TOOLS của lượt hiện tại. Nếu đã đủ thông tin, bạn xuất bản kế hoạch hoàn chỉnh theo đúng response protocol bằng tiếng Việt giúp mình nha.`,
   implementPlan: `[Yêu cầu đầu ra]: Kế hoạch đã duyệt rồi. Bạn xuất ngay khối công cụ tạo hoặc sửa file (dùng apply_patch) tương ứng với bước đầu tiên để triển khai code trực tiếp nhé.`,
-  default: `[Yêu cầu đầu ra]: Bạn xuất ngay khối công cụ tương ứng để script trên máy mình thực thi trực tiếp trên dự án thay vì chỉ viết hướng dẫn văn bản nhé.`,
+  default: `[Yêu cầu đầu ra]: Bạn xuất ngay khối công cụ tương ứng để script trên máy mình thực thi trực tiếp trên dự án thay vì chỉ viết hướng dẫn văn bản nhé. Kết quả thực thi công cụ nằm trong thẻ tool_result bên dưới hoặc không nói gì thì là thành công
+nếu cần làm tiếp với task nhiều bước, nên đặt trong cặp thẻ step_note note  thật ngắn (Mục tiêu / Tiến độ / Bước trước / Bước này) ngay trên cặp thẻ tool_call hoặc custom_tool_call name="apply_patch" trong webResponse.
+- Đã hoàn tất: trả lời Markdown (kèm link [tên_file](đường_dẫn)) trong cặp thẻ webResponse
+`,
 };
 
 /**
@@ -133,10 +136,7 @@ Bạn quan sát trực tiếp hình ảnh đính kèm để phân tích giao di�
  * Lời nhắc định dạng đầu ra chốt hạ súc tích ở cuối prompt.
  */
 export function buildShortOutputFormatAnchor(): string {
-  return `---
-Nhắc nhanh: bọc toàn bộ trong 1 codeblock chứa đúng 1 cặp thẻ webResponse (thẻ trên dòng riêng).
-- Cần chạy lệnh/sửa file: đừng bảo mình tự chạy lệnh — xuất thẳng tool_call: {"name":"exec_command","arguments":{"cmd":"..."}}.
-- Chỉ viết câu trả lời Markdown trong cặp thẻ webResponse ở lượt cuối khi xong hết lệnh.`;
+  return `để mình có thể copy và đưa vào script thì bạn trả lời về nhớ bọc toàn bộ trong 1 codeblock chứa đúng 1 cặp thẻ webResponse.`;
 }
 
 export const SHORT_OUTPUT_FORMAT_ANCHOR = buildShortOutputFormatAnchor();
