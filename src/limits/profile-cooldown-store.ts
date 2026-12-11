@@ -96,29 +96,57 @@ function parseClockTime(
   return { hour, minute };
 }
 
-function parseAbsoluteResetDelayMs(message: string, nowMs: number): number | null {
-  const dayMonthTimeMatch =
-    /(?:resets?|đặt\s+lại)\s+(?:on\s+|at\s+|vào\s+)?(\d{1,2})\s+([a-z]{3,9})[,\s]+(?:at\s+|lúc\s+)?(\d{1,2}):(\d{2})(?:\s*(am|pm))?/i.exec(
+function parseAbsoluteResetAtMs(message: string, nowMs: number): number | null {
+  const vnDayMonthTimeMatch =
+    /(?:đặt\s+lại)\s+(?:vào\s+)?(\d{1,2})\s+thg\s+(\d{1,2})[,\s]+(?:lúc\s+)?(\d{1,2}):(\d{2})(?:\s*(am|pm))?/i.exec(
       message,
     );
-  const monthDayTimeMatch = !dayMonthTimeMatch
+  const dayMonthTimeMatch =
+    !vnDayMonthTimeMatch
+      ? /(?:resets?|đặt\s+lại)\s+(?:on\s+|at\s+|vào\s+)?(\d{1,2})\s+([a-z]{3,9})[,\s]+(?:at\s+|lúc\s+)?(\d{1,2}):(\d{2})(?:\s*(am|pm))?/i.exec(
+          message,
+        )
+      : null;
+  const monthDayTimeMatch = !vnDayMonthTimeMatch && !dayMonthTimeMatch
     ? /(?:resets?|đặt\s+lại)\s+(?:on\s+|at\s+|vào\s+)?([a-z]{3,9})\s+(\d{1,2})[,\s]+(?:at\s+|lúc\s+)?(\d{1,2}):(\d{2})(?:\s*(am|pm))?/i.exec(
         message,
       )
     : null;
 
-  if (dayMonthTimeMatch || monthDayTimeMatch) {
-    const dayRaw = dayMonthTimeMatch ? dayMonthTimeMatch[1]! : monthDayTimeMatch![2]!;
-    const monthRaw = dayMonthTimeMatch ? dayMonthTimeMatch[2]! : monthDayTimeMatch![1]!;
-    const hourRaw = dayMonthTimeMatch ? dayMonthTimeMatch[3]! : monthDayTimeMatch![3]!;
-    const minuteRaw = dayMonthTimeMatch ? dayMonthTimeMatch[4]! : monthDayTimeMatch![4]!;
-    const meridiemRaw = dayMonthTimeMatch ? dayMonthTimeMatch[5] : monthDayTimeMatch![5];
+  if (vnDayMonthTimeMatch || dayMonthTimeMatch || monthDayTimeMatch) {
+    const dayRaw = vnDayMonthTimeMatch
+      ? vnDayMonthTimeMatch[1]!
+      : dayMonthTimeMatch
+        ? dayMonthTimeMatch[1]!
+        : monthDayTimeMatch![2]!;
+    const monthIndex = vnDayMonthTimeMatch
+      ? Number.parseInt(vnDayMonthTimeMatch[2]!, 10) - 1
+      : MONTH_INDEX_BY_TOKEN[
+          (dayMonthTimeMatch ? dayMonthTimeMatch[2]! : monthDayTimeMatch![1]!).toLowerCase()
+        ];
+    const hourRaw = vnDayMonthTimeMatch
+      ? vnDayMonthTimeMatch[3]!
+      : dayMonthTimeMatch
+        ? dayMonthTimeMatch[3]!
+        : monthDayTimeMatch![3]!;
+    const minuteRaw = vnDayMonthTimeMatch
+      ? vnDayMonthTimeMatch[4]!
+      : dayMonthTimeMatch
+        ? dayMonthTimeMatch[4]!
+        : monthDayTimeMatch![4]!;
+    const meridiemRaw = vnDayMonthTimeMatch
+      ? vnDayMonthTimeMatch[5]
+      : dayMonthTimeMatch
+        ? dayMonthTimeMatch[5]
+        : monthDayTimeMatch![5];
 
-    const monthIndex = MONTH_INDEX_BY_TOKEN[monthRaw.toLowerCase()];
     const day = Number.parseInt(dayRaw, 10);
     const clock = parseClockTime(hourRaw, minuteRaw, meridiemRaw);
     if (
       monthIndex !== undefined &&
+      Number.isFinite(monthIndex) &&
+      monthIndex >= 0 &&
+      monthIndex <= 11 &&
       Number.isFinite(day) &&
       day >= 1 &&
       day <= 31 &&
@@ -140,7 +168,7 @@ function parseAbsoluteResetDelayMs(message: string, nowMs: number): number | nul
         }
         const diffMs = target.getTime() - nowMs;
         if (diffMs > 0) {
-          return clampCooldownDelayMs(diffMs);
+          return target.getTime();
         }
       }
     }
@@ -164,12 +192,34 @@ function parseAbsoluteResetDelayMs(message: string, nowMs: number): number | nul
       }
       const diffMs = target.getTime() - nowMs;
       if (diffMs > 0) {
-        return clampCooldownDelayMs(diffMs);
+        return target.getTime();
       }
     }
   }
 
   return null;
+}
+
+function parseAbsoluteResetDelayMs(message: string, nowMs: number): number | null {
+  const resetAtMs = parseAbsoluteResetAtMs(message, nowMs);
+  if (resetAtMs === null) return null;
+  const diffMs = resetAtMs - nowMs;
+  return diffMs > 0 ? clampCooldownDelayMs(diffMs) : null;
+}
+
+/**
+ * Trích xuất mốc thời gian reset tuyệt đối (epoch ms) từ chuỗi `resetText` của provider
+ * mà không bị giới hạn trần 48h của cooldown ngắn hạn (phù hợp cả Weekly limit).
+ */
+export function parseQuotaResetAtMs(
+  message: string,
+  nowMs = Date.now(),
+): number | null {
+  if (!message) return null;
+  const absoluteResetAtMs = parseAbsoluteResetAtMs(message, nowMs);
+  if (absoluteResetAtMs !== null) return absoluteResetAtMs;
+  const relativeDelayMs = parseQuotaResetDelayMs(message, -1, nowMs);
+  return relativeDelayMs > 0 ? nowMs + relativeDelayMs : null;
 }
 
 /**

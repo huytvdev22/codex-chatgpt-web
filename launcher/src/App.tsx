@@ -828,9 +828,20 @@ function BrowserSurface({
         return entry?.status !== "exhausted";
       }) ?? null
     : null;
-  const activeExhaustedDetail =
+  const activeExhaustedBuckets =
     activeProviderLimitEntry?.status === "exhausted"
-      ? activeProviderLimitEntry.buckets
+      ? (() => {
+          const exhausted = activeProviderLimitEntry.buckets.filter(
+            (bucket) =>
+              bucket.severity === "exhausted" ||
+              (typeof bucket.percentUsed === "number" && bucket.percentUsed >= 100),
+          );
+          return exhausted.length > 0 ? exhausted : activeProviderLimitEntry.buckets;
+        })()
+      : [];
+  const activeExhaustedDetail =
+    activeExhaustedBuckets.length > 0
+      ? activeExhaustedBuckets
           .map((bucket) =>
             bucket.resetText ? `${bucket.label} (${bucket.resetText})` : bucket.label,
           )
@@ -1138,7 +1149,13 @@ function BrowserSurface({
                   className="profile-switcher-select"
                   disabled={profileControlLocked}
                   onChange={(event) => void switchProfile(event.target.value)}
-                  title="Switch account profile"
+                  title={[
+                    activeProfile?.name || activeProfileId,
+                    activeProfile?.authenticated ? copy.signedIn : null,
+                    activeProviderAlertLabel,
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")}
                   value={activeProfileId}
                 >
                   {profiles.map((profile) => {

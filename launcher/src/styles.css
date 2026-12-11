@@ -789,7 +789,7 @@ code {
 .provider-switcher-select,
 .profile-switcher-select {
   height: 24px;
-  max-width: 150px;
+  max-width: 210px;
   padding: 0 8px;
   border: 1px solid transparent;
   border-radius: calc(var(--radius-sm) - 2px);

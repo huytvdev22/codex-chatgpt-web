@@ -8,9 +8,11 @@ import {
 } from "../launcher-browser-host";
 import {
   buildLimitEntryKey,
+  DEFAULT_QUOTA_COOLDOWN_MS,
   DEFAULT_LIMIT_WARNING_THRESHOLD_PERCENT,
   formatResetRemainingText,
   LimitStore,
+  parseQuotaResetAtMs,
   ProfileCooldownStore,
   ProfileQuotaCycleStore,
   toLauncherProviderId,
@@ -48,6 +50,51 @@ export interface RefreshLimitsOutcome {
 
 function supportKindForProvider(providerId: string): LimitSupportKind {
   return SUPPORTED_LIMIT_PROVIDERS.has(providerId) ? "supported" : "unsupported";
+}
+
+function resolveBucketResetAtMs(
+  bucket: ProviderLimitBucket,
+  checkedAtMs: number,
+): number {
+  if (bucket.resetAt) {
+    const parsed = Date.parse(bucket.resetAt);
+    if (Number.isFinite(parsed)) {
+      return parsed;
+    }
+  }
+  if (bucket.resetText && Number.isFinite(checkedAtMs)) {
+    const parsedFromText = parseQuotaResetAtMs(bucket.resetText, checkedAtMs);
+    if (parsedFromText !== null) {
+      return parsedFromText;
+    }
+  }
+  if (Number.isFinite(checkedAtMs)) {
+    return checkedAtMs + DEFAULT_QUOTA_COOLDOWN_MS;
+  }
+  return Number.NaN;
+}
+
+function isStoredExhaustedRecordExpired(
+  record: StoredProfileLimitRecord,
+  nowMs: number,
+): boolean {
+  if (record.status !== "exhausted") return false;
+  const checkedAtMs = record.checkedAt ? Date.parse(record.checkedAt) : Number.NaN;
+  const exhaustedBuckets = record.buckets.filter(
+    (bucket) =>
+      bucket.severity === "exhausted" ||
+      (typeof bucket.percentUsed === "number" && bucket.percentUsed >= 100),
+  );
+  if (exhaustedBuckets.length > 0) {
+    return exhaustedBuckets.every((bucket) => {
+      const resetAtMs = resolveBucketResetAtMs(bucket, checkedAtMs);
+      return Number.isFinite(resetAtMs) && resetAtMs <= nowMs;
+    });
+  }
+  return (
+    Number.isFinite(checkedAtMs) &&
+    checkedAtMs + DEFAULT_QUOTA_COOLDOWN_MS <= nowMs
+  );
 }
 
 function classifyErrorToStatus(
@@ -329,6 +376,37 @@ export class LimitManagementService {
           ...cycleUsagePatch,
           rawSummary: null,
           checkedAt: null,
+          lastError: null,
+        };
+      }
+
+      if (
+        !(fromDescriptor && !profile.authenticated) &&
+        isStoredExhaustedRecordExpired(cached, nowMs)
+      ) {
+        if (cached.sourceKind === "dom-fallback") {
+          this.limitStore.clearPassiveExhaustedIfExpired(
+            profile.providerId,
+            profile.profileId,
+          );
+        }
+        return {
+          providerId: profile.providerId,
+          profileId: profile.profileId,
+          profileName: profile.profileName,
+          isActive: profile.isActive,
+          authenticated: profile.authenticated,
+          support,
+          status: "unchecked",
+          planName: cached.planName,
+          sourceUrl: cached.sourceUrl,
+          sourceKind: cached.sourceKind,
+          scopeNote: cached.scopeNote,
+          providerUpdatedText: null,
+          buckets: [],
+          ...cycleUsagePatch,
+          rawSummary: "Previous limit window has reset. Refresh to check current usage.",
+          checkedAt: cached.checkedAt,
           lastError: null,
         };
       }

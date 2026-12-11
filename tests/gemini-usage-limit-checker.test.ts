@@ -142,4 +142,68 @@ describe("Gemini Usage Limit Checker & Parsers", () => {
     expect(res.status).toBe("signed_out");
     expect(res.buckets).toEqual([]);
   });
+
+  test("parseGeminiUsageDomSnapshot điền resetAt ISO từ resetText tiếng Anh và tiếng Việt (kể cả Weekly > 48h)", () => {
+    const nowMs = new Date(2026, 11, 10, 18, 0, 0, 0).getTime(); // 10 Dec 2026 18:00 local
+    const enResult = parseGeminiUsageDomSnapshot(
+      {
+        url: GEMINI_USAGE_URL,
+        title: "Usage",
+        planBadge: "PRO",
+        updatedText: "Updated 1 minute ago",
+        items: [
+          {
+            testId: "current-usage",
+            label: "Current usage",
+            percentText: "100% used",
+            cssWidthPercent: 100,
+            resetText: "Resets at 11:50 PM",
+            fullText: "Current usage\n100% used\nResets at 11:50 PM",
+          },
+          {
+            testId: "weekly-usage",
+            label: "Weekly limit",
+            percentText: "7% used",
+            cssWidthPercent: 7,
+            resetText: "Resets Dec 15 at 5:50 PM",
+            fullText: "Weekly limit\n7% used\nResets Dec 15 at 5:50 PM",
+          },
+        ],
+        sectionText: "",
+      },
+      nowMs,
+    );
+
+    expect(enResult.buckets[0]?.resetAt).toBe(
+      new Date(2026, 11, 10, 23, 50, 0, 0).toISOString(),
+    );
+    expect(enResult.buckets[1]?.resetAt).toBe(
+      new Date(2026, 11, 15, 17, 50, 0, 0).toISOString(),
+    );
+
+    const vnResult = parseGeminiUsageDomSnapshot(
+      {
+        url: GEMINI_USAGE_URL,
+        title: "Cách sử dụng",
+        planBadge: "PRO",
+        updatedText: null,
+        items: [
+          {
+            testId: "weekly-usage",
+            label: "Hạn mức hằng tuần",
+            percentText: "100% đã sử dụng",
+            cssWidthPercent: 100,
+            resetText: "Đặt lại vào 15 thg 12 lúc 9:50",
+            fullText: "Hạn mức hằng tuần\n100% đã sử dụng\nĐặt lại vào 15 thg 12 lúc 9:50",
+          },
+        ],
+        sectionText: "",
+      },
+      nowMs,
+    );
+
+    expect(vnResult.buckets[0]?.resetAt).toBe(
+      new Date(2026, 11, 15, 9, 50, 0, 0).toISOString(),
+    );
+  });
 });

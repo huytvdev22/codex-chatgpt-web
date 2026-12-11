@@ -294,4 +294,117 @@ describe("LimitStore, LimitManagementService & AdminController Limits API", () =
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  test("LimitManagementService.getSnapshot() tự hạ exhausted đã quá resetAt/resetText về unchecked", () => {
+    const dir = mkdtempSync(join(tmpdir(), "limit-stale-exhausted-"));
+    try {
+      const store = new LimitStore(join(dir, "provider-limits.json"));
+      const pastCheckedAt = new Date(Date.now() - 8 * 60 * 60 * 1000).toISOString();
+      const pastResetAt = new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString();
+      const futureResetAt = new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString();
+
+      store.saveCheckResult({
+        providerId: "gemini",
+        profileId: "expired_profile",
+        profileName: "Expired",
+        checkedAt: pastCheckedAt,
+        result: {
+          status: "exhausted",
+          planName: "Gemini Pro",
+          sourceUrl: "https://gemini.google.com/usage",
+          sourceKind: "dom",
+          scopeNote: null,
+          providerUpdatedText: "Updated 1 minute ago",
+          buckets: [
+            {
+              id: "current-usage",
+              label: "Current usage",
+              percentUsed: 100,
+              usedText: "100% used",
+              remainingText: "0% left",
+              resetAt: pastResetAt,
+              resetText: "Resets at 11:50 PM",
+              severity: "exhausted",
+            },
+            {
+              id: "weekly-usage",
+              label: "Weekly limit",
+              percentUsed: 7,
+              usedText: "7% used",
+              remainingText: "93% left",
+              resetAt: futureResetAt,
+              resetText: "Resets Dec 15 at 5:50 PM",
+              severity: "ok",
+            },
+          ],
+          rawSummary: null,
+          lastError: null,
+        },
+      });
+
+      store.saveCheckResult({
+        providerId: "gemini",
+        profileId: "active_exhausted",
+        profileName: "Active",
+        checkedAt: new Date().toISOString(),
+        result: {
+          status: "exhausted",
+          planName: "Gemini Pro",
+          sourceUrl: "https://gemini.google.com/usage",
+          sourceKind: "dom",
+          scopeNote: null,
+          providerUpdatedText: "Updated 1 minute ago",
+          buckets: [
+            {
+              id: "current-usage",
+              label: "Current usage",
+              percentUsed: 100,
+              usedText: "100% used",
+              remainingText: "0% left",
+              resetAt: futureResetAt,
+              resetText: "Resets at 11:50 PM",
+              severity: "exhausted",
+            },
+          ],
+          rawSummary: null,
+          lastError: null,
+        },
+      });
+
+      const descriptor = {
+        provider: "gemini",
+        providerProfiles: {
+          gemini: {
+            activeProfileId: "expired_profile",
+            profiles: [
+              { id: "expired_profile", name: "Expired", authenticated: true },
+              { id: "active_exhausted", name: "Active", authenticated: true },
+            ],
+          },
+        },
+      } as unknown as LauncherBrowserHostDescriptor;
+
+      const service = new LimitManagementService(
+        store,
+        ModelRegistry.getInstance(),
+        new AdapterRegistry([]),
+        () => descriptor,
+      );
+
+      const snapshot = service.getSnapshot();
+      const expiredEntry = snapshot.entries.find(
+        (entry) => entry.providerId === "gemini" && entry.profileId === "expired_profile",
+      );
+      const activeEntry = snapshot.entries.find(
+        (entry) => entry.providerId === "gemini" && entry.profileId === "active_exhausted",
+      );
+
+      expect(expiredEntry?.status).toBe("unchecked");
+      expect(expiredEntry?.buckets).toEqual([]);
+      expect(activeEntry?.status).toBe("exhausted");
+      expect(activeEntry?.buckets).toHaveLength(1);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

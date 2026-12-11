@@ -4,7 +4,95 @@ const { writePrivateFileAtomic } = require("./atomic-file.cjs");
 
 const DEFAULT_WARNING_THRESHOLD_PERCENT = 80;
 const DEFAULT_CYCLE_WINDOW_MS = 24 * 60 * 60 * 1000;
+const DEFAULT_EXHAUSTED_STALE_MS = 6 * 60 * 60 * 1000;
 const SUPPORTED_LIMIT_PROVIDERS = new Set(["chatgpt", "gemini"]);
+const MONTH_INDEX_BY_TOKEN = {
+  jan: 0, january: 0, feb: 1, february: 1, mar: 2, march: 2,
+  apr: 3, april: 3, may: 4, jun: 5, june: 5, jul: 6, july: 6,
+  aug: 7, august: 7, sep: 8, sept: 8, september: 8,
+  oct: 9, october: 9, nov: 10, november: 10, dec: 11, december: 11,
+};
+
+function parseOfflineClockTime(hourRaw, minuteRaw, meridiemRaw) {
+  let hour = Number.parseInt(hourRaw, 10);
+  const minute = Number.parseInt(minuteRaw, 10);
+  if (!Number.isFinite(hour) || !Number.isFinite(minute) || minute < 0 || minute > 59) {
+    return null;
+  }
+  if (meridiemRaw) {
+    const meridiem = meridiemRaw.toLowerCase();
+    if (hour < 1 || hour > 12) return null;
+    if (meridiem === "pm" && hour < 12) hour += 12;
+    if (meridiem === "am" && hour === 12) hour = 0;
+  } else if (hour < 0 || hour > 23) {
+    return null;
+  }
+  return { hour, minute };
+}
+
+function parseOfflineResetAtMs(resetText, baseMs) {
+  if (typeof resetText !== "string" || !resetText.trim() || !Number.isFinite(baseMs)) {
+    return null;
+  }
+  const vnMatch = /(?:đặt\s+lại)\s+(?:vào\s+)?(\d{1,2})\s+thg\s+(\d{1,2})[,\s]+(?:lúc\s+)?(\d{1,2}):(\d{2})(?:\s*(am|pm))?/i.exec(resetText);
+  const dmMatch = !vnMatch
+    ? /(?:resets?|đặt\s+lại)\s+(?:on\s+|at\s+|vào\s+)?(\d{1,2})\s+([a-z]{3,9})[,\s]+(?:at\s+|lúc\s+)?(\d{1,2}):(\d{2})(?:\s*(am|pm))?/i.exec(resetText)
+    : null;
+  const mdMatch = !vnMatch && !dmMatch
+    ? /(?:resets?|đặt\s+lại)\s+(?:on\s+|at\s+|vào\s+)?([a-z]{3,9})\s+(\d{1,2})[,\s]+(?:at\s+|lúc\s+)?(\d{1,2}):(\d{2})(?:\s*(am|pm))?/i.exec(resetText)
+    : null;
+  if (vnMatch || dmMatch || mdMatch) {
+    const day = Number.parseInt(vnMatch ? vnMatch[1] : dmMatch ? dmMatch[1] : mdMatch[2], 10);
+    const monthIndex = vnMatch
+      ? Number.parseInt(vnMatch[2], 10) - 1
+      : MONTH_INDEX_BY_TOKEN[(dmMatch ? dmMatch[2] : mdMatch[1]).toLowerCase()];
+    const clock = parseOfflineClockTime(
+      vnMatch ? vnMatch[3] : dmMatch ? dmMatch[3] : mdMatch[3],
+      vnMatch ? vnMatch[4] : dmMatch ? dmMatch[4] : mdMatch[4],
+      vnMatch ? vnMatch[5] : dmMatch ? dmMatch[5] : mdMatch[5],
+    );
+    if (monthIndex >= 0 && monthIndex <= 11 && day >= 1 && day <= 31 && clock) {
+      const baseDate = new Date(baseMs);
+      const target = new Date(baseDate.getFullYear(), monthIndex, day, clock.hour, clock.minute, 0, 0);
+      if (target.getMonth() === monthIndex && target.getDate() === day) {
+        if (target.getTime() < baseMs - 12 * 60 * 60 * 1000) {
+          target.setFullYear(baseDate.getFullYear() + 1);
+        }
+        if (target.getTime() > baseMs) return target.getTime();
+      }
+    }
+  }
+  const timeOnly = /(?:resets?\s+at|đặt\s+lại\s+(?:vào\s+)?lúc)\s+(\d{1,2}):(\d{2})(?:\s*(am|pm))?/i.exec(resetText);
+  if (timeOnly) {
+    const clock = parseOfflineClockTime(timeOnly[1], timeOnly[2], timeOnly[3]);
+    if (clock) {
+      const target = new Date(baseMs);
+      target.setHours(clock.hour, clock.minute, 0, 0);
+      if (target.getTime() <= baseMs) target.setDate(target.getDate() + 1);
+      if (target.getTime() > baseMs) return target.getTime();
+    }
+  }
+  return null;
+}
+
+function isOfflineExhaustedExpired(cached, nowMs) {
+  if (!cached || cached.status !== "exhausted") return false;
+  const checkedAtMs = typeof cached.checkedAt === "string" ? Date.parse(cached.checkedAt) : NaN;
+  const buckets = Array.isArray(cached.buckets) ? cached.buckets : [];
+  const exhaustedBuckets = buckets.filter(
+    (b) => b && (b.severity === "exhausted" || (typeof b.percentUsed === "number" && b.percentUsed >= 100)),
+  );
+  if (exhaustedBuckets.length > 0) {
+    return exhaustedBuckets.every((bucket) => {
+      const resetAtMs = typeof bucket.resetAt === "string" && Number.isFinite(Date.parse(bucket.resetAt))
+        ? Date.parse(bucket.resetAt)
+        : parseOfflineResetAtMs(bucket.resetText, checkedAtMs)
+          ?? (Number.isFinite(checkedAtMs) ? checkedAtMs + DEFAULT_EXHAUSTED_STALE_MS : NaN);
+      return Number.isFinite(resetAtMs) && resetAtMs <= nowMs;
+    });
+  }
+  return Number.isFinite(checkedAtMs) && checkedAtMs + DEFAULT_EXHAUSTED_STALE_MS <= nowMs;
+}
 
 function toRuntimeProviderId(providerId) {
   const clean = typeof providerId === "string" ? providerId.trim().toLowerCase() : "";
@@ -214,6 +302,29 @@ function buildOfflineLimitsSnapshot(filePath, providersList = []) {
           ...cycleUsagePatch,
           rawSummary: null,
           checkedAt: null,
+          lastError: null,
+        });
+        continue;
+      }
+
+      if (profile.authenticated && isOfflineExhaustedExpired(cached, nowMs)) {
+        entries.push({
+          providerId: group.runtimeId,
+          profileId: profile.id,
+          profileName: profile.name,
+          isActive: profile.isActive,
+          authenticated: profile.authenticated,
+          support,
+          status: "unchecked",
+          planName: cached.planName ?? null,
+          sourceUrl: cached.sourceUrl ?? null,
+          sourceKind: cached.sourceKind ?? null,
+          scopeNote: cached.scopeNote ?? null,
+          providerUpdatedText: null,
+          buckets: [],
+          ...cycleUsagePatch,
+          rawSummary: "Previous limit window has reset. Refresh to check current usage.",
+          checkedAt: cached.checkedAt ?? null,
           lastError: null,
         });
         continue;
