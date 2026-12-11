@@ -100,9 +100,9 @@ Bản kế hoạch bạn vừa lên rất chi tiết và hợp lý, mình duyệ
 /**
  * Lời nhắc thực thi công cụ trong quá trình trao đổi để AI tập trung vào kết quả <tool_result>
  */
-export const TOOL_REMINDER_PROMPT = `Kết quả thực thi công cụ nằm trong thẻ \`<tool_result>\` bên dưới (mã thoát \`0\` hoặc output trống nghĩa là lệnh vừa chạy thành công).
-- Cần bước tiếp: với task nhiều bước, nên đặt 1 khối \`<step_note>\` thật ngắn (Mục tiêu / Tiến độ / Bước trước / Bước này) ngay trên \`<tool_call>\` hoặc \`<custom_tool_call name="apply_patch">\` (mỗi lượt 1 file) trong \`<webResponse>\`.
-- Đã hoàn tất: trả lời Markdown (kèm link [tên_file](đường_dẫn)) trong \`<webResponse>\`.`;
+export const TOOL_REMINDER_PROMPT = `Kết quả thực thi công cụ nằm trong thẻ tool_result bên dưới hoặc không nói gì thì là thành công
+nếu cần làm tiếp với task nhiều bước, nên đặt trong cặp thẻ step_note note  thật ngắn (Mục tiêu / Tiến độ / Bước trước / Bước này) ngay trên cặp thẻ tool_call hoặc custom_tool_call name="apply_patch" trong webResponse.
+- Đã hoàn tất: trả lời Markdown (kèm link [tên_file](đường_dẫn)) trong cặp thẻ webResponse`;
 
 /**
  * Các lời nhắc kèm theo kết quả tool_result
@@ -110,7 +110,7 @@ export const TOOL_REMINDER_PROMPT = `Kết quả thực thi công cụ nằm tro
 export const TOOL_RESULT_HINTS = {
   planMode: `Sau khi nhận được kết quả công cụ trên, bạn phân tích kỹ giúp mình nhé. Lưu ý là tụi mình đang ở CHẾ ĐỘ LẬP KẾ HOẠCH (PLAN MODE) nên chưa sửa code (chưa dùng apply_patch/write_file). Nếu cần hỏi ý kiến mình về các phương án thiết kế, hãy gọi request_user_input. Nếu đã đủ thông tin, bạn xuất bản kế hoạch bọc trong thẻ <webResponse><proposed_plan>...</proposed_plan></webResponse> bằng tiếng Việt để mình duyệt nhé.`,
   implementPlan: `Sau khi nhận được kết quả công cụ trên, bạn xem kỹ nhé (mã thoát 0 hoặc output trống nghĩa là bước vừa rồi đã thành công). Kế hoạch đã duyệt rồi, bạn tiếp tục bước kế tiếp bằng <custom_tool_call name="apply_patch"> (mỗi lượt 1 file) hoặc exec_command để chạy test nha.`,
-  default: `Sau khi nhận được kết quả công cụ trên, bạn xem kỹ nhé (mã thoát 0 hoặc output trống nghĩa là bước vừa rồi đã thành công). Nếu cần làm tiếp bước khác, bạn cứ xuất khối công cụ mới (nhớ dùng apply_patch khi tạo/sửa file hoặc exec_command để chạy lệnh). Nếu đã xong toàn bộ nhiệm vụ, bạn trả lời kết luận cho mình nhé.`,
+  default: `nếu cần làm gì tiếp cứ trả lời đúng format đã thống nhất là script của mình sẽ tự thực thi trên máy của mình và gửi kết quả lại bạn nhé, việc bạn đang làm giống như việc gửi lệnh cho mình copy ấy , kkk, cứ giúp mình bình thường nhé, cảm ơn bạn.`,
 };
 
 /**
