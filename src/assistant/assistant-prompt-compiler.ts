@@ -3,6 +3,7 @@ import type { CodexParsedRequest } from "../types";
 import type { NormalizedCodexRequest } from "../adapters/web/normalization/canonical-types";
 import { sanitizeCodexBoilerplate } from "../adapters/web/normalization/instruction-sanitizer";
 import {
+  formatTrailingToolResultsSection,
   isApplyPatchVerificationError,
   isStructuredJsonOutputTurn,
   isToolResultError,
@@ -229,7 +230,7 @@ export class AssistantPromptCompiler {
               : h.content;
           line =
             h.callId && h.callId.trim().length > 0
-              ? `kết quả chạy lệnh nhé tool_result id="${h.callId}">\n${compactOutput}\n\n\n`
+              ? `Kết quả lệnh trước đó:\n${compactOutput}`
               : `Ngữ cảnh hiện tại:\n${compactOutput}`;
         }
         if (!line) continue;
@@ -250,16 +251,9 @@ export class AssistantPromptCompiler {
       }
     }
 
-    let toolResultsText = "";
-    if (hasToolResults) {
-      const blocks = normalized.trailingToolResults.map((res) => {
-        const body = res.output.startsWith("```")
-          ? res.output
-          : `\`\`\`\n${res.output}\n\`\`\``;
-        return `kết quả chạy lệnh của bạn: "${res.callId}">\n${body}\n\n`;
-      });
-      toolResultsText = blocks.join("\n\n");
-    }
+    const toolResultsText = hasToolResults
+      ? formatTrailingToolResultsSection(normalized.trailingToolResults)
+      : "";
 
     const userInstructionText =
       (input.includeUserInstruction ?? true) && normalized.latestUserInstruction

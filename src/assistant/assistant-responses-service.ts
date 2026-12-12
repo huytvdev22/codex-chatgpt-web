@@ -679,6 +679,7 @@ export class AssistantResponsesService {
               attemptPrompt = buildAssistantFormatRetryPrompt({
                 code: jsonRes.code,
                 message: jsonRes.message,
+                attempt: formatRetryCount - 1,
                 outputFormat: structuredFormat,
               });
               continue;
@@ -741,6 +742,7 @@ export class AssistantResponsesService {
               attemptPrompt = buildAssistantFormatRetryPrompt({
                 code: validated.code,
                 message: validated.message,
+                attempt: formatRetryCount - 1,
                 schemaHint,
               });
               continue;
@@ -772,6 +774,7 @@ export class AssistantResponsesService {
             attemptPrompt = buildAssistantFormatRetryPrompt({
               code: parsedResp.code,
               message: parsedResp.message,
+              attempt: formatRetryCount - 1,
             });
             continue;
           }

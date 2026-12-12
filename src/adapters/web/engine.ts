@@ -970,7 +970,7 @@ export class WebTurnEngine {
                 `[${this.definition.logPrefix}] [Format Error] Lỗi giao thức (${result.code}): ${result.message}`,
               );
             },
-            resolveRetryPrompt: result => {
+            resolveRetryPrompt: (result, context) => {
               if (structuredOutputFormat) return undefined;
               if (
                 result.code !== "UNKNOWN_TOOL" &&
@@ -991,6 +991,7 @@ export class WebTurnEngine {
               const baseRetry = buildFormatRetryPrompt({
                 code: result.code,
                 message: result.message,
+                attempt: context.attempt,
                 outputFormat: structuredOutputFormat,
               });
               return schemaHint ? `${baseRetry}\n\n${schemaHint}` : baseRetry;

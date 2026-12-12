@@ -1,6 +1,8 @@
 import { SafeCommandGuard } from "../tools/safe-command-guard";
+import { isWebCannedRefusal } from "./canned-refusal-detector";
 
 export type WebProtocolErrorCode =
+  | "CANNED_REFUSAL"
   | "MISSING_TRANSPORT_FENCE"
   | "MISSING_RESPONSE_ENVELOPE"
   | "MULTIPLE_RESPONSE_ENVELOPES"
@@ -1036,6 +1038,14 @@ export function parseStrictWebResponse(rawResponse: string): StrictWebResponseRe
       );
     }
 
+    if (isWebCannedRefusal(framed)) {
+      return protocolError(
+        rawResponse,
+        "CANNED_REFUSAL",
+        "Hệ thống lọc tự động của Web AI vừa trả về câu từ chối mẫu (canned refusal) thay vì xử lý yêu cầu.",
+      );
+    }
+
     if (!hasTransportFence) {
       return protocolError(
         rawResponse,
@@ -1043,7 +1053,7 @@ export function parseStrictWebResponse(rawResponse: string): StrictWebResponseRe
         [
           "Final answer của AI không được bọc trọn trong đúng một khối 4-backtick markdown.",
           "Final answer được phép bỏ webResponse envelope nhưng transport wrapper vẫn là bắt buộc.",
-          "Hãy phát lại nguyên phản hồi vừa bị từ chối theo dạng:",
+          "Hãy gửi lại trọn vẹn nội dung câu trả lời theo dạng:",
           "````markdown",
           "... toàn bộ final answer Markdown ...",
           "````",

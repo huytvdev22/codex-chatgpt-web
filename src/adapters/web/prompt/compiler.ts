@@ -292,6 +292,34 @@ export function isToolResultError(result: {
   );
 }
 
+/**
+ * Định dạng gọn danh sách kết quả tool vừa chạy xong để tránh lặp boilerplate và mảnh thẻ rác.
+ */
+export function formatTrailingToolResultsSection(
+  results: readonly { toolName?: string; output: string }[],
+): string {
+  if (results.length === 0) return "";
+  if (results.length === 1) {
+    const res = results[0]!;
+    const content = res.output;
+    const safeBody = content.startsWith("```") ? content : `\`\`\`\n${content}\n\`\`\``;
+    const label = res.toolName
+      ? `Kết quả lệnh vừa chạy (${res.toolName}):`
+      : "Kết quả lệnh vừa chạy:";
+    return `${label}\n${safeBody}`;
+  }
+
+  const resultBlocks = results.map((res, idx) => {
+    const content = res.output;
+    const safeBody = content.startsWith("```") ? content : `\`\`\`\n${content}\n\`\`\``;
+    const label = res.toolName
+      ? `Kết quả #${idx + 1} (${res.toolName}):`
+      : `Kết quả #${idx + 1}:`;
+    return `${label}\n${safeBody}`;
+  });
+  return `Kết quả ${resultBlocks.length} lệnh vừa chạy:\n\n${resultBlocks.join("\n\n")}`;
+}
+
 export interface WebPromptCompilerOptions {
   assistantName?: string;
   maxPromptChars?: number;
@@ -408,7 +436,7 @@ export class WebPromptCompiler {
           // Chỉ bọc <tool_result> khi thực sự có callId; ngữ cảnh IDE mồ côi (callId rỗng)
           // đưa dạng văn bản thường để tránh model nghi ngờ fake tool injection ngay Turn 1.
           if (h.callId && h.callId.trim().length > 0) {
-            historyLines.push(`kết quả chạy lệnh nhé:" \n${h.content}\n\n`);
+            historyLines.push(`Kết quả lệnh trước đó:\n${h.content}`);
           } else {
             historyLines.push(`Ngữ cảnh hiện tại từ IDE của mình:\n${h.content}`);
           }
@@ -419,16 +447,9 @@ export class WebPromptCompiler {
       }
     }
 
-    let toolResultsText = "";
-    if (normalized.trailingToolResults.length > 0) {
-      const resultBlocks = normalized.trailingToolResults.map(res => {
-        const content = res.output;
-        const isFenced = content.startsWith("```");
-        const safeBody = isFenced ? content : `\`\`\`\n${content}\n\`\`\``;
-        return `kết quả chạy lệnh nhé: ">\n${safeBody}\n\n trên đây là kết qủa mình copy từ terminal ra gửi bạn đó bạn xem hộ mình xem có cần lấy thêm thông tin thì gửi mình lệnh để mình chạy xong copy gửi bạn nhé,;`;
-      });
-      toolResultsText = `Kết quả các lệnh vừa chạy xong:\n${resultBlocks.join("\n\n")}`;
-    }
+    const toolResultsText = formatTrailingToolResultsSection(
+      normalized.trailingToolResults,
+    );
 
     let userInstructionText = "";
     if (normalized.latestUserInstruction) {

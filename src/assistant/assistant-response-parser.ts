@@ -1,3 +1,4 @@
+import { isWebCannedRefusal } from "../adapters/web/protocol/canned-refusal-detector";
 import {
   parseStrictWebResponse,
   type StrictWebResponseResult,
@@ -393,6 +394,19 @@ export class AssistantResponseParser {
       return {
         parsed: this.mapStrictResult(strictResult, rawResponse),
         normalized: preparedForStrict,
+      };
+    }
+
+    if (isWebCannedRefusal(trimmedRaw)) {
+      return {
+        parsed: {
+          kind: "protocol_error",
+          code: "CANNED_REFUSAL",
+          message:
+            "Hệ thống lọc tự động của Web AI vừa trả về câu từ chối mẫu (canned refusal) thay vì xử lý yêu cầu.",
+          rawResponse,
+        },
+        normalized,
       };
     }
 

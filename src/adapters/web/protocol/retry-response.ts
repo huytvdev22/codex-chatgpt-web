@@ -70,6 +70,7 @@ export async function runWebProtocolRetry(
         buildFormatRetryPrompt({
           code: lastResult.code,
           message: lastResult.message,
+          attempt: context.attempt,
           outputFormat: options.outputFormat,
         });
     }
