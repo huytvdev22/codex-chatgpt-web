@@ -408,7 +408,7 @@ export class WebPromptCompiler {
           // Chỉ bọc <tool_result> khi thực sự có callId; ngữ cảnh IDE mồ côi (callId rỗng)
           // đưa dạng văn bản thường để tránh model nghi ngờ fake tool injection ngay Turn 1.
           if (h.callId && h.callId.trim().length > 0) {
-            historyLines.push(`kết quả chạy lệnh nhé:"${h.callId}" \n${h.content}\n\n`);
+            historyLines.push(`kết quả chạy lệnh nhé:" \n${h.content}\n\n`);
           } else {
             historyLines.push(`Ngữ cảnh hiện tại từ IDE của mình:\n${h.content}`);
           }
@@ -425,7 +425,7 @@ export class WebPromptCompiler {
         const content = res.output;
         const isFenced = content.startsWith("```");
         const safeBody = isFenced ? content : `\`\`\`\n${content}\n\`\`\``;
-        return `kết quả chạy lệnh nhé: tool_result id="${res.callId}">\n${safeBody}\n\n trên đây là kết q`;
+        return `kết quả chạy lệnh nhé: ">\n${safeBody}\n\n trên đây là kết qủa mình copy từ terminal ra gửi bạn đó bạn xem hộ mình xem có cần lấy thêm thông tin thì gửi mình lệnh để mình chạy xong copy gửi bạn nhé,;`;
       });
       toolResultsText = `Kết quả các lệnh vừa chạy xong:\n${resultBlocks.join("\n\n")}`;
     }
