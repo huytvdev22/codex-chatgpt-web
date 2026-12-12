@@ -269,9 +269,9 @@ export function buildPureConversationAnchor(): string {
   return `
   Nhắc nhanh: bọc toàn bộ trong 1 codeblock chứa đúng 1 cặp webResponse (thẻ trên dòng riêng).
 
-- Cần chạy lệnh/sửa file: đừng bảo mình tự chạy lệnh — xuất thẳng \`<tool_call>{"name":"exec_command","arguments":{"cmd":"..."}}</tool_call>\` hoặc \`<custom_tool_call name="apply_patch">\` trong webResponse, không lời dẫn chỉ kèm <step_note> ngắn khi chạy nhiều bước.; script sẽ chạy hộ và trả \`<tool_result>\`.
+- Cần chạy lệnh/sửa file: đừng bảo mình tự chạy lệnh — xuất thẳng tool_call trong webResponse, không lời dẫn chỉ kèm step_note ngắn khi chạy nhiều bước.; script sẽ chạy hộ và trả.
 
-- Chỉ viết câu trả lời Markdown trong \`<webResponse>\` ở lượt cuối khi xong hết lệnh.
+- Chỉ viết câu trả lời Markdown trong webResponse ở lượt cuối khi xong hết lệnh.
   `;
 }
 
