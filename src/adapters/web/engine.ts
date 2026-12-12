@@ -1059,11 +1059,11 @@ export class WebTurnEngine {
               ? "Các `<tool_call>` thực thi khác trong cùng tin nhắn vừa rồi chưa chạy — hãy gọi lại chúng sau khi xem schema dưới đây.\n\n"
               : "";
           roundPrompt = [
-            `<tool_result name="${INTERNAL_TOOL_DESCRIBE_NAME}">`,
-            "```json",
+            `mình gửi kết quả tool_resule nhé name="${INTERNAL_TOOL_DESCRIBE_NAME}"`,
+            "",
             JSON.stringify(lookupResult),
-            "```",
-            "</tool_result>",
+            "",
+            "",
             ...(mixedNotice ? [mixedNotice.trim()] : []),
             SHORT_OUTPUT_FORMAT_ANCHOR,
           ].join("\n\n");

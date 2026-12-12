@@ -91,20 +91,20 @@ export class AssistantPromptCompiler {
     const availableSkillsDigest =
       filteredSkills.length > 0
         ? createHash("sha256")
-            .update(
-              JSON.stringify(
-                filteredSkills.map((s) => ({ name: s.name, path: s.absolutePath })),
-              ),
-            )
-            .digest("hex")
-            .slice(0, 16)
+          .update(
+            JSON.stringify(
+              filteredSkills.map((s) => ({ name: s.name, path: s.absolutePath })),
+            ),
+          )
+          .digest("hex")
+          .slice(0, 16)
         : "";
     const selectedSkillsDigest =
       selectedSkills.length > 0
         ? createHash("sha256")
-            .update(JSON.stringify(selectedSkills))
-            .digest("hex")
-            .slice(0, 16)
+          .update(JSON.stringify(selectedSkills))
+          .digest("hex")
+          .slice(0, 16)
         : "";
     return {
       filteredSkills,
@@ -173,16 +173,16 @@ export class AssistantPromptCompiler {
 
     const toolCatalogText = isNewConversation
       ? assistantToolCatalogRenderer.renderInitialCatalog({
-          tools: normalized.activeCodingTools,
-          deferredNamespaces: normalized.deferredNamespaces,
-        })
+        tools: normalized.activeCodingTools,
+        deferredNamespaces: normalized.deferredNamespaces,
+      })
       : input.toolDelta
         ? assistantToolCatalogRenderer.renderToolDelta(input.toolDelta)
         : "";
 
     const environmentText =
       (input.includeEnvironment ?? (isNewConversation || !hasToolResults)) &&
-      normalized.environmentContext
+        normalized.environmentContext
         ? `Môi trường làm việc:\n${normalized.environmentContext}`
         : "";
 
@@ -204,10 +204,10 @@ export class AssistantPromptCompiler {
     const selectedSkillsText =
       (input.includeSelectedSkills ?? true) && selectedSkills.length > 0
         ? skillPromptBuilder.buildSelectedSkillsSection(
-            selectedSkills,
-            ASSISTANT_SKILLS_FILTER_SETTINGS,
-            { maxChars: Math.max(2_000, Math.floor(maxPromptChars * 0.35)) },
-          )
+          selectedSkills,
+          ASSISTANT_SKILLS_FILTER_SETTINGS,
+          { maxChars: Math.max(2_000, Math.floor(maxPromptChars * 0.35)) },
+        )
         : "";
 
     let priorHistoryText = "";
@@ -229,7 +229,7 @@ export class AssistantPromptCompiler {
               : h.content;
           line =
             h.callId && h.callId.trim().length > 0
-              ? `<tool_result id="${h.callId}">\n${compactOutput}\n</tool_result>`
+              ? `kết quả chạy lệnh nhé tool_result id="${h.callId}">\n${compactOutput}\n\n\n`
               : `Ngữ cảnh hiện tại:\n${compactOutput}`;
         }
         if (!line) continue;
@@ -256,7 +256,7 @@ export class AssistantPromptCompiler {
         const body = res.output.startsWith("```")
           ? res.output
           : `\`\`\`\n${res.output}\n\`\`\``;
-        return `<tool_result id="${res.callId}">\n${body}\n</tool_result>`;
+        return `kết quả chạy lệnh của bạn: "${res.callId}">\n${body}\n\n`;
       });
       toolResultsText = blocks.join("\n\n");
     }
