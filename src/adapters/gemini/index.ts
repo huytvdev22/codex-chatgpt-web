@@ -176,6 +176,7 @@ export class GeminiAdapter extends WebProviderAdapter {
         rethrowError: false,
         abortedTurnMessage: "Gemini turn aborted",
         maxPromptChars: 120_000,
+        reloadConversationOnCannedRefusal: true,
       },
       conversation: {
         resolveConversationKey: ({ parsed, incoming, turnTraceId }) => {
@@ -271,6 +272,7 @@ export class GeminiAdapter extends WebProviderAdapter {
           conversationKey,
           existingConversationId,
           launcherReused,
+          forceReloadConversation,
           isNewConversation,
           retain,
           attachments,
@@ -293,6 +295,7 @@ export class GeminiAdapter extends WebProviderAdapter {
             conversationKey,
             existingConversationId,
             launcherReused,
+            ...(forceReloadConversation ? { forceReloadConversation } : {}),
             isNewConversation: attempt === 0 ? isNewConversation : false,
             retain,
             heartbeat,

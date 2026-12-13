@@ -544,6 +544,7 @@ export class AssistantResponsesService {
 
     for (; ;) {
       let formatRetryCount = 0;
+      let forceReloadNextAttempt = false;
       let attemptPrompt = roundPrompt;
       let pendingDescribeCalls: StrictWebToolCall[] | undefined;
       let restartAfterFailover = false;
@@ -556,6 +557,8 @@ export class AssistantResponsesService {
           : null;
         finalGate = streamGate;
 
+        const forceReloadThisAttempt = forceReloadNextAttempt;
+        forceReloadNextAttempt = false;
         attemptPrompts.push(attemptPrompt);
         let turnResult!: Awaited<ReturnType<NonNullable<typeof adapter.runManagedTurn>>>;
         const releaseInFlight = this.failoverCoordinator.acquireInFlight(
@@ -577,6 +580,7 @@ export class AssistantResponsesService {
               retain: !isEphemeral,
               ...(currentProfileId ? { profileId: currentProfileId } : {}),
               attempt: attemptPrompts.length - 1,
+              ...(forceReloadThisAttempt ? { forceReloadConversation: true } : {}),
               streamIncremental: allowLiveStreaming,
               ...(streamGate
                 ? {
@@ -676,12 +680,26 @@ export class AssistantResponsesService {
           if (jsonRes.kind === "protocol_error") {
             if (formatRetryCount < MAX_FORMAT_RETRIES) {
               formatRetryCount += 1;
-              attemptPrompt = buildAssistantFormatRetryPrompt({
-                code: jsonRes.code,
-                message: jsonRes.message,
-                attempt: formatRetryCount - 1,
-                outputFormat: structuredFormat,
-              });
+              if (
+                jsonRes.code === "CANNED_REFUSAL" &&
+                effectiveProviderId === "gemini"
+              ) {
+                forceReloadNextAttempt = true;
+                await new Promise<void>((resolve) =>
+                  setTimeout(resolve, 1_500 + Math.floor(Math.random() * 1_001)),
+                );
+                if (abortSignal.aborted) {
+                  throw new DOMException("Assistant turn aborted", "AbortError");
+                }
+                attemptPrompt = roundPrompt;
+              } else {
+                attemptPrompt = buildAssistantFormatRetryPrompt({
+                  code: jsonRes.code,
+                  message: jsonRes.message,
+                  attempt: formatRetryCount - 1,
+                  outputFormat: structuredFormat,
+                });
+              }
               continue;
             }
             throw new Error(`Assistant structured output error: ${jsonRes.message}`);
@@ -771,11 +789,25 @@ export class AssistantResponsesService {
         if (parsedResp.kind === "protocol_error") {
           if (!streamGate?.hasStreamedText() && formatRetryCount < MAX_FORMAT_RETRIES) {
             formatRetryCount += 1;
-            attemptPrompt = buildAssistantFormatRetryPrompt({
-              code: parsedResp.code,
-              message: parsedResp.message,
-              attempt: formatRetryCount - 1,
-            });
+            if (
+              parsedResp.code === "CANNED_REFUSAL" &&
+              effectiveProviderId === "gemini"
+            ) {
+              forceReloadNextAttempt = true;
+              await new Promise<void>((resolve) =>
+                setTimeout(resolve, 1_500 + Math.floor(Math.random() * 1_001)),
+              );
+              if (abortSignal.aborted) {
+                throw new DOMException("Assistant turn aborted", "AbortError");
+              }
+              attemptPrompt = roundPrompt;
+            } else {
+              attemptPrompt = buildAssistantFormatRetryPrompt({
+                code: parsedResp.code,
+                message: parsedResp.message,
+                attempt: formatRetryCount - 1,
+              });
+            }
             continue;
           }
           throw new Error(`Assistant protocol error (${parsedResp.code}): ${parsedResp.message}`);

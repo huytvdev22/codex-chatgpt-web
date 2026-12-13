@@ -1,14 +1,60 @@
 import { describe, expect, test } from "bun:test";
+import type { Page } from "playwright-core";
+import { GeminiBrowserWorker } from "../src/adapters/gemini";
+import { WebTurnEngine, type WebProviderDefinition } from "../src/adapters/web";
 import { isWebCannedRefusal } from "../src/adapters/web/protocol/canned-refusal-detector";
 import { parseStrictWebResponse } from "../src/adapters/web/protocol/strict-response-parser";
 import { parseAndValidateJsonSchemaResponse } from "../src/adapters/web/protocol/json-schema-response";
 import { runWebProtocolRetry } from "../src/adapters/web/protocol/retry-response";
-import { buildFormatRetryPrompt } from "../src/adapters/web/prompt/templates";
+import {
+  OUTPUT_FORMAT_HINTS,
+  PLAN_SURVEY_CONTINUATION_PROMPT,
+  TOOL_REMINDER_PROMPT,
+  TOOL_RESULT_HINTS,
+  buildFormatRetryPrompt,
+  buildPureConversationAnchor,
+  buildShortOutputFormatAnchor,
+  buildUnifiedToolProtocol,
+} from "../src/adapters/web/prompt/templates";
 import { WebPromptCompiler } from "../src/adapters/web/prompt/compiler";
 import type { NormalizedCodexRequest } from "../src/adapters/web/normalization/canonical-types";
 import { AssistantPromptCompiler } from "../src/assistant/assistant-prompt-compiler";
 import { buildAssistantFormatRetryPrompt } from "../src/assistant/assistant-prompt-templates";
 import { AssistantResponseParser } from "../src/assistant/assistant-response-parser";
+import type { AdapterEvent, CodexParsedRequest } from "../src/types";
+
+class TestableGeminiWorker extends GeminiBrowserWorker {
+  public async callNavigate(
+    page: Page,
+    options: Parameters<GeminiBrowserWorker["navigate"]>[1],
+  ): Promise<void> {
+    return this.navigate(page, options);
+  }
+
+  public async callInsertPrompt(
+    page: Page,
+    promptText: string,
+    options: Parameters<GeminiBrowserWorker["insertPrompt"]>[2],
+  ): Promise<void> {
+    return this.insertPrompt(page, promptText, options);
+  }
+
+  public async callResolveConversationId(
+    page: Page,
+    options: Parameters<GeminiBrowserWorker["resolveConversationId"]>[1],
+  ): Promise<string | undefined> {
+    return this.resolveConversationId(page, options);
+  }
+
+  public getCapabilityPicker() {
+    return (this as unknown as {
+      capabilityPicker: {
+        clearCache: (page: Page) => void;
+        invalidateDocumentCache: (page: Page) => Promise<void>;
+      };
+    }).capabilityPicker;
+  }
+}
 
 function createMinimalNormalizedRequest(
   overrides: Partial<NormalizedCodexRequest> = {},
@@ -122,8 +168,10 @@ describe("Canned Refusal Detection & Neutral Recovery", () => {
       attempt: 0,
     });
     expect(retry0).not.toContain("phát lại nguyên phản hồi vừa bị từ chối");
+    expect(retry0).not.toContain("bộ lọc");
+    expect(retry0).not.toContain("hiểu nhầm");
     expect(retry0).not.toContain("<thought>");
-    expect(retry0).toContain("webResponse");
+    expect(retry0).toContain("<webResponse>...</webResponse>");
 
     const retry1 = buildFormatRetryPrompt({
       code: "CANNED_REFUSAL",
@@ -133,7 +181,7 @@ describe("Canned Refusal Detection & Neutral Recovery", () => {
     expect(retry1).not.toContain("bộ lọc");
     expect(retry1).not.toContain("từ chối");
     expect(retry1).not.toContain("<thought>");
-    expect(retry1).toContain("webResponse");
+    expect(retry1).toContain("<webResponse>...</webResponse>");
 
     const retryJson = buildFormatRetryPrompt({
       code: "CANNED_REFUSAL",
@@ -155,6 +203,8 @@ describe("Canned Refusal Detection & Neutral Recovery", () => {
       attempt: 0,
     });
     expect(assistantRetry0).not.toContain("phát lại nguyên phản hồi vừa bị từ chối");
+    expect(assistantRetry0).not.toContain("bộ lọc");
+    expect(assistantRetry0).not.toContain("hiểu nhầm");
     expect(assistantRetry0).toContain("Markdown");
 
     const assistantRetry1 = buildAssistantFormatRetryPrompt({
@@ -185,9 +235,228 @@ describe("Canned Refusal Detection & Neutral Recovery", () => {
 
     expect(result.kind).toBe("final_answer");
     expect(seenPrompts).toHaveLength(3);
-    expect(seenPrompts[1]).toContain("bộ lọc tự động vừa hiểu nhầm");
+    expect(seenPrompts[1]).not.toContain("bộ lọc");
+    expect(seenPrompts[1]).not.toContain("hiểu nhầm");
+    expect(seenPrompts[1]).toContain("<webResponse>...</webResponse>");
     expect(seenPrompts[2]).not.toContain("bộ lọc");
     expect(seenPrompts[2]).toContain("Mình chỉ cần bạn phân tích");
+  });
+
+  test("WebTurnEngine reload sạch và gửi lại nguyên văn prompt gốc khi CANNED_REFUSAL", async () => {
+    const events: AdapterEvent[] = [];
+    const seenCalls: Array<{
+      prompt: string;
+      attempt: number;
+      launcherReused: boolean;
+      forceReloadConversation?: boolean;
+    }> = [];
+
+    const definition: WebProviderDefinition = {
+      id: "gemini",
+      assistantName: "Gemini",
+      logPrefix: "test-gemini",
+      policies: {
+        manageLauncherLeaseInEngine: false,
+        reloadConversationOnCannedRefusal: true,
+        cannedRefusalReloadDelayMs: [0, 0],
+      },
+      conversation: {
+        resolveConversationKey: () => "gem-reload-key",
+        resolveState: () => ({
+          existingConversationId: "conv12345678",
+          isNewConversation: false,
+        }),
+      },
+      browser: {
+        launcherProviderId: "gemini",
+        connectorIdentity: "gemini",
+        executeTurn: async (input) => {
+          seenCalls.push({
+            prompt: input.prompt,
+            attempt: input.attempt,
+            launcherReused: input.launcherReused,
+            forceReloadConversation: input.forceReloadConversation,
+          });
+          if (seenCalls.length === 1) {
+            return {
+              rawResponse: realVietnameseRefusals[0]!,
+              conversationId: "conv12345678",
+            };
+          }
+          return {
+            rawResponse:
+              "````markdown\n<webResponse>\nĐã phục hồi thành công sau reload.\n</webResponse>\n````",
+            conversationId: "conv12345678",
+          };
+        },
+      },
+    };
+
+    const parsed: CodexParsedRequest = {
+      modelId: "gemini/4-neon",
+      stream: true,
+      options: { reasoning: "medium" } as any,
+      context: {
+        systemPrompt: [],
+        messages: [{ role: "user", content: "Kiểm tra lại code giúp mình", timestamp: Date.now() }] as any,
+        tools: [],
+      },
+      _rawBody: { model: "gemini/4-neon", input: [] },
+    };
+
+    const engine = new WebTurnEngine(definition);
+    await engine.runTurn(parsed, { headers: new Headers() }, (ev) => events.push(ev));
+
+    expect(seenCalls).toHaveLength(2);
+    expect(seenCalls[0]?.forceReloadConversation).toBeUndefined();
+    expect(seenCalls[1]?.attempt).toBe(1);
+    expect(seenCalls[1]?.forceReloadConversation).toBe(true);
+    expect(seenCalls[1]?.launcherReused).toBe(false);
+    expect(seenCalls[1]?.prompt).toBe(seenCalls[0]?.prompt);
+    expect(events.some((ev) => ev.type === "text_delta" && ev.text.includes("Đã phục hồi thành công"))).toBe(true);
+  });
+
+  test("GeminiBrowserWorker.navigate reload trang và xóa cache capability khi forceReloadConversation = true", async () => {
+    const worker = new TestableGeminiWorker();
+    let reloadCount = 0;
+    const gotoUrls: string[] = [];
+    let cacheCleared = 0;
+    let docInvalidated = 0;
+
+    const picker = worker.getCapabilityPicker();
+    picker.clearCache = () => {
+      cacheCleared += 1;
+    };
+    picker.invalidateDocumentCache = async () => {
+      docInvalidated += 1;
+    };
+
+    const sameUrlPage = {
+      url: () => "https://gemini.google.com/app/d7209bf16d85dee8",
+      reload: async () => {
+        reloadCount += 1;
+      },
+      goto: async (url: string) => {
+        gotoUrls.push(url);
+      },
+    } as unknown as Page;
+
+    await worker.callNavigate(sameUrlPage, {
+      prompt: "retry",
+      onChunk: () => {},
+      existingConversationId: "d7209bf16d85dee8",
+      launcherReused: false,
+      forceReloadConversation: true,
+    });
+
+    expect(reloadCount).toBe(1);
+    expect(gotoUrls).toHaveLength(0);
+    expect(cacheCleared).toBe(1);
+    expect(docInvalidated).toBe(1);
+
+    const diffUrlPage = {
+      url: () => "https://gemini.google.com/app",
+      reload: async () => {
+        reloadCount += 1;
+      },
+      goto: async (url: string) => {
+        gotoUrls.push(url);
+      },
+    } as unknown as Page;
+
+    await worker.callNavigate(diffUrlPage, {
+      prompt: "retry",
+      onChunk: () => {},
+      existingConversationId: "d7209bf16d85dee8",
+      forceReloadConversation: true,
+    });
+
+    expect(gotoUrls).toEqual(["https://gemini.google.com/app/d7209bf16d85dee8"]);
+  });
+
+  test("GeminiBrowserWorker.insertPrompt chờ nhịp nghỉ tự nhiên khi reused=true và bỏ qua khi forceReloadConversation=true", async () => {
+    const worker = new TestableGeminiWorker();
+    const waitDurations: number[] = [];
+
+    const fakeComposer = {
+      isVisible: async () => true,
+      click: async () => {},
+      focus: async () => {},
+      fill: async () => {},
+      textContent: async () => "Noi dung test",
+    };
+    const fakeSend = {
+      isVisible: async () => true,
+      isEnabled: async () => true,
+    };
+
+    const fakePage = {
+      url: () => "https://gemini.google.com/app/abc12345",
+      bringToFront: async () => {},
+      waitForTimeout: async (ms: number) => {
+        waitDurations.push(ms);
+      },
+      keyboard: { press: async () => {} },
+      evaluate: async () => {},
+      locator: (selector: string) => {
+        const target = selector.includes("Send") ? fakeSend : fakeComposer;
+        return {
+          count: async () => 1,
+          nth: () => target,
+        };
+      },
+    } as unknown as Page;
+
+    // Ghi nhận mốc hoàn thành lượt trước vừa xong
+    await worker.callResolveConversationId(fakePage, {
+      prompt: "turn 1",
+      onChunk: () => {},
+      conversationKey: "conv-cooldown-key",
+      existingConversationId: "abc12345",
+      retain: false,
+    });
+
+    waitDurations.length = 0;
+    await worker.callInsertPrompt(fakePage, "A".repeat(6_000), {
+      prompt: "A".repeat(6_000),
+      onChunk: () => {},
+      conversationKey: "conv-cooldown-key",
+      existingConversationId: "abc12345",
+      launcherReused: true,
+    });
+    expect(waitDurations.some((ms) => ms >= 1_900 && ms <= 3_200)).toBe(true);
+
+    // Khi forceReloadConversation = true thì bỏ qua cooldown (>=1500ms)
+    waitDurations.length = 0;
+    await worker.callInsertPrompt(fakePage, "A".repeat(6_000), {
+      prompt: "A".repeat(6_000),
+      onChunk: () => {},
+      conversationKey: "conv-cooldown-key",
+      existingConversationId: "abc12345",
+      launcherReused: true,
+      forceReloadConversation: true,
+    });
+    expect(waitDurations.some((ms) => ms >= 1_200)).toBe(false);
+  });
+
+  test("Prompt templates đã dọn sạch cụm phản tác dụng và lỗi vỡ thẻ XML", () => {
+    const full = [
+      buildUnifiedToolProtocol("Gemini"),
+      TOOL_REMINDER_PROMPT,
+      TOOL_RESULT_HINTS.default,
+      OUTPUT_FORMAT_HINTS.default,
+      buildShortOutputFormatAnchor(),
+      PLAN_SURVEY_CONTINUATION_PROMPT,
+      buildPureConversationAnchor(),
+    ].join("\n");
+
+    expect(full).not.toContain("vì vậy bạn cứ yên tâm");
+    expect(full).not.toContain("copy và đưa vào script");
+    expect(full).not.toContain("kkk");
+    expect(full).not.toContain("cặp thẻ step_note>");
+    expect(full).not.toContain("trong webResponse>");
+    expect(full).not.toContain("proposed_plan()");
+    expect(full).toContain("<webResponse>...</webResponse>");
   });
 });
 
@@ -210,7 +479,7 @@ describe("Compact TOOL_RESULT_CONTINUATION formatting", () => {
     expect(compiled.finalPrompt).toContain("Kết quả 4 lệnh vừa chạy:");
     expect(compiled.finalPrompt).toContain("Kết quả #1 (exec_command):");
     expect(compiled.finalPrompt).toContain("Kết quả #4 (exec_command):");
-    expect(compiled.finalPrompt).not.toContain('">');
+    expect(compiled.finalPrompt).not.toContain('kết quả chạy lệnh nhé: ">');
     expect(compiled.finalPrompt).not.toContain(",;");
     expect(compiled.finalPrompt).not.toContain("kết qủa");
     expect(compiled.finalPrompt).not.toContain("copy gửi bạn nhé");

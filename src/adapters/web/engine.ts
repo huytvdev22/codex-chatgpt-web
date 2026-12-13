@@ -91,8 +91,39 @@ import {
 } from "./runtime-lifecycle";
 
 const MAX_TOOL_DESCRIBE_ROUNDS = 2;
+const DEFAULT_CANNED_REFUSAL_RELOAD_DELAY_MS: readonly [number, number] = [1_500, 2_500];
 const inFlightDiscoveries = new Set<string>();
 const inFlightLimitChecks = new Set<string>();
+
+function waitAbortableDelay(
+  ms: number,
+  signal?: AbortSignal,
+  abortMessage = "Turn aborted",
+): Promise<void> {
+  if (signal?.aborted) {
+    return Promise.reject(new DOMException(abortMessage, "AbortError"));
+  }
+  const duration = Math.max(0, Math.round(ms));
+  if (duration <= 0) return Promise.resolve();
+
+  return new Promise<void>((resolve, reject) => {
+    let onAbort: (() => void) | undefined;
+    const timer = setTimeout(() => {
+      if (onAbort && signal) {
+        signal.removeEventListener("abort", onAbort);
+      }
+      resolve();
+    }, duration);
+
+    if (signal) {
+      onAbort = () => {
+        clearTimeout(timer);
+        reject(new DOMException(abortMessage, "AbortError"));
+      };
+      signal.addEventListener("abort", onAbort, { once: true });
+    }
+  });
+}
 
 /**
  * Lỗi đánh dấu provider đang bận chạy turn hoặc đang refresh danh mục model.
@@ -690,7 +721,7 @@ export class WebTurnEngine {
             providerName: this.definition.assistantName,
             outputFormat: structuredOutputFormat,
             abortSignal: turnRegistration.signal,
-            execute: async ({ attempt, prompt, isRetry }) => {
+            execute: async ({ attempt, prompt, isRetry, previousErrorCode }) => {
               pendingDescribeCalls = undefined;
               pendingExternalCallsCount = 0;
               totalPromptChars += prompt.length;
@@ -703,6 +734,10 @@ export class WebTurnEngine {
               let rawWebResponseForTrace: string | undefined;
               try {
                 const isFirstExternalAttempt = isInitialRound && attempt === 0;
+                const forceReloadConversation =
+                  isRetry &&
+                  previousErrorCode === "CANNED_REFUSAL" &&
+                  this.definition.policies?.reloadConversationOnCannedRefusal === true;
                 const effectiveIsNewConversation = isFirstExternalAttempt
                   ? isNewConversation
                   : false;
@@ -739,7 +774,8 @@ export class WebTurnEngine {
                   reasoningEffort,
                   conversationKey,
                   existingConversationId: activeConversationId,
-                  launcherReused: acquired.launcherReused,
+                  launcherReused: forceReloadConversation ? false : acquired.launcherReused,
+                  ...(forceReloadConversation ? { forceReloadConversation: true } : {}),
                   isNewConversation: effectiveIsNewConversation,
                   retain: retainTurn,
                   attachments,
@@ -970,7 +1006,38 @@ export class WebTurnEngine {
                 `[${this.definition.logPrefix}] [Format Error] Lỗi giao thức (${result.code}): ${result.message}`,
               );
             },
+            beforeRetry: async result => {
+              if (
+                result.code === "CANNED_REFUSAL" &&
+                this.definition.policies?.reloadConversationOnCannedRefusal === true
+              ) {
+                const [minMs, maxMs] =
+                  this.definition.policies.cannedRefusalReloadDelayMs ??
+                  DEFAULT_CANNED_REFUSAL_RELOAD_DELAY_MS;
+                const safeMin = Math.max(0, Math.round(minMs));
+                const safeMax = Math.max(safeMin, Math.round(maxMs));
+                if (safeMax > 0) {
+                  const delayMs =
+                    safeMin + Math.floor(Math.random() * (safeMax - safeMin + 1));
+                  await waitAbortableDelay(
+                    delayMs,
+                    turnRegistration.signal,
+                    this.definition.policies.abortedTurnMessage ||
+                      `${this.definition.assistantName} turn aborted`,
+                  );
+                }
+              }
+            },
             resolveRetryPrompt: (result, context) => {
+              if (
+                result.code === "CANNED_REFUSAL" &&
+                this.definition.policies?.reloadConversationOnCannedRefusal === true
+              ) {
+                console.warn(
+                  `[${this.definition.logPrefix}] Phát hiện CANNED_REFUSAL ở attempt ${context.attempt + 1} — reload sạch hội thoại và gửi lại nguyên văn prompt gốc.`,
+                );
+                return roundPrompt;
+              }
               if (structuredOutputFormat) return undefined;
               if (
                 result.code !== "UNKNOWN_TOOL" &&
@@ -1884,7 +1951,13 @@ export class WebTurnEngine {
             reasoningEffort: request.reasoning,
             conversationKey,
             existingConversationId: activeConversationId,
-            launcherReused: forceNewConversation ? false : acquired.launcherReused,
+            launcherReused:
+              forceNewConversation || request.forceReloadConversation
+                ? false
+                : acquired.launcherReused,
+            ...(request.forceReloadConversation
+              ? { forceReloadConversation: true }
+              : {}),
             isNewConversation,
             retain,
             attachments,
