@@ -1,9 +1,15 @@
 import { describe, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ProviderAdapter, ImageTurnRequest } from "../src/adapters/base";
 import { GeminiImageRefusalError } from "../src/adapters/gemini";
+import {
+  ResponseParseDiagnostics,
+  ResponseParseLogStore,
+} from "../src/adapters/web/diagnostics";
 import { defaultConfig } from "../src/config";
+import { ImagesController } from "../src/controllers/images-controller";
 import { startServer } from "../src/server";
 import { ImagesService, resolveRequestedAspectRatio } from "../src/services/images-service";
 import { ResponsesService } from "../src/services/responses-service";
@@ -463,5 +469,66 @@ describe("ImagesService & /v1/images/* HTTP routes", () => {
     });
     expect(res.status).toBe(200);
     expect(captured[0]?.profileId).toBe("profile-gemini-2");
+  });
+
+  test("ghi lỗi 400 pre-flight/validation (JSON hỏng, sai payload, sai provider) vào Diagnostics", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "img-diag-test-"));
+    try {
+      const store = new ResponseParseLogStore({
+        filePath: join(dir, "diagnostics", "response-parse.jsonl"),
+        enabled: true,
+      });
+      const diagnostics = new ResponseParseDiagnostics(store);
+      const responsesService = new ResponsesService(undefined, undefined, () => "m365-copilot");
+      const service = new ImagesService(
+        responsesService,
+        undefined,
+        undefined,
+        () => "m365-copilot",
+        diagnostics,
+      );
+      const controller = new ImagesController(service);
+
+      const badJsonRes = await controller.handleGenerations(
+        new Request("http://127.0.0.1/v1/images/generations", {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            "x-gateway-profile-id": "profile-img-1",
+          },
+          body: "{bad-json",
+        }),
+      );
+      expect(badJsonRes.status).toBe(400);
+
+      const missingPromptRes = await controller.handleGenerations(
+        new Request("http://127.0.0.1/v1/images/generations", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ model: "gemini/4-hydrogen" }),
+        }),
+      );
+      expect(missingPromptRes.status).toBe(400);
+
+      const wrongTargetRes = await controller.handleGenerations(
+        new Request("http://127.0.0.1/v1/images/generations", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ prompt: "draw a cat" }),
+        }),
+      );
+      expect(wrongTargetRes.status).toBe(400);
+
+      const records = store.snapshot().records;
+      expect(records.map((r) => r.errorCode)).toEqual([
+        "IMAGE_TARGET_INVALID",
+        "IMAGE_REQUEST_VALIDATION_FAILED",
+        "IMAGE_REQUEST_INVALID_JSON",
+      ]);
+      expect(records.every((r) => r.providerId === "gemini" && r.category === "bridge" && r.severity === "error")).toBe(true);
+      expect(records[2]?.profileId).toBe("profile-img-1");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

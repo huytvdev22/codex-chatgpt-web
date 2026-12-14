@@ -22,11 +22,16 @@ export class GeminiSpeechController {
     try {
       raw = await readJsonRequestBody(req);
     } catch (error) {
-      return formatErrorResponse(
-        400,
-        "invalid_request_error",
-        error instanceof Error ? error.message : "Request body must be valid JSON",
-      );
+      const message =
+        error instanceof Error ? error.message : "Request body must be valid JSON";
+      this.speechService.recordPreflightError({
+        req,
+        modelId,
+        method,
+        errorCode: "SPEECH_REQUEST_INVALID_JSON",
+        message,
+      });
+      return formatErrorResponse(400, "invalid_request_error", message);
     }
 
     return await this.speechService.executeSpeech({
