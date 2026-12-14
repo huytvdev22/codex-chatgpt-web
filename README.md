@@ -146,3 +146,7 @@ $env:CODEX_WEB_TURN_TRACE = "1"; npm run launcher:start
 
 - **Thư mục lưu trace:** mặc định ghi tại `~/.codex-m365-copilot/diagnostics/turn-traces/<sessionKey>/`. Có thể đổi đường dẫn gốc bằng biến `CODEX_WEB_TURN_TRACE_DIR`.
 - **Lưu ý dữ liệu:** chỉ dữ liệu base64 ảnh (`data:image/...`) và `file_data` / `dataUrl` dài quá ngưỡng được rút gọn; phần prompt/code text vẫn giữ nguyên văn nên hãy xóa thư mục trace sau khi debug xong.
+
+
+tạo bản cài trên máy window offline:
+bun run --cwd launcher package:win:offline 

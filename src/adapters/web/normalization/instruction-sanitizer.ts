@@ -29,6 +29,7 @@ export function extractDeferredToolNamespaces(text: string): string[] {
 export function sanitizeCodexBoilerplate(text: string): string {
   let cleaned = text
     .replace(/<environment_context>[\s\S]*?<\/environment_context>/gi, "")
+    .replace(/<app-context>[\s\S]*?<\/app-context>/gi, "")
     .replace(/<codex_apps_client_time_context>[\s\S]*?<\/codex_apps_client_time_context>/gi, "")
     .replace(/<external_codex_apps_open_page>[\s\S]*?<\/external_codex_apps_open_page>/gi, "")
     .replace(/<codex_apps_open_page_instructions>[\s\S]*?<\/codex_apps_open_page_instructions>/gi, "")
@@ -45,7 +46,7 @@ export function sanitizeCodexBoilerplate(text: string): string {
     .replace(/<plugins_instructions>[\s\S]*?<\/plugins_instructions>/gi, "")
     .replace(/<tools>[\s\S]*?<\/tools>/gi, "")
     .replace(
-      /<\/?(?:collaboration_mode|apps_instructions|plugins_instructions|tools|skills_instructions|instructions|command_sessions)>/gi,
+      /<\/?(?:app-context|collaboration_mode|apps_instructions|plugins_instructions|tools|skills_instructions|instructions|command_sessions)>/gi,
       "",
     )
     .replace(/# Apps \(Connectors\)[\s\S]*?(?=\n# |\n\[|$)/gi, "")

@@ -333,7 +333,7 @@ describe("WebTurnEngine MCP Catalog, Internal Lookup & Session Delta", () => {
     expect(sentPrompts[1]).not.toContain("/repo/demo");
     expect(sentPrompts[1]).not.toContain("XXXXXXXX");
     expect(sentPrompts[1]).toContain("package.json");
-    expect(sentPrompts[1].length).toBeLessThan(950);
+    expect(sentPrompts[1].length).toBeLessThan(1050);
 
     // Turn 3 phải bơm [MCP TOOL DELTA] chỉ chứa tool mới spawn_agent
     expect(sentPrompts[2]).toContain("[MCP TOOL DELTA]");

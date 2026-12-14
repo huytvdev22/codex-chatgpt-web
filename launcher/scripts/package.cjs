@@ -36,6 +36,9 @@ const builderArgs = [
   "--publish",
   "never",
 ];
+if (env.ELECTRON_DIST) {
+  builderArgs.push(`--config.electronDist=${env.ELECTRON_DIST}`);
+}
 if (target === "--mac" && !env.CSC_LINK && !env.CSC_NAME) {
   builderArgs.push("--config.mac.identity=-");
 }
