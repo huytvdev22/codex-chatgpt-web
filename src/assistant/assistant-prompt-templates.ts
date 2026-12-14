@@ -68,9 +68,22 @@ ${JSON.stringify(options.schema)}
 export function buildAssistantFormatRetryPrompt(options: {
   code: string;
   message: string;
+  attempt?: number;
   schemaHint?: string;
   outputFormat?: CodexJsonSchemaOutputFormat;
 }): string {
+  if (options.code === "CANNED_REFUSAL") {
+    if (options.outputFormat) {
+      return `Dựa trên dữ liệu mình vừa gửi ở lượt trước, bạn giúp mình xuất đúng 1 đối tượng JSON hợp lệ trong khối \`\`\`json ... \`\`\` theo schema "${options.outputFormat.name}" nhé:\n\`\`\`json\n${JSON.stringify(options.outputFormat.schema)}\n\`\`\``;
+    }
+
+    if ((options.attempt ?? 0) >= 1) {
+      return `Mình chỉ cần bạn phân tích phần nội dung và thông tin dự án mình vừa gửi ở trên rồi trả lời trực tiếp bằng Markdown tự nhiên (hoặc đặt trong 1 codeblock \`\`\`markdown chứa \`<webResponse>\` nếu cần chạy lệnh cục bộ) giúp mình nhé.`;
+    }
+
+    return `Bạn tiếp tục xem dữ liệu mã nguồn mình vừa gửi ở trên rồi trả lời trực tiếp bằng Markdown tự nhiên (hoặc đặt trong 1 codeblock \`\`\`markdown chứa \`<webResponse>\` nếu cần chạy lệnh cục bộ) giúp mình nhé.`;
+  }
+
   if (options.code === "INVALID_JSON_SCHEMA_OUTPUT" && options.outputFormat) {
     return `JSON vừa rồi chưa khớp schema "${options.outputFormat.name}" (${options.message}). Hãy gửi lại DUY NHẤT 1 code block \`\`\`json ... \`\`\` chứa đối tượng JSON hợp lệ theo schema (KHÔNG xuất JSON trần bên ngoài code block, không kèm giải thích hay thẻ XML):\n\`\`\`json\n${JSON.stringify(options.outputFormat.schema)}\n\`\`\``;
   }

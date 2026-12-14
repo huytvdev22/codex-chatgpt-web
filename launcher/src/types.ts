@@ -2,7 +2,7 @@ import languages from "../electron/languages.json";
 
 export type Language = keyof typeof languages;
 export type LauncherProfile = "production" | "development";
-export type Surface = "browser" | "setup" | "models" | "settings" | "personalization" | "skills" | "usage" | "performance" | "response-parser";
+export type Surface = "browser" | "setup" | "models" | "settings" | "personalization" | "skills" | "mcp" | "usage" | "performance" | "response-parser";
 
 export type DiagnosticsEventCategory = "parse" | "browser" | "quota" | "loop_guard" | "bridge";
 export type DiagnosticsSeverity = "info" | "warn" | "error";
@@ -449,6 +449,124 @@ export interface SkillsStatePayload {
   discoveredSkills: DiscoveredSkillRecord[];
 }
 
+export type McpTransport = "stdio" | "http";
+export type McpServerOrigin = "managed" | "system" | "user";
+
+export interface McpToolInfo {
+  name: string;
+  description: string;
+}
+
+export interface McpServerBridgePolicy {
+  pinnedTools: string[];
+  hiddenTools: string[];
+}
+
+export interface McpServerBridgeState extends McpServerBridgePolicy {
+  lastInspectedAt: string | null;
+  lastError: string | null;
+  lastLatencyMs: number | null;
+  cachedTools: McpToolInfo[];
+}
+
+export interface McpBridgeSettings {
+  version: 1;
+  shortNameFallback: boolean;
+  servers: Record<string, McpServerBridgeState>;
+  updatedAt: string | null;
+}
+
+export interface McpServerEntry {
+  id: string;
+  transport: McpTransport;
+  enabled: boolean;
+  command: string;
+  args: string[];
+  cwd: string;
+  env: Record<string, string>;
+  envVars: string[];
+  url: string;
+  bearerTokenEnvVar: string;
+  httpHeaders: Record<string, string>;
+  envHttpHeaders: Record<string, string>;
+  startupTimeoutSec: number | null;
+  toolTimeoutSec: number | null;
+  enabledTools: string[];
+  disabledTools: string[];
+  origin: McpServerOrigin;
+  editable: boolean;
+  deletable: boolean;
+  toggleable: boolean;
+  maskedEnvKeys: string[];
+  maskedHeaderKeys: string[];
+  policy: McpServerBridgePolicy;
+  lastInspectedAt: string | null;
+  lastError: string | null;
+  lastLatencyMs: number | null;
+  cachedTools: McpToolInfo[];
+}
+
+export interface McpServerDraft {
+  id: string;
+  transport: McpTransport;
+  enabled: boolean;
+  command?: string;
+  args?: string[];
+  cwd?: string;
+  env?: Record<string, string>;
+  envVars?: string[];
+  url?: string;
+  bearerTokenEnvVar?: string;
+  httpHeaders?: Record<string, string>;
+  envHttpHeaders?: Record<string, string>;
+  startupTimeoutSec?: number | null;
+  toolTimeoutSec?: number | null;
+  enabledTools?: string[];
+  disabledTools?: string[];
+  preserveMaskedEnv?: boolean;
+}
+
+export interface McpTestResult {
+  ok: boolean;
+  serverId: string;
+  latencyMs: number;
+  serverInfo?: { name: string; version: string };
+  tools: McpToolInfo[];
+  error?: string;
+  stderrPreview?: string;
+}
+
+export interface McpExternalServerCandidate {
+  id: string;
+  transport: McpTransport;
+  enabled: boolean;
+  summary: string;
+  command: string;
+  args: string[];
+  cwd: string;
+  env: Record<string, string>;
+  url: string;
+  httpHeaders: Record<string, string>;
+  alreadyConfigured: boolean;
+}
+
+export interface McpExternalSource {
+  sourceId: string;
+  label: string;
+  filePath: string;
+  resolvedPath: string;
+  servers: McpExternalServerCandidate[];
+}
+
+export interface McpServersPayload {
+  codexConfigPath: string;
+  settingsPath: string;
+  codexConfigExists: boolean;
+  servers: McpServerEntry[];
+  settings: McpBridgeSettings;
+  externalSources: McpExternalSource[];
+}
+
 export type PersonalizationTone =
   | "default"
   | "concise_technical"
@@ -742,6 +860,22 @@ export interface LauncherApi {
   saveSkills(settings: SkillsSettings): Promise<SkillsStatePayload>;
   pickSkillDirectory(): Promise<{ cancelled: boolean; path: string | null }>;
   openSkillDirectory(targetPath: string): Promise<{ ok: boolean; path: string }>;
+  getMcpServers(): Promise<McpServersPayload>;
+  saveMcpServer(draft: McpServerDraft): Promise<McpServersPayload>;
+  toggleMcpServer(id: string, enabled: boolean): Promise<McpServersPayload>;
+  deleteMcpServer(id: string): Promise<McpServersPayload>;
+  importExternalMcpServers(
+    sourceId: string,
+    serverNames?: string[],
+  ): Promise<{ importedIds: string[]; snapshot: McpServersPayload }>;
+  testMcpServer(id: string): Promise<{ result: McpTestResult; snapshot: McpServersPayload }>;
+  saveMcpBridgePolicy(patch: {
+    shortNameFallback?: boolean;
+    serverId?: string;
+    pinnedTools?: string[];
+    hiddenTools?: string[];
+  }): Promise<McpServersPayload>;
+  openMcpConfig(): Promise<{ ok: boolean; path: string }>;
   getUsage(range?: UsageRange): Promise<UsageStatePayload>;
   getPerformance(sessionId?: string): Promise<PerformanceSnapshot>;
   startPerformanceRecording(name?: string): Promise<PerformanceSnapshot>;
@@ -785,6 +919,7 @@ export interface LauncherApi {
   onNavigateSurface(listener: (target: { surface: Surface; section?: string }) => void): () => void;
   onModelsChanged(listener: (snapshot: ManagedModelsSnapshot) => void): () => void;
   onLimitsChanged(listener: (snapshot: ProviderLimitsSnapshot) => void): () => void;
+  onMcpChanged(listener: (snapshot: McpServersPayload) => void): () => void;
 }
 
 declare global {

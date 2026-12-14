@@ -28,6 +28,7 @@ import {
   verifyCodexInterruptHook,
   verifyCodexInterruptHookRestored,
 } from "./codex-interrupt-hook";
+import { restoreCodexScheduleMcp } from "./codex-schedule-mcp";
 import {
   assignments,
   findFeatureAssignment,
@@ -195,7 +196,10 @@ export function replacementBaseline(
     const withoutHook = journal.version === 10
       ? restoreCodexInterruptHook(currentText, journal.interruptHook, { allowAbsent: true })
       : currentText;
-    const baseline = restoreOwnedManagedFeatures(withoutHook, journal);
+    const withoutScheduleMcp = journal.version === 10
+      ? restoreCodexScheduleMcp(withoutHook, journal.scheduleMcp)
+      : withoutHook;
+    const baseline = restoreOwnedManagedFeatures(withoutScheduleMcp, journal);
     const document = parseDocument(baseline);
     removeManagedComment(document);
     for (const [key, installedValue, previous] of [
@@ -453,7 +457,11 @@ export function restoreManagedRoute(text: string, journal: ManagedRouteJournal):
   const withoutHook = journal.version === 10
     ? restoreCodexInterruptHook(text, journal.interruptHook)
     : text;
-  const document = parseDocument(withoutHook);
+  const withoutScheduleMcp = restoreCodexScheduleMcp(
+    withoutHook,
+    journal.version === 10 ? journal.scheduleMcp : undefined,
+  );
+  const document = parseDocument(withoutScheduleMcp);
   removeManagedComment(document);
   const currentBaseUrl = findTopLevelAssignment(document.lines, "openai_base_url");
   if (currentBaseUrl.index === undefined) throw new Error("Managed Codex openai_base_url is missing");

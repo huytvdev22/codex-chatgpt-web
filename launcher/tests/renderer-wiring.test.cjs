@@ -710,6 +710,28 @@ test("personalization tab is wired across sidebar, preload, and IPC router", () 
   assert.match(ipcRouterSource, /handle\("launcher:personalization-save",/);
 });
 
+test("mcp servers tab is wired across sidebar, preload, and IPC router", () => {
+  assert.match(appSource, /McpServersSurface/);
+  assert.match(appSource, /navigateSurface\("mcp"\)/);
+  assert.match(appSource, /surface === "mcp"/);
+  assert.match(preloadSource, /getMcpServers:\s*\(\)\s*=>\s*ipcRenderer\.invoke\("launcher:mcp-get"\)/);
+  assert.match(preloadSource, /saveMcpServer:\s*\(draft\)\s*=>\s*ipcRenderer\.invoke\("launcher:mcp-save-server", draft\)/);
+  assert.match(preloadSource, /testMcpServer:\s*\(id\)\s*=>\s*ipcRenderer\.invoke\("launcher:mcp-test-server", \{ id \}\)/);
+  assert.match(preloadSource, /saveMcpBridgePolicy:\s*\(patch\)\s*=>\s*ipcRenderer\.invoke\("launcher:mcp-save-policy", patch\)/);
+  for (const channel of [
+    "launcher:mcp-get",
+    "launcher:mcp-save-server",
+    "launcher:mcp-toggle-server",
+    "launcher:mcp-delete-server",
+    "launcher:mcp-import-external",
+    "launcher:mcp-test-server",
+    "launcher:mcp-save-policy",
+    "launcher:mcp-open-config",
+  ]) {
+    assert.match(ipcRouterSource, new RegExp(channel));
+  }
+});
+
 test("multi-profile state sanitization and renderer/preload/IPC wiring work end-to-end", () => {
   const { sanitizeProviderProfiles } = require("../electron/infra/state-store.cjs");
   const normalized = sanitizeProviderProfiles({

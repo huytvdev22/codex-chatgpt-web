@@ -1162,4 +1162,34 @@ describe("reversible native Codex route integration", () => {
     expect(readFileSync(configPath, "utf8")).not.toContain("multi_agent");
   });
 
+  test("installs, reinstalls, toggles, and uninstalls the managed codex_schedule MCP server cleanly", () => {
+    const { codexHome } = fixture();
+    const configPath = join(codexHome, "config.toml");
+    const original = 'model = "gpt-5.4"\n';
+    writeFileSync(configPath, original);
+
+    const config = nativeConfig("browser-only");
+    const installed = installCodexIntegration(config);
+    expect(installed.scheduleMcp?.serverName).toBe("codex_schedule");
+    const installedText = readFileSync(configPath, "utf8");
+    expect(installedText).toContain("[mcp_servers.codex_schedule]");
+    expect(installedText).toContain('"mcp", "schedule"');
+
+    const reinstalled = installCodexIntegration(config);
+    expect(reinstalled.scheduleMcp?.serverName).toBe("codex_schedule");
+    const reinstalledText = readFileSync(configPath, "utf8");
+    expect(reinstalledText.match(/\[mcp_servers\.codex_schedule\]/g)?.length).toBe(1);
+
+    expect(deactivateCodexIntegration()).toEqual({ changed: true, active: false });
+    expect(readFileSync(configPath, "utf8")).toBe(original);
+
+    expect(activateCodexIntegration()).toEqual({ changed: true, active: true });
+    const reactivatedText = readFileSync(configPath, "utf8");
+    expect(reactivatedText).toContain("[mcp_servers.codex_schedule]");
+    expect(reactivatedText.match(/\[mcp_servers\.codex_schedule\]/g)?.length).toBe(1);
+
+    expect(uninstallCodexIntegration()).toEqual({ changed: true });
+    expect(readFileSync(configPath, "utf8")).toBe(original);
+  });
+
 });

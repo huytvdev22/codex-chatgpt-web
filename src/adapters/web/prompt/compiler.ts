@@ -292,6 +292,34 @@ export function isToolResultError(result: {
   );
 }
 
+/**
+ * Định dạng gọn danh sách kết quả tool vừa chạy xong để tránh lặp boilerplate và mảnh thẻ rác.
+ */
+export function formatTrailingToolResultsSection(
+  results: readonly { toolName?: string; output: string }[],
+): string {
+  if (results.length === 0) return "";
+  if (results.length === 1) {
+    const res = results[0]!;
+    const content = res.output;
+    const safeBody = content.startsWith("```") ? content : `\`\`\`\n${content}\n\`\`\``;
+    const label = res.toolName
+      ? `Kết quả lệnh vừa chạy (${res.toolName}):`
+      : "Kết quả lệnh vừa chạy:";
+    return `${label}\n${safeBody}`;
+  }
+
+  const resultBlocks = results.map((res, idx) => {
+    const content = res.output;
+    const safeBody = content.startsWith("```") ? content : `\`\`\`\n${content}\n\`\`\``;
+    const label = res.toolName
+      ? `Kết quả #${idx + 1} (${res.toolName}):`
+      : `Kết quả #${idx + 1}:`;
+    return `${label}\n${safeBody}`;
+  });
+  return `Kết quả ${resultBlocks.length} lệnh vừa chạy:\n\n${resultBlocks.join("\n\n")}`;
+}
+
 export interface WebPromptCompilerOptions {
   assistantName?: string;
   maxPromptChars?: number;
@@ -302,7 +330,7 @@ export interface WebPromptCompilerOptions {
  * Tham số hóa tên trợ lý và ngưỡng độ dài tối đa theo từng provider.
  */
 export class WebPromptCompiler {
-  constructor(readonly options?: WebPromptCompilerOptions) {}
+  constructor(readonly options?: WebPromptCompilerOptions) { }
 
   compile(input: PromptCompileInput): PromptCompileResult {
     const { normalized, parsed } = input;
@@ -348,11 +376,11 @@ export class WebPromptCompiler {
       ? ""
       : isNewConversation
         ? mcpToolCatalogRenderer.renderInitialCatalog({
-            tools: normalized.activeCodingTools,
-            deferredNamespaces: normalized.deferredNamespaces,
-            assistantName,
-            cwd: normalized.workspaceCwd,
-          })
+          tools: normalized.activeCodingTools,
+          deferredNamespaces: normalized.deferredNamespaces,
+          assistantName,
+          cwd: normalized.workspaceCwd,
+        })
         : input.toolDelta
           ? mcpToolCatalogRenderer.renderToolDelta(input.toolDelta)
           : "";
@@ -408,7 +436,7 @@ export class WebPromptCompiler {
           // Chỉ bọc <tool_result> khi thực sự có callId; ngữ cảnh IDE mồ côi (callId rỗng)
           // đưa dạng văn bản thường để tránh model nghi ngờ fake tool injection ngay Turn 1.
           if (h.callId && h.callId.trim().length > 0) {
-            historyLines.push(`<tool_result id="${h.callId}">\n${h.content}\n</tool_result>`);
+            historyLines.push(`Kết quả lệnh trước đó:\n${h.content}`);
           } else {
             historyLines.push(`Ngữ cảnh hiện tại từ IDE của mình:\n${h.content}`);
           }
@@ -419,16 +447,9 @@ export class WebPromptCompiler {
       }
     }
 
-    let toolResultsText = "";
-    if (normalized.trailingToolResults.length > 0) {
-      const resultBlocks = normalized.trailingToolResults.map(res => {
-        const content = res.output;
-        const isFenced = content.startsWith("```");
-        const safeBody = isFenced ? content : `\`\`\`\n${content}\n\`\`\``;
-        return `<tool_result id="${res.callId}">\n${safeBody}\n</tool_result>`;
-      });
-      toolResultsText = `Kết quả các lệnh vừa chạy xong:\n${resultBlocks.join("\n\n")}`;
-    }
+    const toolResultsText = formatTrailingToolResultsSection(
+      normalized.trailingToolResults,
+    );
 
     let userInstructionText = "";
     if (normalized.latestUserInstruction) {
@@ -462,7 +483,7 @@ export class WebPromptCompiler {
             }
           }
         }
-      } catch {}
+      } catch { }
       return false;
     });
 
@@ -473,11 +494,11 @@ export class WebPromptCompiler {
 
     const structuredJsonOutputProtocol = structuredOutputFormat
       ? buildStructuredJsonOutputProtocol({
-          assistantName,
-          schemaName: structuredOutputFormat.name,
-          strict: structuredOutputFormat.strict,
-          schema: structuredOutputFormat.schema,
-        })
+        assistantName,
+        schemaName: structuredOutputFormat.name,
+        strict: structuredOutputFormat.strict,
+        schema: structuredOutputFormat.schema,
+      })
       : undefined;
 
     const fullToolProtocol = structuredOutputFormat
@@ -490,11 +511,11 @@ export class WebPromptCompiler {
     const taskAnchorText = structuredOutputFormat
       ? ""
       : taskAnchorBuilder.build({
-          normalized,
-          isNewConversation,
-          isImplementingPlan,
-          hasToolResults,
-        });
+        normalized,
+        isNewConversation,
+        isImplementingPlan,
+        hasToolResults,
+      });
 
     let personalizationText = "";
     let workspaceMemoryHintText = "";
@@ -518,10 +539,10 @@ export class WebPromptCompiler {
           ? input.workspaceMemoryHintText
           : needWorkspaceFallback && fallbackSnapshot
             ? personalizationPromptBuilder.buildWorkspaceMemoryHint(
-                normalized.workspaceCwd,
-                fallbackSnapshot.settings.enabled &&
-                  fallbackSnapshot.settings.workspaceMemoryEnabled,
-              )
+              normalized.workspaceCwd,
+              fallbackSnapshot.settings.enabled &&
+              fallbackSnapshot.settings.workspaceMemoryEnabled,
+            )
             : "";
     }
 

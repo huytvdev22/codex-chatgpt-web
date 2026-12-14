@@ -1,6 +1,9 @@
 import type { CodexJsonSchemaOutputFormat } from "../../../types";
 import { buildFormatRetryPrompt } from "../prompt";
-import type { StrictWebResponseResult } from "./strict-response-parser";
+import type {
+  StrictWebResponseResult,
+  WebProtocolErrorCode,
+} from "./strict-response-parser";
 
 export type SuccessfulWebProtocolResult = Exclude<
   StrictWebResponseResult,
@@ -11,6 +14,7 @@ export interface WebProtocolRetryAttempt {
   attempt: number;
   prompt: string;
   isRetry: boolean;
+  previousErrorCode?: WebProtocolErrorCode;
 }
 
 export interface RunWebProtocolRetryOptions {
@@ -25,7 +29,11 @@ export interface RunWebProtocolRetryOptions {
   onProtocolError?: (
     result: Extract<StrictWebResponseResult, { kind: "protocol_error" }>,
     context: WebProtocolRetryAttempt,
-  ) => void;
+  ) => void | Promise<void>;
+  beforeRetry?: (
+    result: Extract<StrictWebResponseResult, { kind: "protocol_error" }>,
+    context: WebProtocolRetryAttempt,
+  ) => void | Promise<void>;
   resolveRetryPrompt?: (
     result: Extract<StrictWebResponseResult, { kind: "protocol_error" }>,
     context: WebProtocolRetryAttempt,
@@ -42,6 +50,7 @@ export async function runWebProtocolRetry(
   options: RunWebProtocolRetryOptions,
 ): Promise<SuccessfulWebProtocolResult> {
   let attemptPrompt = options.initialPrompt;
+  let previousErrorCode: WebProtocolErrorCode | undefined;
   let lastResult: StrictWebResponseResult | null = null;
 
   for (let attempt = 0; attempt <= options.maxRetries; attempt += 1) {
@@ -56,6 +65,7 @@ export async function runWebProtocolRetry(
       attempt,
       prompt: attemptPrompt,
       isRetry: attempt > 0,
+      ...(previousErrorCode ? { previousErrorCode } : {}),
     };
 
     lastResult = await options.execute(context);
@@ -63,13 +73,22 @@ export async function runWebProtocolRetry(
       return lastResult;
     }
 
-    options.onProtocolError?.(lastResult, context);
+    await options.onProtocolError?.(lastResult, context);
     if (attempt < options.maxRetries) {
+      await options.beforeRetry?.(lastResult, context);
+      if (options.abortSignal?.aborted) {
+        throw new DOMException(
+          `${options.providerName} turn aborted`,
+          "AbortError",
+        );
+      }
+      previousErrorCode = lastResult.code;
       attemptPrompt =
         options.resolveRetryPrompt?.(lastResult, context) ??
         buildFormatRetryPrompt({
           code: lastResult.code,
           message: lastResult.message,
+          attempt: context.attempt,
           outputFormat: options.outputFormat,
         });
     }

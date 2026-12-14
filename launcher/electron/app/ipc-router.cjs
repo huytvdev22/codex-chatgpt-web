@@ -61,6 +61,7 @@ class IpcRouter {
       stateStore,
       personalizationStore,
       skillsStore,
+      mcpServersStore,
       usageStore,
       performanceStore,
       responseParseStore,
@@ -482,6 +483,55 @@ class IpcRouter {
         throw new Error(errorMessage);
       }
       return { ok: true, path: allowedPath };
+    });
+    handle("launcher:mcp-get", () => {
+      if (!mcpServersStore) throw new Error("MCP servers store is unavailable");
+      return mcpServersStore.read();
+    });
+    handle("launcher:mcp-save-server", (_event, value) => {
+      if (!mcpServersStore) throw new Error("MCP servers store is unavailable");
+      const saved = mcpServersStore.saveServer(value);
+      send("launcher:mcp-changed", saved);
+      return saved;
+    });
+    handle("launcher:mcp-toggle-server", (_event, value) => {
+      if (!mcpServersStore) throw new Error("MCP servers store is unavailable");
+      const saved = mcpServersStore.toggleServer(value?.id, Boolean(value?.enabled));
+      send("launcher:mcp-changed", saved);
+      return saved;
+    });
+    handle("launcher:mcp-delete-server", (_event, value) => {
+      if (!mcpServersStore) throw new Error("MCP servers store is unavailable");
+      const saved = mcpServersStore.deleteServer(value?.id);
+      send("launcher:mcp-changed", saved);
+      return saved;
+    });
+    handle("launcher:mcp-import-external", (_event, value) => {
+      if (!mcpServersStore) throw new Error("MCP servers store is unavailable");
+      const outcome = mcpServersStore.importFromExternal(value?.sourceId, value?.serverNames);
+      send("launcher:mcp-changed", outcome.snapshot);
+      return outcome;
+    });
+    handle("launcher:mcp-test-server", async (_event, value) => {
+      if (!mcpServersStore) throw new Error("MCP servers store is unavailable");
+      const outcome = await mcpServersStore.testServer(value?.id);
+      send("launcher:mcp-changed", outcome.snapshot);
+      return outcome;
+    });
+    handle("launcher:mcp-save-policy", (_event, value) => {
+      if (!mcpServersStore) throw new Error("MCP servers store is unavailable");
+      const saved = mcpServersStore.saveBridgePolicy(value);
+      send("launcher:mcp-changed", saved);
+      return saved;
+    });
+    handle("launcher:mcp-open-config", async () => {
+      if (!mcpServersStore) throw new Error("MCP servers store is unavailable");
+      const configPath = mcpServersStore.resolveEditableConfigPath();
+      const errorMessage = await shell.openPath(configPath);
+      if (errorMessage) {
+        throw new Error(errorMessage);
+      }
+      return { ok: true, path: configPath };
     });
     handle("launcher:performance-get", (_event, sessionId) => {
       if (!performanceStore) throw new Error("Performance store is unavailable");

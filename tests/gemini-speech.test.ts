@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Page } from "playwright-core";
 import {
@@ -15,7 +16,12 @@ import {
   parseGeminiSpeechScript,
 } from "../src/adapters/ai-studio";
 import type { SpeechTurnRequest } from "../src/adapters/base";
+import {
+  ResponseParseDiagnostics,
+  ResponseParseLogStore,
+} from "../src/adapters/web/diagnostics";
 import { defaultConfig } from "../src/config";
+import { GeminiSpeechController } from "../src/controllers/gemini-speech-controller";
 import { startServer } from "../src/server";
 import { GeminiSpeechService } from "../src/services/gemini-speech-service";
 
@@ -1196,5 +1202,80 @@ describe("Gemini Speech (TTS / Podcast) via AI Studio UI", () => {
     const quotaJson = (await quotaRes.json()) as { error: { type: string; code: string } };
     expect(quotaJson.error.type).toBe("insufficient_quota");
     expect(quotaJson.error.code).toBe("insufficient_quota");
+  });
+
+  test("ghi lỗi 400 pre-flight/validation (JSON hỏng, sai payload, adapter không hỗ trợ) vào Diagnostics", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "speech-diag-test-"));
+    try {
+      const store = new ResponseParseLogStore({
+        filePath: join(dir, "diagnostics", "response-parse.jsonl"),
+        enabled: true,
+      });
+      const diagnostics = new ResponseParseDiagnostics(store);
+      const service = new GeminiSpeechService(undefined, diagnostics);
+      const controller = new GeminiSpeechController(service);
+
+      const badJsonRes = await controller.handleSpeech(
+        new Request(
+          "http://127.0.0.1/v1beta/models/gemini-2.5-pro-preview-tts:generateContent",
+          {
+            method: "POST",
+            headers: {
+              "content-type": "application/json",
+              "x-gateway-profile-id": "profile-tts-1",
+            },
+            body: "{not-json",
+          },
+        ),
+        "gemini-2.5-pro-preview-tts",
+        "generateContent",
+      );
+      expect(badJsonRes.status).toBe(400);
+
+      const invalidPayloadRes = await controller.handleSpeech(
+        new Request(
+          "http://127.0.0.1/v1beta/models/gemini-2.5-flash:generateContent",
+          {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({
+              contents: [{ role: "user", parts: [{ text: "hello" }] }],
+            }),
+          },
+        ),
+        "gemini-2.5-flash",
+        "generateContent",
+      );
+      expect(invalidPayloadRes.status).toBe(400);
+
+      const unsupportedRes = await service.executeSpeech({
+        req: new Request(
+          "http://127.0.0.1/v1beta/models/gemini-2.5-pro-preview-tts:generateContent",
+          { method: "POST" },
+        ),
+        modelId: "gemini-2.5-pro-preview-tts",
+        method: "generateContent",
+        raw: {
+          contents: [{ role: "user", parts: [{ text: "Speaker 1: Hi" }] }],
+          generationConfig: { responseModalities: ["audio"] },
+        },
+        adapterFactory: () => ({
+          name: "ai-studio",
+          runTurn: async () => {},
+        }),
+      });
+      expect(unsupportedRes.status).toBe(400);
+
+      const records = store.snapshot().records;
+      expect(records.map((r) => r.errorCode)).toEqual([
+        "SPEECH_ADAPTER_UNSUPPORTED",
+        "SPEECH_REQUEST_VALIDATION_FAILED",
+        "SPEECH_REQUEST_INVALID_JSON",
+      ]);
+      expect(records.every((r) => r.providerId === "ai-studio" && r.category === "bridge" && r.severity === "error")).toBe(true);
+      expect(records[2]?.profileId).toBe("profile-tts-1");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

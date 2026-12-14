@@ -112,6 +112,7 @@ export interface WebBrowserTurnExecutionInput {
   conversationKey?: string;
   existingConversationId?: string;
   launcherReused: boolean;
+  forceReloadConversation?: boolean;
   isNewConversation: boolean;
   retain?: boolean;
   attachments: NormalizedImageAttachment[];
@@ -221,6 +222,16 @@ export interface WebProviderPolicies {
    * Số lần thử lại tối đa khi sai định dạng giao thức `<webResponse>` (mặc định 2).
    */
   maxFormatRetries?: number | (() => number);
+
+  /**
+   * Tự động reload sạch trang hội thoại rồi gửi lại nguyên văn prompt gốc khi dính `CANNED_REFUSAL`.
+   */
+  reloadConversationOnCannedRefusal?: boolean;
+
+  /**
+   * Khoảng nghỉ ngẫu nhiên `[minMs, maxMs]` trước khi reload/gửi lại sau `CANNED_REFUSAL` (mặc định `[1500, 2500]`).
+   */
+  cannedRefusalReloadDelayMs?: readonly [number, number];
 
   /**
    * Thông báo lỗi tùy chỉnh khi lượt bị hủy bởi abortSignal trong quá trình chạy.

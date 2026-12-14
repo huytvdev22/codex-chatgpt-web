@@ -47,6 +47,7 @@ const WINDOW_VISIBILITY_EVENTS = ["show", "hide", "minimize", "restore"];
 const ZOOM_FACTORS = [0.5, 0.67, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2];
 const SHELL_ZOOM_LEVEL_STEP = 0.5;
 const SHELL_ZOOM_LEVEL_LIMIT = 5;
+const EXTERNAL_SILENT_REFRESH_COOLDOWN_MS = 60_000;
 
 const sleep = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
 
@@ -124,6 +125,143 @@ function usesExternalChromeLogin(host, providerObj) {
   return Boolean(host?.externalChromeLogin && providerObj?.supportsExternalChromeLogin?.());
 }
 
+function isProfileExplicitlySignedOut(host, providerObj, profileId) {
+  const cleanProfileId = typeof profileId === "string" && profileId.trim()
+    ? profileId.trim().toLowerCase()
+    : (providerObj?.getActiveProfileId?.() || "default");
+  const key = (providerObj?.id || "") + "::" + cleanProfileId;
+  if (host?.explicitlySignedOutProfiles?.has(key)) {
+    return true;
+  }
+  return providerObj?.isProfileSignedOut?.(cleanProfileId) === true;
+}
+
+async function importExternalCookiesIntoSession(browserSession, cookies, logger = null) {
+  await browserSession.clearStorageData({ storages: ["cookies", "localstorage"] });
+  let importedCount = 0;
+  for (const cookie of Array.isArray(cookies) ? cookies : []) {
+    try {
+      await browserSession.cookies.set(cookie);
+      importedCount += 1;
+    } catch (cookieError) {
+      logger?.warn?.("browser.external_login_cookie_rejected", {
+        name: cookie?.name,
+        message: cookieError instanceof Error ? cookieError.message : String(cookieError),
+      });
+    }
+  }
+  browserSession.flushStorageData?.();
+  await browserSession.cookies?.flushStore?.();
+  return importedCount;
+}
+
+async function trySilentRefreshExternalProfileForHost(host, providerId, profileId = null, options = {}) {
+  const providerObj = host?.providerRegistry?.has?.(providerId)
+    ? host.providerRegistry.get(providerId)
+    : resolveProviderFromHost(host, providerId);
+  if (!providerObj || !usesExternalChromeLogin(host, providerObj)) {
+    return { refreshed: false, reason: "unsupported_provider" };
+  }
+  if (typeof host.externalChromeLogin?.silentRefresh !== "function") {
+    return { refreshed: false, reason: "silent_refresh_unavailable" };
+  }
+  if (host.externalChromeLogin.getState?.()?.active) {
+    return { refreshed: false, reason: "interactive_login_active" };
+  }
+  const cleanProfileId = typeof profileId === "string" && profileId.trim()
+    ? profileId.trim().toLowerCase()
+    : (providerObj.getActiveProfileId?.() || "default");
+  if (typeof host.externalChromeLogin.hasPersistentProfile === "function"
+    && !host.externalChromeLogin.hasPersistentProfile(providerObj.id, cleanProfileId)) {
+    return { refreshed: false, reason: "no_persistent_profile" };
+  }
+
+  host.silentRefreshLastAttemptAt ||= new Map();
+  const key = providerObj.id + "::" + cleanProfileId;
+  const cooldownMs = Number.isFinite(options.cooldownMs)
+    ? options.cooldownMs
+    : EXTERNAL_SILENT_REFRESH_COOLDOWN_MS;
+  const lastAttempt = host.silentRefreshLastAttemptAt.get(key) || 0;
+  if (options.force !== true && cooldownMs > 0 && Date.now() - lastAttempt < cooldownMs) {
+    return { refreshed: false, reason: "cooldown" };
+  }
+  host.silentRefreshLastAttemptAt.set(key, Date.now());
+
+  const activeProfile = providerObj.getProfiles?.().find((item) => item.id === cleanProfileId);
+  const refreshResult = await host.externalChromeLogin.silentRefresh({
+    providerId: providerObj.id,
+    providerDisplayName: providerObj.displayName,
+    profileId: cleanProfileId,
+    profileName: activeProfile?.name || providerObj.displayName,
+    targetUrl: providerObj.homeUrl,
+    validateCookies: typeof providerObj.hasExternalAuthSessionCookies === "function"
+      ? (cookies) => providerObj.hasExternalAuthSessionCookies(cookies)
+      : undefined,
+    ...(Number.isFinite(options.refreshWaitMs) ? { refreshWaitMs: options.refreshWaitMs } : {}),
+  });
+  if (!refreshResult?.ok || !refreshResult.session) {
+    return { refreshed: false, reason: refreshResult?.reason || "refresh_failed" };
+  }
+
+  const activeProfileId = providerObj.getActiveProfileId?.() || "default";
+  const isActivePrimary = host.provider === providerObj.id
+    && activeProfileId === cleanProfileId
+    && host.view?.webContents
+    && !host.view.webContents.isDestroyed?.();
+  let browserSession = options.targetSession || null;
+  if (!browserSession && isActivePrimary) {
+    browserSession = host.view.webContents.session;
+  }
+  if (!browserSession && session && typeof session.fromPartition === "function") {
+    const partition = providerObj.isProfileSupported?.()
+      ? providerObj.partitionForProfile(cleanProfileId)
+      : providerObj.partition;
+    browserSession = session.fromPartition(partition);
+  }
+  if (!browserSession?.cookies || typeof browserSession.cookies.set !== "function") {
+    return { refreshed: false, reason: "session_unavailable" };
+  }
+
+  const importedCount = await importExternalCookiesIntoSession(
+    browserSession,
+    refreshResult.session.cookies,
+    host.logger,
+  );
+  if (importedCount === 0) {
+    return { refreshed: false, reason: "no_cookies_imported" };
+  }
+
+  host.explicitlySignedOutProfiles?.delete(key);
+  providerObj.updateProfileAuthentication?.(cleanProfileId, true);
+  host.turnTabManager?.freshSurfacePool?.invalidate(
+    (identity) => identity.providerId === providerObj.id && identity.profileId === cleanProfileId,
+    "external-silent-refresh",
+  );
+  host.turnTabManager?.freshPrewarmPolicy?.reset(
+    (identity) => identity.providerId === providerObj.id && identity.profileId === cleanProfileId,
+  );
+  host.authenticatedByProvider ||= {};
+  if (!providerObj.isProfileSupported?.() || activeProfileId === cleanProfileId) {
+    host.authenticatedByProvider[providerObj.id] = true;
+    if (host.provider === providerObj.id && !host.activeTraceId && !host.loginOperation) {
+      host.setState?.({
+        authenticated: true,
+        status: "ready",
+        message: providerObj.displayName + " is ready",
+      });
+    }
+  }
+  host._persistProviderProfiles?.(providerObj);
+  host.onProfileAuthenticated?.(providerObj.id, cleanProfileId);
+  host.writeDescriptor?.();
+  host.publishState?.(host.snapshot?.());
+  return {
+    refreshed: true,
+    cookieCount: importedCount,
+    session: refreshResult.session,
+  };
+}
+
 function shouldMaskPrimaryViewForExternalLogin(host) {
   const providerObj = host?.providerRegistry?.has?.(host.provider)
     ? host.providerRegistry.get(host.provider)
@@ -140,9 +278,7 @@ function shouldMaskPrimaryViewForExternalLogin(host) {
 async function syncPrimaryViewAfterSwitch(host, providerObj, cachedAuth, logEventName, extraMeta = {}) {
   let effectiveAuth = Boolean(cachedAuth);
   const activeProfileId = providerObj.getActiveProfileId?.() || "default";
-  const explicitlySignedOut = Boolean(
-    host.explicitlySignedOutProfiles?.has(`${providerObj.id}::${activeProfileId}`),
-  );
+  const explicitlySignedOut = isProfileExplicitlySignedOut(host, providerObj, activeProfileId);
   if (!effectiveAuth && !explicitlySignedOut && typeof providerObj.hasAuthCookies === "function") {
     const hasCookies = await providerObj.hasAuthCookies(host.view?.webContents?.session);
     if (hasCookies === true) {
@@ -235,6 +371,7 @@ class BrowserHost {
     this.onProviderProfilesChanged = onProviderProfilesChanged;
     this.onProfileAuthenticated = typeof onProfileAuthenticated === "function" ? onProfileAuthenticated : null;
     this.explicitlySignedOutProfiles = new Set();
+    this.silentRefreshLastAttemptAt = new Map();
     this.externalChromeLogin = externalChromeLogin;
     if (profile !== "production" && profile !== "development") {
       throw new Error("Browser host profile is invalid");
@@ -244,6 +381,14 @@ class BrowserHost {
       for (const registeredProvider of this.providerRegistry.list()) {
         if (registeredProvider.isProfileSupported?.() && providerProfiles[registeredProvider.id]) {
           registeredProvider.configureProfiles(providerProfiles[registeredProvider.id]);
+        }
+      }
+    }
+    for (const registeredProvider of this.providerRegistry.list()) {
+      if (!registeredProvider.isProfileSupported?.()) continue;
+      for (const item of registeredProvider.getProfiles?.() || []) {
+        if (item?.signedOut === true) {
+          this.explicitlySignedOutProfiles.add(registeredProvider.id + "::" + item.id);
         }
       }
     }
@@ -670,7 +815,7 @@ class BrowserHost {
       if (!providerObj?.isProfileSupported?.() || typeof providerObj.hasAuthCookies !== "function") continue;
       let providerChanged = false;
       for (const profile of providerObj.getProfiles()) {
-        if (this.explicitlySignedOutProfiles?.has(`${providerObj.id}::${profile.id}`)) {
+        if (isProfileExplicitlySignedOut(this, providerObj, profile.id)) {
           continue;
         }
         const partition = providerObj.partitionForProfile(profile.id);
@@ -1554,7 +1699,7 @@ class BrowserHost {
     this.explicitlySignedOutProfiles ||= new Set();
     this.explicitlySignedOutProfiles.add(`${providerObj.id}::${cleanProfileId}`);
     if (providerObj.isProfileSupported?.()) {
-      providerObj.updateProfileAuthentication?.(cleanProfileId, false);
+      providerObj.updateProfileAuthentication?.(cleanProfileId, false, { signedOut: true });
     }
     this.turnTabManager?.freshSurfacePool?.invalidate(
       (identity) => identity.providerId === providerObj.id && identity.profileId === cleanProfileId,
@@ -1582,6 +1727,10 @@ class BrowserHost {
     this.writeDescriptor();
     this.publishState?.(this.snapshot());
     return true;
+  }
+
+  async trySilentRefreshExternalProfile(providerId, profileId = null, options = {}) {
+    return await trySilentRefreshExternalProfileForHost(this, providerId, profileId, options);
   }
 
   async endTurn(
@@ -1640,9 +1789,7 @@ class BrowserHost {
     let isAlreadyAuthenticated = Boolean(
       activeProfile ? activeProfile.authenticated : this.authenticatedByProvider?.[providerObj.id],
     );
-    const explicitlySignedOut = Boolean(
-      this.explicitlySignedOutProfiles?.has(`${providerObj.id}::${activeProfileId}`),
-    );
+    const explicitlySignedOut = isProfileExplicitlySignedOut(this, providerObj, activeProfileId);
     if (!isAlreadyAuthenticated && !explicitlySignedOut && typeof providerObj.hasAuthCookies === "function") {
       const hasCookies = await providerObj.hasAuthCookies(this.view?.webContents?.session);
       if (hasCookies === true) {
@@ -1652,6 +1799,15 @@ class BrowserHost {
         providerObj.updateProfileAuthentication?.(activeProfileId, true);
         this._persistProviderProfiles?.(providerObj);
         this.onProfileAuthenticated?.(providerObj.id, activeProfileId);
+      }
+    }
+
+    if (usesExternalChromeLogin(this, providerObj) && !isAlreadyAuthenticated) {
+      const silentResult = await trySilentRefreshExternalProfileForHost(this, providerObj.id, activeProfileId, {
+        targetSession: this.view?.webContents?.session,
+      });
+      if (silentResult?.refreshed) {
+        isAlreadyAuthenticated = true;
       }
     }
 
@@ -1744,19 +1900,7 @@ class BrowserHost {
         const browserSession = contents.session;
         this.homeSurfaceOpen = true;
         await contents.loadURL(IDLE_BROWSER_URL);
-        await browserSession.clearStorageData({ storages: ["cookies", "localstorage"] });
-        for (const cookie of sessionData.cookies) {
-          try {
-            await browserSession.cookies.set(cookie);
-          } catch (cookieError) {
-            this.logger?.warn?.("browser.external_login_cookie_rejected", {
-              name: cookie?.name,
-              message: cookieError instanceof Error ? cookieError.message : String(cookieError),
-            });
-          }
-        }
-        browserSession.flushStorageData?.();
-        await browserSession.cookies?.flushStore?.();
+        await importExternalCookiesIntoSession(browserSession, sessionData.cookies, this.logger);
         await contents.loadURL(providerObj.homeUrl);
 
         if (Array.isArray(sessionData.localStorage) && sessionData.localStorage.length > 0) {
@@ -1817,9 +1961,12 @@ class BrowserHost {
       if (this.authView) this.closeAuthView(this.authView, true, false);
       const contents = this.view.webContents;
       await contents.session.clearStorageData();
+      const activeProfileId = providerObj.getActiveProfileId?.() || "default";
+      this.explicitlySignedOutProfiles ||= new Set();
+      this.explicitlySignedOutProfiles.add(providerObj.id + "::" + activeProfileId);
       this.authenticatedByProvider ||= {};
       this.authenticatedByProvider[providerObj.id] = false;
-      providerObj.updateProfileAuthentication?.(providerObj.getActiveProfileId?.(), false);
+      providerObj.updateProfileAuthentication?.(activeProfileId, false, { signedOut: true });
       this._persistProviderProfiles?.(providerObj);
       this.setState({
         authenticated: false,
@@ -1912,14 +2059,53 @@ class BrowserHost {
       } else {
         const resultUrl = String(result.url || url || "").toLowerCase();
         let shouldMarkSignedOut = true;
+        let explicitlyLoginScreen = false;
         if (typeof providerObj.hasAuthCookies === "function") {
           const hasCookies = await providerObj.hasAuthCookies(this.view.webContents.session);
-          const explicitlyLoginScreen = result.readyState === "complete"
-            && (resultUrl.includes("accounts.google.com") || result.signInButton === true);
+          explicitlyLoginScreen = result.readyState === "complete"
+            && (
+              providerObj.isInteractiveAuthUrl?.(result.url || url) === true
+              || resultUrl.includes("accounts.google.com")
+              || result.signInButton === true
+            );
           shouldMarkSignedOut = explicitlyLoginScreen || hasCookies === false;
+        }
+        if (shouldMarkSignedOut && explicitlyLoginScreen && usesExternalChromeLogin(this, providerObj)) {
+          const activeProfileId = providerObj.getActiveProfileId?.() || "default";
+          const silentResult = await trySilentRefreshExternalProfileForHost(this, providerObj.id, activeProfileId, {
+            targetSession: this.view.webContents.session,
+          });
+          if (silentResult?.refreshed && !this.view.webContents.isDestroyed()) {
+            await this.view.webContents.loadURL(providerObj.homeUrl).catch(() => {});
+            const retryProbe = await providerObj.probeAuthentication(this.view.webContents).catch(() => null);
+            if (retryProbe?.authenticated) {
+              this.explicitlySignedOutProfiles?.delete(providerObj.id + "::" + activeProfileId);
+              this.reauthenticationRequired = false;
+              this.authenticatedByProvider[providerObj.id] = true;
+              providerObj.updateProfileAuthentication?.(activeProfileId, true);
+              this._persistProviderProfiles?.(providerObj);
+              this.onProfileAuthenticated?.(providerObj.id, activeProfileId);
+              this.setState({
+                status: this.activeTraceId ? "running" : "ready",
+                message: this.activeTraceId
+                  ? providerObj.displayName + " is working"
+                  : providerObj.displayName + " is ready",
+                authenticated: true,
+                url: retryProbe.url || providerObj.homeUrl,
+                title: providerObj.getFallbackTitle(),
+                loading: false,
+              });
+              this.syncViewVisibility?.();
+              return this.snapshot();
+            }
+          }
         }
         if (shouldMarkSignedOut) {
           const activeProfileId = providerObj.getActiveProfileId?.() || "default";
+          if (explicitlyLoginScreen) {
+            this.explicitlySignedOutProfiles ||= new Set();
+            this.explicitlySignedOutProfiles.add(providerObj.id + "::" + activeProfileId);
+          }
           this.turnTabManager?.freshSurfacePool?.invalidate(
             identity => identity.providerId === providerObj.id
               && identity.profileId === activeProfileId,
@@ -1930,7 +2116,11 @@ class BrowserHost {
               && identity.profileId === activeProfileId,
           );
           this.authenticatedByProvider[providerObj.id] = false;
-          providerObj.updateProfileAuthentication?.(providerObj.getActiveProfileId?.(), false);
+          providerObj.updateProfileAuthentication?.(
+            activeProfileId,
+            false,
+            explicitlyLoginScreen ? { signedOut: true } : undefined,
+          );
           this._persistProviderProfiles?.(providerObj);
         }
         const loaded = result.readyState === "complete";

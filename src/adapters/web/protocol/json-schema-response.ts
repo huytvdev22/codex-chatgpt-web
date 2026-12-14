@@ -1,4 +1,5 @@
 import type { CodexJsonSchemaOutputFormat } from "../../../types";
+import { isWebCannedRefusal } from "./canned-refusal-detector";
 import type { StrictWebResponseResult } from "./strict-response-parser";
 import { stripOuterCodeFence } from "./strip-code-fence";
 
@@ -265,6 +266,14 @@ export function parseAndValidateJsonSchemaResponse(
 ): StrictWebResponseResult {
   const parsed = parseJsonValue(rawResponse);
   if (!parsed.ok) {
+    if (isWebCannedRefusal(rawResponse)) {
+      return {
+        kind: "protocol_error",
+        code: "CANNED_REFUSAL",
+        message: `Hệ thống lọc tự động của Web AI vừa trả về câu từ chối mẫu (canned refusal) thay vì JSON cho schema "${outputFormat.name}".`,
+        rawResponse,
+      };
+    }
     return {
       kind: "protocol_error",
       code: "INVALID_JSON_SCHEMA_OUTPUT",

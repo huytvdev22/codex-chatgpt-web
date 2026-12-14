@@ -50,6 +50,15 @@ contextBridge.exposeInMainWorld("codexWebLauncher", {
   saveSkills: (settings) => ipcRenderer.invoke("launcher:skills-save", settings),
   pickSkillDirectory: () => ipcRenderer.invoke("launcher:skills-pick-directory"),
   openSkillDirectory: (targetPath) => ipcRenderer.invoke("launcher:skills-open-directory", targetPath),
+  getMcpServers: () => ipcRenderer.invoke("launcher:mcp-get"),
+  saveMcpServer: (draft) => ipcRenderer.invoke("launcher:mcp-save-server", draft),
+  toggleMcpServer: (id, enabled) => ipcRenderer.invoke("launcher:mcp-toggle-server", { id, enabled }),
+  deleteMcpServer: (id) => ipcRenderer.invoke("launcher:mcp-delete-server", { id }),
+  importExternalMcpServers: (sourceId, serverNames) =>
+    ipcRenderer.invoke("launcher:mcp-import-external", { sourceId, serverNames }),
+  testMcpServer: (id) => ipcRenderer.invoke("launcher:mcp-test-server", { id }),
+  saveMcpBridgePolicy: (patch) => ipcRenderer.invoke("launcher:mcp-save-policy", patch),
+  openMcpConfig: () => ipcRenderer.invoke("launcher:mcp-open-config"),
   getUsage: (range) => ipcRenderer.invoke("launcher:usage-get", range),
   getPerformance: (sessionId) => ipcRenderer.invoke("launcher:performance-get", sessionId),
   startPerformanceRecording: (name) => ipcRenderer.invoke("launcher:performance-start", name),
@@ -90,4 +99,5 @@ contextBridge.exposeInMainWorld("codexWebLauncher", {
   onNavigateSurface: (listener) => subscription("launcher:navigate-surface", listener),
   onModelsChanged: (listener) => subscription("launcher:models-changed", listener),
   onLimitsChanged: (listener) => subscription("launcher:limits-changed", listener),
+  onMcpChanged: (listener) => subscription("launcher:mcp-changed", listener),
 });
