@@ -1,12 +1,12 @@
-# Kiến trúc hệ thống Codex Web GPT
+# Kiến trúc hệ thống Codex Hub
 
 > **Status:** Current
 >
-> **Last verified:** 2026-11-05
+> **Last verified:** 2026-12-14
 >
-> **Verified against commit:** `7a36e2b`
+> **Verified against commit:** `6314fc1`
 >
-> **Project version:** `6.9.5`
+> **Project version:** `6.19.13`
 >
 > **Source of truth:** Source code, tests, `package.json` và `launcher/package.json`
 
@@ -16,11 +16,12 @@ Tài liệu này mô tả kiến trúc đang được thể hiện trực tiếp
 
 - Local Responses API server.
 - Provider routing và adapter contract.
-- Các Web Adapter hiện có.
-- Native Codex passthrough.
+- 5 Web Adapter hiện có (`m365-copilot`, `chatgpt`, `gemini`, `ai-studio`, `duck-ai`).
 - Responses continuation và compaction.
-- Electron Launcher và browser surface ownership.
-- Logging vận hành tối thiểu.
+- Multi-Profile isolation, sticky routing, cooldown & failover (`src/limits/`).
+- Các phân hệ mở rộng: Assistant API, Images, Gemini Speech, Usage, MCP Servers, Skills, Personalization.
+- Electron Launcher, `FreshSurfacePool` và browser surface ownership.
+- Operational logging, Response Parse Diagnostics và `TurnTraceRecorder`.
 - Build, test và architectural gates.
 
 Tài liệu không mô tả lại chi tiết selector DOM, prompt template hoặc từng model cụ thể. Các nội
@@ -29,7 +30,7 @@ dung đó thay đổi thường xuyên và phải được đọc từ source c�
 ## 2. Tổng quan hệ thống
 
 ```text
-Codex Desktop / Codex CLI
+Codex Desktop / Codex CLI / Assistant Clients
           |
           | HTTP trên loopback
           v
@@ -38,30 +39,29 @@ Local Responses API Server
           +-- GET  /v1/models
           +-- POST /v1/responses
           +-- POST /v1/responses/compact
-          +-- POST /v1/alpha/search
+          +-- POST /v2/responses
+          +-- /clients/assistant/v1/{models,responses,responses/compact,images/*}
           +-- POST /v1/images/generations
           +-- POST /v1/images/edits
+          +-- POST /v1beta/models/:model:(generateContent|streamGenerateContent)
+          +-- GET  /v1/limits, /healthz, /docs & /admin/*
           |
-          +-- Web provider route
-          |      |
-          |      +-- ChatGPT Web
-          |      +-- Microsoft 365 Copilot
-          |
-          +-- Native Codex passthrough
+          +-- ModelRegistry -> AdapterRegistry -> WebTurnEngine
                  |
-                 +-- Responses
-                 +-- Compact
-                 +-- Search
-                 +-- Image generation/editing
+                 +-- m365-copilot  (Microsoft 365 Copilot)
+                 +-- chatgpt       (ChatGPT Web)
+                 +-- gemini        (Gemini Web: chat + image)
+                 +-- ai-studio     (Google AI Studio: chat + speech)
+                 +-- duck-ai       (Duck.ai)
 
 Electron Launcher
           |
-          +-- Runtime supervision
-          +-- Embedded browser surfaces
-          +-- Browser turn control server
+          +-- Runtime supervision (launcher/electron/runtime/)
+          +-- Embedded browser host, multi-profile & FreshSurfacePool (launcher/electron/browser/)
+          +-- Browser turn control server (launcher/electron/browser/control-server.cjs)
           +-- Codex integration setup
-          +-- MCP/tunnel setup where applicable
-          +-- Updates, state and local operational logging
+          +-- Quản trị Models, Limits, Usage, Performance, Diagnostics, Personalization, Skills, MCP
+          +-- Updates, state and local operational logging (launcher/electron/infra/)
 ```
 
 ## 3. Luồng end-to-end từ Codex tới Web Provider
@@ -181,9 +181,11 @@ và không gọi upstream model endpoint. Sau đó catalog vẫn được bổ s
 Model ID trong catalog là dữ liệu quyết định route của lượt gọi tiếp theo. Ví dụ:
 
 ```text
-m365-copilot/gpt-5.6  -> Microsoft 365 Copilot Adapter
-chatgpt-web           -> ChatGPT Web Adapter
-gpt-5.6-sol           -> Native passthrough
+m365-copilot/*        -> Microsoft 365 Copilot Adapter (`m365-copilot`)
+chatgpt/*             -> ChatGPT Web Adapter (`chatgpt`)
+gemini/*              -> Gemini Web Adapter (`gemini`)
+ai-studio/*           -> Google AI Studio Adapter (`ai-studio`)
+duck-ai/*             -> Duck.ai Adapter (`duck-ai`)
 ```
 
 ### 3.3. Luồng gửi một user request
@@ -226,7 +228,7 @@ src/server.ts
           +-- liên kết AbortSignal với client connection
           |
           v
-responseRequest()
+ResponsesController -> ResponsesService
           |
           +-- readJsonRequestBody()
           +-- đọc model ID
@@ -234,30 +236,29 @@ responseRequest()
           |
           +---------------------------------------------------+
           |                                                   |
-          | Web model                                         | Native model
+          | Registered Web model                              | Unknown / disabled model
           v                                                   v
-handle<Provider>ResponseRequest()                 forwardNativeCodexRequest(
-          |                                           ..., "responses")
-          v                                                   |
-expandPreviousResponseInput()                                v
-          |                                        Native Codex/OpenAI endpoint
-          v                                                   |
-parseRequest()                                                v
-          |                                        Response trả nguyên protocol
+ModelRegistry.findProvider(model)                 HTTP 400 invalid_request_error
+          v
+AdapterRegistry.createAdapter(providerId)
+          v
+expandPreviousResponseInput() -> parseRequest()
           v
 ProviderAdapter.runTurn()
 ```
 
-Routing precedence hiện tại trong `responseRequest()`:
+Các `providerId` được đăng ký trong `ModelRegistry` (`src/models/model-registry.ts`) và `AdapterRegistry` (`src/adapters/adapter-registry.ts`):
 
 ```text
 1. m365-copilot
-2. chatgpt-web
-3. model khác -> native Responses passthrough
+2. ai-studio
+3. gemini
+4. chatgpt
+5. duck-ai
 ```
 
-Routing được xác định bằng `isProviderModel()` trong `src/models/model-registry.ts`. Server không
-dựa vào display name và không đoán provider từ nội dung prompt.
+Routing được xác định động bằng `ModelRegistry.getInstance().findProvider(model)`. Server không
+dựa vào display name, không đoán provider từ nội dung prompt và từ chối model không hợp lệ với HTTP `400`.
 
 ### 3.4. Parse request và continuation
 
@@ -358,15 +359,14 @@ src/launcher-browser-host.ts
           | POST <control-endpoint>/v1/turn/start
           | Authorization: Bearer <launcher control token>
           v
-launcher/electron/control-server.cjs
+launcher/electron/browser/control-server.cjs
           |
           v
-Provider Surface Manager
+BrowserHost + TurnTabManager + BaseBrowserProvider (`launcher/electron/browser/providers/*`)
           |
-          +-- cấp hoặc reuse WebContentsView
+          +-- cấp từ FreshSurfacePool hoặc reuse WebContentsView theo `(providerId, profileId)`
           +-- trả surfaceId
           +-- trả conversationId nếu có
-          +-- trả connector binding state nếu có
           |
           v
 Browser Worker kết nối surface qua Launcher CDP (`Page` Playwright)
@@ -939,12 +939,13 @@ HTTP `503`.
 | Shared Web strict response protocol | `src/adapters/web/protocol/` |
 | Shared Web tool mapping | `src/adapters/web/tools/` |
 | Shared Web conversation & turn guard | `src/adapters/web/conversation/`, `src/adapters/web/execution/` |
-| M365 provider modules (6 core files) | `src/adapters/m365-copilot/` |
+| 5 Web provider adapters | `src/adapters/{m365-copilot,chatgpt,gemini,ai-studio,duck-ai}/` |
 | Adapter events sang Responses API | `src/bridge.ts` |
-| Browser ownership | `src/launcher-browser-host.ts`, `launcher/electron/control-server.cjs` |
-| Browser surfaces | `launcher/electron/*-surface-manager.cjs` |
-| Native passthrough | `src/native-passthrough.ts`, `src/native-network.ts` |
-| Compaction | `src/responses/compaction.ts`, `src/server.ts` |
+| Browser ownership | `src/launcher-browser-host.ts`, `launcher/electron/browser/control-server.cjs` |
+| Browser surfaces & providers | `launcher/electron/browser/browser-host.cjs`, `launcher/electron/browser/providers/*` |
+| Multi-Profile & Failover | `src/limits/profile-failover-coordinator.ts`, `src/limits/thread-profile-binding-store.ts` |
+| Assistant, Images & Speech | `src/assistant/`, `src/controllers/images-controller.ts`, `src/controllers/gemini-speech-controller.ts` |
+| Compaction | `src/responses/compaction.ts`, `src/services/responses-service.ts` |
 
 ## 4. Thành phần cấp cao
 
@@ -981,17 +982,19 @@ Các route được xác nhận từ source:
 
 | Method | Route | Trách nhiệm |
 | --- | --- | --- |
-| `GET` | `/v1/models` | Lấy native catalog và bổ sung các Web model khả dụng |
-| `POST` | `/v1/responses` | Route request tới Web Adapter hoặc native Codex |
-| `POST` | `/v1/responses/compact` | Compact Web context hoặc forward native compact |
-| `POST` | `/v1/alpha/search` | Forward native authenticated search |
-| `POST` | `/v1/images/generations` | Forward native image generation |
-| `POST` | `/v1/images/edits` | Forward native image editing |
+| `GET` | `/v1/models` | Trả về danh sách Web model khả dụng theo `ModelRegistry` & `ModelConfigStore` |
+| `POST` | `/v1/responses` | Route request tới Web Adapter tương ứng qua `ResponsesService` |
+| `POST` | `/v1/responses/compact` | Nén ngữ cảnh hội thoại Web |
+| `POST` | `/v2/responses` | Raw Responses endpoint (`RawResponsesService`) |
+| `GET/POST` | `/clients/assistant/v1/*` | Luồng Assistant client (`models`, `responses`, `responses/compact`, `images/*`) |
+| `POST` | `/v1/images/generations`, `/v1/images/edits` | Tạo / chỉnh sửa ảnh qua `ImagesService` (Gemini Image Worker) |
+| `POST` | `/v1beta/models/:model:(generateContent\|streamGenerateContent)` | Luồng Gemini Speech / TTS (`GeminiSpeechService`) |
+| `GET` | `/v1/limits`, `/healthz`, `/docs` | Giới hạn công khai, healthcheck và tài liệu Swagger |
+| `GET/PUT/POST` | `/admin/*` | Quản trị daemon (`drain`, `resume`, `cancel-turn`, `interrupt-turn`, `cancel-turns`, `shutdown`, `models/*`, `limits/*`) |
 
 `GET /v1/responses` không cung cấp WebSocket transport và trả về HTTP `426`.
 
-Server quản lý vòng đời HTTP turn, client cancellation, drain state và turn interruption. Native
-request vẫn được forward thay vì bị ép qua Web Adapter.
+Server quản lý vòng đời HTTP turn (`HttpTurnCounter`), client cancellation, drain state và turn interruption.
 
 ### 4.3. Model registry và provider routing
 
@@ -1001,8 +1004,11 @@ provider và model route.
 Các provider ID hiện được định nghĩa:
 
 ```text
-chatgpt-web
 m365-copilot
+ai-studio
+gemini
+chatgpt
+duck-ai
 ```
 
 Mỗi provider định nghĩa:
@@ -1016,9 +1022,9 @@ Mỗi provider định nghĩa:
 - Input modalities.
 - Reasoning levels.
 
-`responseRequest()` trong ../src/server.ts kiểm tra provider theo registry. Nếu
-model không thuộc Web provider nhưng là chuỗi hợp lệ, request được forward tới native Codex
-Responses API.
+`ResponsesService` tra cứu provider qua `ModelRegistry.getInstance().findProvider(model)` và khởi tạo
+adapter qua `AdapterRegistry.getInstance().createAdapter(providerId)`. Model không khớp bất kỳ provider
+nào đang bật sẽ bị từ chối với HTTP `400 invalid_request_error`.
 
 ## 5. Adapter contract
 
@@ -1191,20 +1197,23 @@ Main process kết nối:
 
 ### 8.2. Browser host
 
-../launcher/electron/browser-host.cjs quản lý browser
-surface và turn tab.
+../launcher/electron/browser/browser-host.cjs quản lý browser
+surface, multi-profile isolation, `TurnTabManager`, `TurnTabScheduler`, `FreshSurfacePool` và `BackgroundWorkerHost`.
 
-Provider-specific surface managers hiện có:
+Các browser provider kế thừa `BaseBrowserProvider` (`../launcher/electron/browser/providers/base-browser-provider.cjs`):
 
-- ../launcher/electron/chatgpt-surface-manager.cjs
-- ../launcher/electron/m365-surface-manager.cjs
+- ../launcher/electron/browser/providers/m365/
+- ../launcher/electron/browser/providers/chatgpt/
+- ../launcher/electron/browser/providers/gemini/
+- ../launcher/electron/browser/providers/ai-studio/
+- ../launcher/electron/browser/providers/duck-ai/
 
 Browser host chịu trách nhiệm ownership và lifecycle. Provider adapter chịu trách nhiệm thao tác
 provider page. Không nên chuyển provider parsing vào Electron main process.
 
 ### 8.3. Browser control server
 
-../launcher/electron/control-server.cjs cung cấp local
+../launcher/electron/browser/control-server.cjs cung cấp local
 control contract giữa runtime helper và Launcher browser host.
 
 Contract này quản lý:
@@ -1220,7 +1229,7 @@ Control server không phải public internet API.
 
 ### 8.4. Runtime supervisor
 
-../launcher/electron/runtime-supervisor.cjs quản lý
+../launcher/electron/runtime/runtime-supervisor.cjs quản lý
 daemon/runtime lifecycle, health checking, recovery và shutdown boundaries.
 
 Daemon hỗ trợ drain/resume để tránh restart hoặc stop khi active turn chưa được giải phóng an toàn.
@@ -1230,46 +1239,25 @@ Daemon hỗ trợ drain/resume để tránh restart hoặc stop khi active turn 
 Renderer nằm tại ../launcher/src/:
 
 - ../launcher/src/App.tsx: top-level product flow và settings surfaces.
+- ../launcher/src/components/: các màn hình quản trị (`ModelsSurface`, `UsageSurface`, `PerformanceSurface`, `ResponseParseSurface`, `PersonalizationSurface`, `SkillsSurface`, `McpServersSurface`, `AppUpdaterSection`).
 - ../launcher/src/types.ts: typed preload contract và renderer state.
 - ../launcher/src/i18n.ts: localized UI copy.
 
 Renderer không truy cập trực tiếp filesystem, child process hoặc browser internals. Các hành động
 đặc quyền đi qua preload IPC contract.
 
-## 9. Interaction modes
+## 9. Multi-Profile, Failover & Các phân hệ mở rộng
 
-Source và UI hiện phân biệt:
+- **Multi-Profile & Failover (`../src/limits/`):**
+  - Cô lập 3 lớp theo `(providerId, profileId)`: thư mục Chrome login (`chrome-login-profiles/<provider>/<profileId>`), Electron session partition (`persist:codex-web-<provider>[-<profileId>]`) và conversation store riêng.
+  - `ThreadProfileBindingStore` gắn sticky `(threadId, providerId) -> profileId`; `ProfileFailoverCoordinator` phối hợp với `ProfileCooldownStore` và `ProfileQuotaCycleStore` để tự xoay profile khi chạm giới hạn.
+- **MCP Servers (`../src/mcp/`, `../launcher/electron/infra/mcp-servers-store.cjs`):** Quản trị cấu hình MCP TOML và chính sách Web Bridge trên Launcher.
+- **Personalization (`../src/personalization/`) & Skills (`../src/skills/`):** Quét/đồng bộ skills cục bộ và biên dịch ngữ cảnh cá nhân hóa vào prompt.
+- **Usage & Performance (`../src/usage/`, `../launcher/electron/infra/performance-*.cjs`):** Ghi nhận usage, định dạng footer và thu thập resource metrics.
 
-- Automatic browser interaction.
-- Manual interaction, được trình bày trong sản phẩm dưới tên Zero Risk.
+## 10. Chính sách định tuyến Web-only
 
-Trong Automatic mode, browser worker có thể thao tác provider page theo contract của adapter.
-
-Trong manual mode:
-
-- Launcher không tự đọc hoặc gửi nội dung trên page theo workflow Zero Risk.
-- Người dùng copy, paste, chọn model/connector và xác nhận `Sent`.
-- Control metadata và turn ownership vẫn do local runtime quản lý.
-
-Các thuật ngữ `browser-only`, `full` và MCP capability xuất hiện trong ChatGPT Web product flow.
-Provider-specific behavior phải được xác nhận từ adapter, Launcher setup code và tests trước khi
-áp dụng cho provider khác.
-
-## 10. Native passthrough
-
-../src/native-passthrough.ts và
-../src/native-network.ts giữ native Codex request ngoài Web Adapter path.
-
-Các request được forward gồm:
-
-- Responses.
-- Responses compact.
-- Search.
-- Image generation.
-- Image editing.
-
-Authorization của incoming Codex request được dùng theo native forwarding contract. Web browser
-session không cung cấp credential cho native OpenAI endpoints.
+Codebase hiện tại đã loại bỏ hoàn toàn `native-passthrough.ts`, `native-network.ts` và route `/v1/alpha/search`. Mọi request hợp lệ đều đi qua các Web Adapter đã đăng ký trong `ModelRegistry` & `AdapterRegistry`; model không hợp lệ hoặc thuộc provider đang tắt sẽ bị từ chối với HTTP `400 invalid_request_error`.
 
 ## 11. Codex integration
 
@@ -1288,20 +1276,9 @@ minh hoàn tất.
 
 ## 12. Logging và diagnostics
 
-Structured observability, trace propagation và Activity/Trace Explorer đã bị loại bỏ.
-
-../launcher/electron/logging.cjs vẫn được giữ làm operational
-logger tối thiểu cho:
-
-- Launcher startup.
-- Process và stream failures.
-- IPC handler failures.
-- Runtime supervision.
-- Log rotation.
-- Credential redaction.
-
-Logger này không phải distributed tracing system và không cung cấp Activity UI hoặc safe-log export.
-Local JSONL log phải được xem là dữ liệu nhạy cảm.
+- **Operational logger (`../launcher/electron/infra/logging.cjs`):** Ghi log khởi động Launcher, lỗi tiến trình/stream/IPC, supervision, log rotation và credential redaction. Local JSONL log là dữ liệu nhạy cảm.
+- **Response Parse Diagnostics (`../src/adapters/web/diagnostics/`, `../launcher/electron/infra/response-parse-store.cjs`):** Phân loại và lưu log lỗi parse/preflight/refusal để tra cứu trên `ResponseParseSurface`.
+- **Turn Trace Recorder (`../src/adapters/web/execution/turn-trace-recorder.ts`):** Mặc định tắt (`off`); khi bật chủ đích qua `CODEX_WEB_TURN_TRACE=1`, ghi snapshot request/prompt/raw response ra đĩa để debug.
 
 ## 13. Security boundaries
 

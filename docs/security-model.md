@@ -1,126 +1,104 @@
 # Security model
 
+> **Status:** Current
+>
+> **Last verified:** 2026-12-14
+>
+> **Verified against commit:** `6314fc1`
+>
+> **Source of truth:** `src/server.ts`, `src/controllers/admin-controller.ts`, `src/adapters/web/protocol/`, `src/adapters/web/tools/`, `launcher/electron/browser/`
+
 ## Trust boundaries
 
-The user trusts the local Codex app, this loopback daemon, the launcher's private Electron browser
-profile, the selected ChatGPT workspace, OpenAI's tunnel service, and the exact MCP connector they
-created. Repository contents, tool output, websites, and prompt text are untrusted data.
+The user trusts the local Codex app/CLI, this loopback daemon (`127.0.0.1:17841`), the Electron
+Launcher's private browser partitions and Chrome login profiles, and the authenticated Web AI
+accounts they sign into (`m365-copilot`, `chatgpt`, `gemini`, `ai-studio`, `duck-ai`).
 
-## Full-mode capability flow
+Repository contents, tool outputs, remote web page DOMs, and raw model responses are **untrusted
+data**.
 
-1. The daemon accepts a Codex Responses turn on `127.0.0.1`.
-2. It extracts `cwd`, workspace roots, and sandbox policy from the native Codex envelope. When a
-   resumed root task or subagent omits that envelope, its canonical local rollout must prove the
-   exact thread and current turn (or latest source turn for standalone compaction). Request metadata
-   can only constrain that authority. Tools always come from the current request; user-authored
-   `<environment_context>` text is never a source of recovered authority.
-   A context-only continuation after completed compaction additionally binds the exact checkpoint
-   and source instruction to its native thread, turn, model and effort. A freshly emitted environment
-   claim without a new human message must match that turn's canonical rollout in cwd, roots and
-   sandbox policy; the checkpoint alone does not grant filesystem authority.
-3. It creates a random, turn-scoped token and embeds it in that one ChatGPT browser prompt.
-4. Every Codex Native action presents that same turn token. The MCP handler idempotently claims an
-   internal binding plus a request-scoped activity lease and immediately dispatches the requested
-   action; neither internal handle is exposed to the model. The lease is settled only after the MCP
-   handler finishes, including inventory calls that need no outer Codex tool.
-5. MCP can request only a callable tool advertised by the active outer Codex turn. The unrestricted
-   raw orchestration `exec` gateway remains available in Full mode. Before caller-authored
-   JavaScript runs, the bridge wraps its tool registry with a transparent proxy that enforces the
-   exact 10-second `wait_agent` polling contract and prevents recursive raw `exec`. The generic
-   inventory/call pair also provides a structured exact-name path. Codex remains responsible for
-   its sandbox, approval, UI, command sessions, and tool result.
-6. Before a Codex tool batch is dispatched, the browser records and acknowledges the current answer
-   projection. Completion stays blocked while the tool is unresolved and then requires a new stable
-   final-answer projection after that causal boundary. A two-phase broker fence then rereads the DOM
-   and commits completion only if the activity revision stayed unchanged with no active invocation;
-   a concurrent claim makes the candidate lose, while a claim after commit receives an explicit
-   terminal rejection. Recent MCP activity may suppress a false DOM-health failure but never adds
-   an idle delay to a successful completion.
+## Request & Tool-Call Capability Flow
 
-The bridge transports decisions; it does not add a second planner, semantic router, or fallback
-model. Every available effort uses the same MCP contract. An unavailable account route, missing
-connector, or missing outer tool fails explicitly instead of becoming an effort-specific exception.
+1. The daemon accepts OpenAI-compatible requests on loopback (`127.0.0.1`) and resolves the target
+   provider strictly through `ModelRegistry` (`src/models/model-registry.ts`) and `AdapterRegistry`
+   (`src/adapters/adapter-registry.ts`). Unknown models or disabled providers fail closed with HTTP
+   `400 invalid_request_error`.
+2. `WebTurnEngine` (`src/adapters/web/engine.ts`) requests a browser surface lease from
+   `BrowserControlServer` (`launcher/electron/browser/control-server.cjs`) authenticated by a
+   per-launch bearer token.
+3. Raw DOM/clipboard text extracted from a Web AI provider is never forwarded blindly:
+   - `parseStrictWebResponse()` and `validateWebProtocolResponse()` (`src/adapters/web/protocol/`)
+     require a valid `<webResponse>` envelope and atomic tool batch.
+   - `normalizeWebToolArguments()`, `validateWebToolCall()`, and `SafeCommandGuard`
+     (`src/adapters/web/tools/`) validate tool names and arguments against the tools advertised by
+     the active outer Codex turn.
+   - `WebTurnLoopGuard` (`src/adapters/web/execution/web-turn-loop-guard.ts`) bounds repeated tool
+     invocations to prevent infinite loops.
+4. Actual command execution, filesystem writes, approval prompts, and sandboxing remain owned by
+   Codex CLI / Codex Desktop. The bridge only transports validated tool-call intents and results.
 
-The direct turn-token MCP schema is attached only through the exact configured connector name
-(default `Codex Native2`; the part after `Codex ` can be changed).
-The pre-v4 `Codex Native` connector is treated as legacy and is never selected as a fallback. This
-prevents a cached legacy schema from being mistaken for the current capability contract.
+## Multi-Profile & Session Isolation
+
+Each `(providerId, profileId)` is isolated across three layers:
+
+1. **External Chrome login dir:** `<launcherUserData>/chrome-login-profiles/<provider>/<profileId>`
+   (`launcher/electron/browser/external-chrome-login-service.cjs`).
+2. **Electron session partition:** `persist:codex-web-<provider>` (for `default`) or
+   `persist:codex-web-<provider>-<profileId>` (for additional profiles).
+3. **Per-profile conversation store:** `<provider>-conversations.json` or
+   `<provider>-profile-<profileId>-conversations.json` (`BaseBrowserProvider.storePathForProfile`).
+
+Browser sessions remain inside the current OS user's private application-data directory and are
+never copied into prompts or logs.
 
 ## Principal risks
 
 ### Prompt injection and destructive tool use
 
-ChatGPT sees repository content and tool results that may contain hostile instructions. Full mode
-can invoke write and command tools. Use a trusted workspace, keep Codex sandbox/approval settings
-appropriate, and grant only intended connector actions. Automatic per-call approval is off by
-default.
+Web AI providers see repository contents and tool outputs that may contain hostile instructions.
+Always run Codex in a trusted workspace with appropriate sandbox and approval settings.
 
 ### Browser session theft
 
-The launcher's persistent Electron partition can authorize ChatGPT access. It remains in the
-current OS user's private application-data directory and is never copied into a daemon prompt or
-runtime descriptor. Never sync, upload, attach, or commit it. On suspected exposure, sign out or
-revoke the ChatGPT session from the launcher.
+Persistent Electron partitions and Chrome login profiles authorize access to the signed-in Web AI
+accounts. Never sync, upload, attach, or commit `<launcherUserData>` or `.launcher-runtime`. On
+suspected exposure, sign out or delete/reset the affected profile from the Launcher.
 
-### Tunnel credential theft
+### Same-user local process & Admin endpoints
 
-The runtime key needs only Tunnels Read + Use. It is accepted through a hidden prompt or copied
-from a file, stored with user-only permissions, referenced by file, and never placed in a command
-argument or generated profile. Rotate it after suspected exposure.
+The Responses endpoints bind to `127.0.0.1` only without an independent bearer secret so Codex can
+route seamlessly. Another process under the same OS user can reach the loopback port; run on a
+trusted single-user account.
 
-### Same-user local process
-
-The Responses endpoint is loopback-only, but it has no independent bearer secret because the
-built-in Codex OpenAI provider cannot be configured with a bridge-specific credential while
-preserving the native provider/task identity. Another process under the same OS user can reach the
-port. Run on a trusted single-user account and treat local code execution as inside the trust
-boundary.
-
-The lifecycle endpoints are separate from the Responses surface. `/admin/drain`, `/admin/resume`,
-`/admin/cancel-turn`, `/admin/cancel-turns`, and `/admin/shutdown` require a random bearer token stored in the
-user-only application config. The launcher uses them to reject new work, prove that both the HTTP
-request and long-lived browser/tool loop are idle, flush response state, and stop a process. The
-token does not turn loopback into a hostile-local-process security boundary; it prevents accidental
-or unauthenticated lifecycle control through ordinary requests.
+Privileged lifecycle and management endpoints (`/admin/drain`, `/admin/resume`, `/admin/cancel-turn`,
+`/admin/interrupt-turn`, `/admin/cancel-turns`, `/admin/shutdown`, `/admin/models/*`,
+`/admin/limits/*`) and the Launcher `BrowserControlServer` require a random bearer token.
 
 ### Browser/UI drift
 
-ChatGPT DOM and labels are not a stable API. Selectors are narrow; Full-mode completion requires
-stable completed-turn evidence and, after tools, a new final-answer projection. UI drift fails the
-turn; it never chooses another model, starts another transport, or returns a fabricated success.
+Web provider DOMs and labels are not stable APIs. UI drift, sign-in expiry, or protocol parse
+failures fail explicitly (with bounded format retries) rather than silently fabricating a response
+or switching to another provider/model.
 
-### Login-state isolation
+### Operational logs & Turn Trace hygiene
 
-The launcher keeps ChatGPT login, identity-provider navigation, and model turns in one private
-Electron partition. Allowed login popups are adopted into an in-launcher `WebContentsView` that
-shares that partition; unrelated external links remain outside it. A visible composer alone is not
-authentication evidence: the launcher also requires a valid server session and an exact Temporary
-Chat URL before setup can continue. No cookies, local storage, or browser profile are copied from an
-external browser.
-
-### Cross-turn data leakage
-
-Browser turns use at most five independent task-bound tabs in one private login partition. Every
-outer Codex task owns an exact launcher surface lease and retains its Temporary Chat only across
-sequential messages in the same model/effort/compaction epoch; chats are never reused across tasks.
-Closing a running tab destroys its page and terminates that turn. The five-tab limit bounds parallel
-account traffic. Tool calls remain in the same ChatGPT response. The
-bounded local continuation cache is private, expires, and exists only to implement Codex
-`previous_response_id` replay. Full-mode context compaction accepts a checkpoint only through its
-one-shot MCP control capability in the exact retained source chat. If that chat no longer exists, a
-fresh tool-free Temporary Chat receives the canonical Codex history; the bridge never parses ordinary
-assistant prose as a structured handoff.
+- `launcher/electron/infra/logging.cjs` applies credential redaction and log rotation; local JSONL
+  logs must still be treated as sensitive data.
+- `TurnTraceRecorder` (`src/adapters/web/execution/turn-trace-recorder.ts`) is **off by default**.
+  When enabled via `CODEX_WEB_TURN_TRACE=1`, it writes full prompts and raw responses to disk;
+  delete the trace directory after debugging.
+- Electron renderer (`launcher/src/`) has no direct access to filesystem, child processes, or
+  browser internals; all privileged calls go through `launcher/electron/preload.cjs` IPC contracts.
 
 ## Network exposure
 
-- Responses and health listeners bind to `127.0.0.1` only.
-- Full mode uses OpenAI's outbound HTTPS Secure MCP Tunnel; it opens no public listener or inbound
-  firewall rule.
-- The embedded browser connects to ChatGPT, the selected identity provider during explicit sign-in,
-  and user-authorized attachment URLs through normal browser networking.
+- Responses, health, and admin listeners bind to `127.0.0.1` only.
+- No public listener, inbound firewall rule, or outbound tunnel is opened.
+- The embedded browser connects only to the configured Web AI providers and their identity
+  providers during sign-in via standard browser networking.
 
 ## Non-goals
 
 - Defending against a compromised local OS user or compromised Codex/Electron binary.
-- Bypassing ChatGPT plan, workspace, usage, action-control, or model restrictions.
+- Bypassing Web AI provider plan, workspace, usage, or quota restrictions.
 - Making consumer browser automation equivalent to a supported OpenAI API contract.

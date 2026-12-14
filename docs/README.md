@@ -1,8 +1,8 @@
 # Tài liệu dự án
 
 > **Status:** Current
-> **Last verified:** 2026-11-05
-> **Verified against commit:** `ade242a`
+> **Last verified:** 2026-12-14
+> **Verified against commit:** `6314fc1`
 > **Nguồn sự thật:** Source code, tests và scripts trong `package.json`
 
 ## Nguyên tắc
@@ -23,11 +23,12 @@ Tài liệu kiến trúc không được tự nhận là nguồn sự thật cao
 | --- | --- | --- | --- |
 | ../README.md | Cài đặt và sử dụng | Current | Kiểm tra theo mỗi release |
 | [Kiến trúc toàn hệ thống](system-architecture.md) | Server, provider routing, adapter contract, Launcher và lifecycle | Current | Cập nhật khi boundary hoặc contract thay đổi |
-| [Kiến trúc ChatGPT Web](architecture.md) | Contract chuyên sâu của ChatGPT Web, MCP và browser lifecycle | Review required | Đối chiếu source và ChatGPT Web tests |
-| [Mô hình bảo mật](security-model.md) | Trust boundary và invariant | Review required | Đối chiếu tests bảo mật |
+| [Kiến trúc ChatGPT Web (Legacy)](architecture.md) | Snapshot lịch sử của kiến trúc ChatGPT Web + Tunnel cũ | Superseded (Historical) | Chỉ dùng tra cứu lịch sử; xem `system-architecture.md` |
+| [Mô hình bảo mật](security-model.md) | Trust boundary, multi-profile isolation và invariant | Current | Đối chiếu tests bảo mật khi đổi boundary |
 | [Release validation](release-validation.md) | Quality gate phát hành | Review required | Đồng bộ với `package.json` và CI |
-| [Hướng dẫn Web adapter](adding-new-web-adapter-guide.md) | Mở rộng provider | Current, verify | Kiểm tra bằng contract hiện tại |
+| [Hướng dẫn Web adapter](adding-new-web-adapter-guide.md) | Mở rộng provider | Current | Kiểm tra bằng contract hiện tại |
 | [Build Windows](build-windows.md) | Build launcher trên Windows | Review required | Chạy lại trên môi trường sạch |
+| [Packaging Offline](packaging-offline.md) | Đóng gói bản cài Windows offline (`package:win:offline`) | Current | Kiểm tra khi đổi Electron/Bun version |
 | [Performance Metrics – P8](performance-metrics.md) | Recording, resource metrics, tab lifecycle, turn timing và baseline benchmark | Review required | Kiểm thử UI thực tế và thu thập baseline trước khi tối ưu allocation |
 | [Phase 5 – New Conversation First](phase-5-new-conversation-first.md) | Thiết kế Fresh Surface Pool dùng chung cho toàn bộ adapter, adaptive retention và tối ưu conversation mới | In progress | Đã xong Phase 5.0–5.2 trên ChatGPT (`c6033d4`); xem mục 16 để tiếp tục mở rộng đa adapter & Phase 5.3+ |
 | troubleshooting/README.md | Chỉ mục lỗi đã xử lý | Current | Cập nhật sau mỗi bug fix |
@@ -76,8 +77,8 @@ Source of truth: <source/test paths>
 ## Kế hoạch audit
 
 1. Duy trì `system-architecture.md` làm living architecture của toàn hệ thống.
-2. Audit `architecture.md` như tài liệu chuyên sâu ChatGPT Web, không dùng thay cho kiến trúc đa provider.
-3. Đồng bộ `security-model.md` với approval, launcher authorization và MCP lifecycle.
+2. Giữ `architecture.md` ở trạng thái `Superseded (Historical)` chỉ để tra cứu rationale lịch sử.
+3. Duy trì `security-model.md` đồng bộ với multi-profile isolation, launcher authorization, tool guard và MCP Web Bridge.
 4. Đồng bộ `release-validation.md` với quality gates thực tế và local launcher logging.
 5. Chuẩn hóa `build-windows.md`, loại bỏ đường dẫn máy cá nhân và version runtime ghi cứng.
 6. Kiểm tra định kỳ link tương đối, file reference và metadata xác minh của tài liệu hiện hành.

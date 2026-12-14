@@ -1,5 +1,13 @@
 # Architecture
 
+> **Status:** Superseded (Historical)
+>
+> **Superseded by:** [Kiến trúc toàn hệ thống](system-architecture.md)
+>
+> **Last verified:** 2026-12-14 (archived snapshot)
+>
+> **Lưu ý:** Tài liệu bên dưới là snapshot lịch sử của kiến trúc cũ chỉ dành riêng cho ChatGPT Web + OpenAI Tunnel + `Codex Native2` / `Zero Risk` (không còn tồn tại trong codebase `v6.19.13`). Chỉ dùng để tra cứu rationale lịch sử; không dùng làm tài liệu tham chiếu cho implementation hiện hành.
+
 ```text
 Codex app / CLI
       │ Responses API on loopback
