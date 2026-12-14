@@ -4520,10 +4520,19 @@ dialog.models-edit-dialog::backdrop {
 }
 
 .response-parse-table thead {
+  background: var(--color-background-elevated);
+}
+
+.response-parse-table thead th {
   position: sticky;
   inset-block-start: 0;
   z-index: 2;
   background: var(--color-background-elevated);
+}
+
+.response-parse-table thead th:first-child {
+  inset-inline-start: 0;
+  z-index: 3;
 }
 
 .response-parse-table th,
@@ -4551,6 +4560,22 @@ dialog.models-edit-dialog::backdrop {
 
 .response-parse-table tbody tr:last-child > * {
   border-block-end: 0;
+}
+
+.response-parse-pagination {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-block-start: 10px;
+  font-size: 12px;
+}
+
+.response-parse-pagination-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
 }
 
 .response-parse-row-btn[aria-current="true"] {
@@ -4741,12 +4766,13 @@ dialog.models-edit-dialog::backdrop {
   }
 
   .response-parse-table td:nth-child(2)::before { content: "Provider: "; color: var(--color-text-tertiary); }
-  .response-parse-table td:nth-child(3)::before { content: "Result: "; color: var(--color-text-tertiary); }
-  .response-parse-table td:nth-child(4)::before { content: "Error code: "; color: var(--color-text-tertiary); }
-  .response-parse-table td:nth-child(5)::before { content: "Attempt: "; color: var(--color-text-tertiary); }
-  .response-parse-table td:nth-child(6)::before { content: "Source: "; color: var(--color-text-tertiary); }
-  .response-parse-table td:nth-child(7)::before { content: "Raw size: "; color: var(--color-text-tertiary); }
-  .response-parse-table td:nth-child(8)::before { content: "Trace ID: "; color: var(--color-text-tertiary); }
+  .response-parse-table td:nth-child(3)::before { content: "Category: "; color: var(--color-text-tertiary); }
+  .response-parse-table td:nth-child(4)::before { content: "Result: "; color: var(--color-text-tertiary); }
+  .response-parse-table td:nth-child(5)::before { content: "Error code: "; color: var(--color-text-tertiary); }
+  .response-parse-table td:nth-child(6)::before { content: "Attempt: "; color: var(--color-text-tertiary); }
+  .response-parse-table td:nth-child(7)::before { content: "Source: "; color: var(--color-text-tertiary); }
+  .response-parse-table td:nth-child(8)::before { content: "Raw size: "; color: var(--color-text-tertiary); }
+  .response-parse-table td:nth-child(9)::before { content: "Trace ID: "; color: var(--color-text-tertiary); }
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -22,6 +22,8 @@ export interface ResponseParseListFilters {
   onlyRetries?: boolean;
   sinceMs?: number;
   query?: string;
+  limit?: number;
+  offset?: number;
 }
 
 export interface ResponseParseLogSummary {
@@ -94,6 +96,10 @@ export interface DiagnosticsLogSettingsPatch {
 
 export interface ResponseParseListSnapshot {
   records: ResponseParseLogListItem[];
+  totalFiltered?: number;
+  offset?: number;
+  limit?: number;
+  hasMore?: boolean;
   summary: ResponseParseLogSummary;
   filePath: string;
   storageError: boolean;

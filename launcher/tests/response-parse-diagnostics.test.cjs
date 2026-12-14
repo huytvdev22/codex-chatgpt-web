@@ -202,6 +202,7 @@ test("Response Parser UI, preload, IPC router và main.cjs được nối đầy
   assert.match(surfaceSource, /role="tabpanel"/);
   assert.match(surfaceSource, /role="status"/);
   assert.match(surfaceSource, /aria-label="Category filter"/);
+  assert.match(surfaceSource, /aria-label="Diagnostics pagination"/);
 });
 
 test("ResponseParseDiagnosticsStore hỗ trợ category filter, runtime_error, warning và mặc định parse cho log cũ", (t) => {
@@ -335,4 +336,77 @@ test("ResponseParseDiagnosticsStore.saveSettings() lưu diagnostics-settings.jso
   );
   assert.equal(savedRaw.enabled, false);
   assert.equal(savedRaw.maxFileMb, 100);
+});
+
+test("ResponseParseDiagnosticsStore cache theo file stat, đọc detail theo byte offset và hỗ trợ phân trang limit/offset", (t) => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "launcher-rp-perf-"));
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+
+  const diagDir = path.join(tmpDir, "diagnostics");
+  fs.mkdirSync(diagDir, { recursive: true });
+  const filePath = path.join(diagDir, "response-parse.jsonl");
+  const now = new Date("2026-12-14T10:00:00.000Z");
+
+  const records = Array.from({ length: 5 }, (_, idx) => ({
+    id: `rp_${idx + 1}`,
+    timestamp: new Date(now.getTime() - (5 - idx) * 60_000).toISOString(),
+    providerId: idx % 2 === 0 ? "gemini" : "chatgpt",
+    category: "parse",
+    resultKind: idx === 2 ? "protocol_error" : "final_answer",
+    errorCode: idx === 2 ? "BAD_ENVELOPE" : undefined,
+    rawLength: 100 + idx,
+    preview: `preview-${idx + 1}`,
+    rawResponse: `full-raw-payload-${idx + 1}`,
+  }));
+  fs.writeFileSync(
+    filePath,
+    `${records.map((item) => JSON.stringify(item)).join("\n")}\n`,
+    "utf8",
+  );
+
+  const store = createResponseParseStore({ coreHome: tmpDir, now: () => now });
+
+  const page1 = store.list({ limit: 2, offset: 0 });
+  assert.equal(page1.records.length, 2);
+  assert.deepEqual(page1.records.map((r) => r.id), ["rp_5", "rp_4"]);
+  assert.equal(page1.totalFiltered, 5);
+  assert.equal(page1.offset, 0);
+  assert.equal(page1.limit, 2);
+  assert.equal(page1.hasMore, true);
+  assert.equal(store._diskParseCount, 1);
+
+  const page2 = store.list({ limit: 2, offset: 2 });
+  assert.deepEqual(page2.records.map((r) => r.id), ["rp_3", "rp_2"]);
+  assert.equal(page2.hasMore, true);
+
+  const page3 = store.list({ limit: 2, offset: 4 });
+  assert.deepEqual(page3.records.map((r) => r.id), ["rp_1"]);
+  assert.equal(page3.hasMore, false);
+
+  // Detail và filter lặp lại khi file không đổi không được đọc/parse lại toàn bộ file
+  const detail3 = store.detail("rp_3");
+  assert.ok(detail3);
+  assert.equal(detail3.record.rawResponse, "full-raw-payload-3");
+  assert.equal(store.list({ providerId: "gemini", limit: 10, offset: 0 }).totalFiltered, 3);
+  assert.equal(store._diskParseCount, 1);
+
+  // Khi file thay đổi kích thước (append record mới), cache tự động invalidate
+  const appended = {
+    id: "rp_6",
+    timestamp: new Date(now.getTime() - 10_000).toISOString(),
+    providerId: "gemini",
+    category: "parse",
+    resultKind: "final_answer",
+    rawLength: 200,
+    preview: "preview-6",
+    rawResponse: "full-raw-payload-6",
+  };
+  fs.appendFileSync(filePath, `${JSON.stringify(appended)}\n`, "utf8");
+
+  const afterAppend = store.list({ limit: 2, offset: 0 });
+  assert.equal(store._diskParseCount, 2);
+  assert.equal(afterAppend.totalFiltered, 6);
+  assert.equal(afterAppend.records[0].id, "rp_6");
+  assert.equal(store.detail("rp_6")?.record.rawResponse, "full-raw-payload-6");
+  assert.equal(store._diskParseCount, 2);
 });
