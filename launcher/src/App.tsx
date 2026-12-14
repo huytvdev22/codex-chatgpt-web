@@ -17,6 +17,7 @@ import { Icon, type IconName } from "./icons";
 import { PersonalizationSurface } from "./components/PersonalizationSurface";
 import { ModelsSurface } from "./components/ModelsSurface";
 import { SkillsSurface } from "./components/SkillsSurface";
+import { McpServersSurface } from "./components/McpServersSurface";
 import { UsageSurface } from "./components/UsageSurface";
 import { PerformanceSurface } from "./components/PerformanceSurface";
 import { ResponseParseSurface } from "./components/ResponseParseSurface";
@@ -571,6 +572,12 @@ function LauncherShell({
                   label={copy.skills}
                   onClick={() => navigateSurface("skills")}
                 />
+                <SidebarItem
+                  active={surface === "mcp"}
+                  icon="mcp"
+                  label={copy.mcpServersNav}
+                  onClick={() => navigateSurface("mcp")}
+                />
               </SidebarGroup>
               <SidebarGroup label={copy.monitoring}>
                 <SidebarItem
@@ -667,6 +674,13 @@ function LauncherShell({
             ) : null}
             {surface === "skills" ? (
               <SkillsSurface
+                api={api!}
+                copy={copy}
+                setError={setError}
+              />
+            ) : null}
+            {surface === "mcp" ? (
+              <McpServersSurface
                 api={api!}
                 copy={copy}
                 setError={setError}

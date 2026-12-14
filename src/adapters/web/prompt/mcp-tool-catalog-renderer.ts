@@ -1,3 +1,4 @@
+import { mcpSettingsStore, type McpBridgeSettings } from "../../../mcp";
 import type { NormalizedTool } from "../normalization/canonical-types";
 import {
   INTERNAL_TOOL_DESCRIBE_NAME,
@@ -10,6 +11,7 @@ export interface McpInitialCatalogOptions {
   deferredNamespaces?: string[];
   assistantName?: string;
   cwd?: string;
+  mcpSettings?: McpBridgeSettings;
 }
 
 export interface McpToolDeltaOptions {
@@ -162,19 +164,21 @@ function buildExampleSnippet(tools: NormalizedTool[], cwd?: string): string {
  */
 export class McpToolCatalogRenderer {
   renderInitialCatalog(options: McpInitialCatalogOptions): string {
-    const { tools, deferredNamespaces = [], cwd } = options;
+    const { tools, deferredNamespaces = [], cwd, mcpSettings } = options;
+    const effectiveMcpSettings = mcpSettings ?? mcpSettingsStore.getSnapshot().settings;
+    const visibleTools = mcpSettingsStore.filterVisibleTools(tools, effectiveMcpSettings);
 
-    if (tools.length === 0) {
+    if (visibleTools.length === 0) {
       return "Các lệnh cầu nối hỗ trợ:\nHiện không có lệnh nào khả dụng ở lượt này.";
     }
 
     const coreTools: NormalizedTool[] = [];
     const describeNeededTools: NormalizedTool[] = [];
 
-    for (const tool of tools) {
+    for (const tool of visibleTools) {
       const wireName = tool.identity.qualifiedName || tool.identity.name;
       if (
-        WebToolRegistry.getTier(tool) === "core" &&
+        WebToolRegistry.getTier(tool, effectiveMcpSettings) === "core" &&
         !COMPLEX_CORE_TOOL_NAMES.has(wireName)
       ) {
         coreTools.push(tool);
@@ -213,7 +217,7 @@ export class McpToolCatalogRenderer {
       );
     }
 
-    const example = buildExampleSnippet(tools, cwd);
+    const example = buildExampleSnippet(visibleTools, cwd);
     if (example) {
       lines.push("", example);
     }

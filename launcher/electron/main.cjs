@@ -47,6 +47,7 @@ const {
 const { writePrivateFileAtomic } = require("./infra/atomic-file.cjs");
 const { createPersonalizationStore } = require("./infra/personalization-store.cjs");
 const { createSkillsStore } = require("./infra/skills-store.cjs");
+const { createMcpServersStore } = require("./infra/mcp-servers-store.cjs");
 const { createUsageStore } = require("./infra/usage-store.cjs");
 const { PerformanceStore } = require("./infra/performance-store.cjs");
 const { PerformanceResourceCollector } = require("./infra/performance-resource-collector.cjs");
@@ -585,6 +586,10 @@ async function start() {
       path.join(CORE_HOME, "skills.json"),
       path.join(CORE_HOME, "discovered-skills.json"),
     ),
+    mcpServersStore: createMcpServersStore({
+      codexConfigPath: path.join(LAUNCHER_PROFILE.codexHome, "config.toml"),
+      settingsPath: path.join(CORE_HOME, "mcp-settings.json"),
+    }),
     usageStore: createUsageStore(
       path.join(CORE_HOME, "usage-settings.json"),
       path.join(CORE_HOME, "usage-history.jsonl"),

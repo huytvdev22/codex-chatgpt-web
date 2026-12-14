@@ -1,3 +1,4 @@
+import { mcpSettingsStore, type McpBridgeSettings } from "../../../mcp";
 import { namespacedToolName, type CodexTool } from "../../../types";
 import type { NormalizedTool } from "../normalization/canonical-types";
 
@@ -168,18 +169,26 @@ export class WebToolRegistry {
     );
   }
 
+  static extractMcpShortName(rawName: string): string | undefined {
+    return mcpSettingsStore.extractMcpShortName(rawName);
+  }
+
   static isReadOnlyTool(name?: string): boolean {
     if (!name || typeof name !== "string") return false;
     const normalized = this.normalizeToolName(name).toLowerCase();
     return READ_ONLY_TOOLS.has(normalized) || READ_ONLY_TOOLS.has(name.trim().toLowerCase());
   }
 
-  static getTier(tool: NormalizedTool): WebToolTier {
+  static getTier(tool: NormalizedTool, mcpSettings?: McpBridgeSettings): WebToolTier {
     const wireName = tool.identity.qualifiedName || tool.identity.name;
     if (!tool.identity.namespace && CORE_TIER_TOOL_NAMES.has(tool.identity.name)) {
       return "core";
     }
     if (CORE_TIER_TOOL_NAMES.has(wireName)) {
+      return "core";
+    }
+    const effectiveSettings = mcpSettings ?? mcpSettingsStore.getSnapshot().settings;
+    if (mcpSettingsStore.isToolPinned(tool, effectiveSettings)) {
       return "core";
     }
     return "extended";
@@ -233,6 +242,7 @@ export class WebToolRegistry {
   static findMatchingClientTool(
     requestedName: string,
     clientTools: CodexTool[] = [],
+    options?: { allowMcpShortNameFallback?: boolean },
   ): CodexTool | undefined {
     const clean = requestedName.startsWith("functions.")
       ? requestedName.slice("functions.".length)
@@ -251,17 +261,37 @@ export class WebToolRegistry {
     if (exact) return exact;
 
     const shortMatches = clientTools.filter(tool => tool.name === clean);
-    return shortMatches.length === 1 ? shortMatches[0] : undefined;
+    if (shortMatches.length === 1) return shortMatches[0];
+    if (shortMatches.length > 1) return undefined;
+
+    const allowFallback =
+      options?.allowMcpShortNameFallback ?? mcpSettingsStore.getSnapshot().settings.shortNameFallback;
+    if (!allowFallback) return undefined;
+
+    const exactMcpSuffixMatches = clientTools.filter(tool => {
+      const mcpShort = mcpSettingsStore.extractMcpShortName(tool.name);
+      return mcpShort !== undefined && mcpShort === clean;
+    });
+    if (exactMcpSuffixMatches.length === 1) return exactMcpSuffixMatches[0];
+    if (exactMcpSuffixMatches.length > 1) return undefined;
+
+    const lowerClean = clean.toLowerCase();
+    const ciMcpSuffixMatches = clientTools.filter(tool => {
+      const mcpShort = mcpSettingsStore.extractMcpShortName(tool.name);
+      return mcpShort !== undefined && mcpShort.toLowerCase() === lowerClean;
+    });
+    return ciMcpSuffixMatches.length === 1 ? ciMcpSuffixMatches[0] : undefined;
   }
 
   static isClientToolAdvertised(
     requestedName: string,
     clientTools: CodexTool[] = [],
+    options?: { allowMcpShortNameFallback?: boolean },
   ): boolean {
     if (clientTools.length === 0) {
       return BRIDGE_TOOLS.has(this.normalizeToolName(requestedName));
     }
-    return this.findMatchingClientTool(requestedName, clientTools) !== undefined;
+    return this.findMatchingClientTool(requestedName, clientTools, options) !== undefined;
   }
 
   static toCodexWireToolName(tool: CodexTool): string {
@@ -309,10 +339,13 @@ export class WebToolRegistry {
   static describeTools(
     requestedNames: string[],
     activeTools: NormalizedTool[],
+    options?: { allowMcpShortNameFallback?: boolean },
   ): ToolDescribeLookupResult {
     const found: McpToolFullSpec[] = [];
     const notFound: Array<{ requestedName: string; suggestions: string[] }> = [];
     const seen = new Set<string>();
+    const allowFallback =
+      options?.allowMcpShortNameFallback ?? mcpSettingsStore.getSnapshot().settings.shortNameFallback;
 
     for (const rawName of requestedNames) {
       const trimmed = String(rawName || "").trim();
@@ -334,7 +367,7 @@ export class WebToolRegistry {
         : trimmed;
       const lower = clean.toLowerCase();
 
-      const matched = activeTools.find(tool => {
+      let matched = activeTools.find(tool => {
         const dotted = tool.identity.qualifiedName;
         const underscored = tool.identity.namespace
           ? `${tool.identity.namespace}__${tool.identity.name}`
@@ -347,6 +380,22 @@ export class WebToolRegistry {
           tool.identity.name === clean
         );
       });
+
+      if (!matched && allowFallback) {
+        const exactSuffix = activeTools.filter(tool => {
+          const mcpShort = mcpSettingsStore.extractMcpShortName(tool.identity.name);
+          return mcpShort !== undefined && mcpShort === clean;
+        });
+        if (exactSuffix.length === 1) {
+          matched = exactSuffix[0];
+        } else if (exactSuffix.length === 0) {
+          const ciSuffix = activeTools.filter(tool => {
+            const mcpShort = mcpSettingsStore.extractMcpShortName(tool.identity.name);
+            return mcpShort !== undefined && mcpShort.toLowerCase() === lower;
+          });
+          if (ciSuffix.length === 1) matched = ciSuffix[0];
+        }
+      }
 
       if (matched) {
         const key = matched.identity.qualifiedName;
