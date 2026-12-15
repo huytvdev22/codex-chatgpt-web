@@ -8,7 +8,7 @@ import {
   type ProviderLimitCheckResult,
 } from "../../limits/types";
 import { parseQuotaResetAtMs } from "../../limits/profile-cooldown-store";
-import { isGeminiAuthUrl } from "./conversation-url";
+import { detectGeminiSignedOutDom, isGeminiAuthUrl } from "./conversation-url";
 
 export const GEMINI_USAGE_URL = "https://gemini.google.com/usage";
 
@@ -192,7 +192,7 @@ export class GeminiUsageLimitChecker {
       .catch(() => {});
 
     const finalUrl = typeof page.url === "function" ? page.url() : GEMINI_USAGE_URL;
-    if (isGeminiAuthUrl(finalUrl)) {
+    if (isGeminiAuthUrl(finalUrl) || (await detectGeminiSignedOutDom(page))) {
       return {
         status: "signed_out",
         planName: null,

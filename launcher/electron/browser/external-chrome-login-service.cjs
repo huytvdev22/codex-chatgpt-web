@@ -297,7 +297,7 @@ class ExternalChromeLoginService {
     profileName = "",
     targetUrl,
     validateCookies,
-    refreshWaitMs = 8_000,
+    refreshWaitMs = 15_000,
   }) {
     if (!this.profilesRoot) {
       return { ok: false, reason: "no_persistent_profile" };

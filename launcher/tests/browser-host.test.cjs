@@ -3758,3 +3758,183 @@ test("chrome-client-hints-preload buildChromeRuntimeShimScript populates loadTim
   assert.equal(csi.onloadT, 1_700_000_000_110);
   assert.equal(csi.tran, 15);
 });
+
+test("BrowserHost.trySilentRefreshExternalProfile với preserveExistingStorage:true giữ nguyên storage và cập nhật externalProfileLastRefreshedAt", async () => {
+  const { AiStudioBrowserProvider } = require("../electron/browser/providers/ai-studio/ai-studio-browser-provider.cjs");
+  const provider = new AiStudioBrowserProvider();
+  provider.configureProfiles({
+    activeProfileId: "default",
+    profiles: [{ id: "default", name: "Default", authenticated: true }],
+  });
+
+  const clearedStorages = [];
+  const setCookies = [];
+  let flushedStore = false;
+  let flushedStorage = false;
+  const fakeSession = {
+    clearStorageData: async (opts) => {
+      clearedStorages.push(opts);
+    },
+    cookies: {
+      set: async (cookie) => {
+        setCookies.push(cookie);
+      },
+      flushStore: async () => {
+        flushedStore = true;
+      },
+    },
+    flushStorageData: () => {
+      flushedStorage = true;
+    },
+  };
+
+  const fakeHost = {
+    provider: "ai-studio",
+    providerRegistry: {
+      has: (id) => id === "ai-studio",
+      get: (id) => (id === "ai-studio" ? provider : null),
+    },
+    view: {
+      webContents: {
+        isDestroyed: () => false,
+        session: fakeSession,
+      },
+    },
+    explicitlySignedOutProfiles: new Set(["ai-studio::default"]),
+    silentRefreshLastAttemptAt: new Map(),
+    externalProfileLastRefreshedAt: new Map(),
+    authenticatedByProvider: { "ai-studio": true },
+    externalChromeLogin: {
+      getState: () => null,
+      hasPersistentProfile: () => true,
+      silentRefresh: async () => ({
+        ok: true,
+        session: {
+          cookies: [
+            { url: "https://google.com/", name: "__Secure-1PSIDTS", value: "fresh-ts", path: "/" },
+          ],
+        },
+      }),
+    },
+    setState() {},
+    writeDescriptor() {},
+    publishState() {},
+    _persistProviderProfiles() {},
+    onProfileAuthenticated() {},
+  };
+
+  const res = await BrowserHost.prototype.trySilentRefreshExternalProfile.call(
+    fakeHost,
+    "ai-studio",
+    "default",
+    { proactive: true, preserveExistingStorage: true, cooldownMs: 0 },
+  );
+
+  assert.equal(res.refreshed, true);
+  assert.equal(res.cookieCount, 1);
+  assert.equal(clearedStorages.length, 0);
+  assert.equal(setCookies.length, 1);
+  assert.equal(setCookies[0].name, "__Secure-1PSIDTS");
+  assert.equal(flushedStore, true);
+  assert.equal(flushedStorage, true);
+  assert.equal(fakeHost.explicitlySignedOutProfiles.has("ai-studio::default"), false);
+  assert.equal(fakeHost.externalProfileLastRefreshedAt.get("ai-studio::default") > 0, true);
+});
+
+test("TurnTabManager.initializeTurnTab phát hiện Gemini Guest DOM qua probeAuthentication và tự silent refresh + reload", async () => {
+  const { EventEmitter } = require("node:events");
+  const { TurnTabManager } = require("../electron/browser/turn-tab-manager.cjs");
+  const { GeminiBrowserProvider } = require("../electron/browser/providers/gemini/gemini-browser-provider.cjs");
+
+  const provider = new GeminiBrowserProvider();
+  provider.configureProfiles({
+    activeProfileId: "default",
+    profiles: [{ id: "default", name: "Default", authenticated: true }],
+  });
+
+  let probeCall = 0;
+  provider.probeAuthentication = async () => {
+    probeCall += 1;
+    if (probeCall === 1) {
+      return {
+        url: "https://gemini.google.com/app",
+        composer: true,
+        signInButton: true,
+        accountControl: false,
+        authenticated: false,
+        readyState: "complete",
+      };
+    }
+    return {
+      url: "https://gemini.google.com/app",
+      composer: true,
+      signInButton: false,
+      accountControl: true,
+      authenticated: true,
+      readyState: "complete",
+    };
+  };
+
+  const loadedUrls = [];
+  const contents = new EventEmitter();
+  contents.isDestroyed = () => false;
+  contents.getURL = () => loadedUrls.at(-1) || "about:blank";
+  contents.session = {};
+  contents.executeJavaScript = async () => true;
+  contents.loadURL = async (url) => {
+    loadedUrls.push(url);
+    queueMicrotask(() => {
+      contents.emit("did-finish-load");
+    });
+  };
+
+  const silentRefreshCalls = [];
+  const fakeHost = {
+    provider: "gemini",
+    providerRegistry: {
+      has: (id) => id === "gemini",
+      get: (id) => (id === "gemini" ? provider : null),
+    },
+    turnTabs: new Map(),
+    closedTurnOwners: new Map(),
+    userCancelledTurnOwners: new Map(),
+    lastTurnSweepAt: Date.now(),
+    syncViewVisibility() {},
+    publishState() {},
+    writeDescriptor() {},
+    snapshot: () => ({}),
+    logger: { info() {}, warn() {}, error() {} },
+    trySilentRefreshExternalProfile: async (providerId, profileId) => {
+      silentRefreshCalls.push({ providerId, profileId });
+      return { refreshed: true, cookieCount: 12 };
+    },
+  };
+
+  const manager = new TurnTabManager(fakeHost, {
+    standalone: false,
+    freshPoolEnabled: false,
+  });
+  clearInterval(manager.turnLeaseSweep);
+  manager.turnLeaseSweep = null;
+
+  const tab = {
+    id: "tab-gem-guest",
+    traceId: "trace-gem-guest",
+    provider: "gemini",
+    profileId: "default",
+    url: "https://gemini.google.com/app",
+    surfaceId: "s".repeat(32),
+    authenticationRequired: false,
+    initializingSurface: true,
+    acquisitionKind: "cold",
+    view: { webContents: contents },
+  };
+  fakeHost.turnTabs.set(tab.id, tab);
+
+  await manager.initializeTurnTab(tab, new AbortController().signal);
+
+  assert.deepEqual(silentRefreshCalls, [{ providerId: "gemini", profileId: "default" }]);
+  assert.deepEqual(loadedUrls, ["https://gemini.google.com/app", "https://gemini.google.com/app"]);
+  assert.equal(tab.authenticationRequired, false);
+  assert.equal(tab.initializingSurface, false);
+});

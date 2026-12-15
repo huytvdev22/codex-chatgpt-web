@@ -662,8 +662,20 @@ class TurnTabManager {
         }
         signal?.throwIfAborted();
         const landedUrl = typeof contents.getURL === "function" ? contents.getURL() : "";
-        const landedOnAuth = tab.authenticationRequired === true
+        let landedOnAuth = tab.authenticationRequired === true
           || providerObj.isInteractiveAuthUrl?.(landedUrl) === true;
+        if (
+          !landedOnAuth
+          && !contents.isDestroyed()
+          && providerObj.id === "gemini"
+          && typeof providerObj.probeAuthentication === "function"
+        ) {
+          const domProbe = await providerObj.probeAuthentication(contents).catch(() => null);
+          if (domProbe && domProbe.readyState === "complete" && domProbe.signInButton === true && domProbe.authenticated === false) {
+            landedOnAuth = true;
+            tab.authenticationRequired = true;
+          }
+        }
         if (
           landedOnAuth
           && !contents.isDestroyed()
@@ -692,7 +704,19 @@ class TurnTabManager {
             );
             signal?.throwIfAborted();
             const postRefreshUrl = typeof contents.getURL === "function" ? contents.getURL() : "";
-            tab.authenticationRequired = providerObj.isInteractiveAuthUrl?.(postRefreshUrl) === true;
+            let postSignedOut = providerObj.isInteractiveAuthUrl?.(postRefreshUrl) === true;
+            if (
+              !postSignedOut
+              && !contents.isDestroyed()
+              && providerObj.id === "gemini"
+              && typeof providerObj.probeAuthentication === "function"
+            ) {
+              const postProbe = await providerObj.probeAuthentication(contents).catch(() => null);
+              if (postProbe && postProbe.readyState === "complete" && postProbe.signInButton === true && postProbe.authenticated === false) {
+                postSignedOut = true;
+              }
+            }
+            tab.authenticationRequired = postSignedOut;
           }
         }
         await providerObj.markOwnedSurface(tab);

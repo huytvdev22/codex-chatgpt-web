@@ -139,6 +139,36 @@ export function normalizeCdpSameSite(raw?: string): ExtractedCookieSameSite {
   return "Unspecified";
 }
 
+export function sanitizeHeadlessChromeUserAgent(userAgent: string): string {
+  if (typeof userAgent !== "string") return "";
+  return userAgent.replace(/HeadlessChrome\//gi, "Chrome/");
+}
+
+export function isGoogleAuthTransitionUrl(rawUrl: string): boolean {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== "https:" || parsed.hostname !== "accounts.google.com") {
+    return false;
+  }
+  if (parsed.searchParams.get("passive") === "true") {
+    return true;
+  }
+  const path = parsed.pathname.toLowerCase();
+  return (
+    path.startsWith("/checkcookie") ||
+    path.startsWith("/rotatecookies") ||
+    path.startsWith("/rotatecookiespage") ||
+    path.startsWith("/setsid") ||
+    path.startsWith("/setosid") ||
+    path.startsWith("/mergesession") ||
+    path.startsWith("/listaccounts")
+  );
+}
+
 export function isInteractiveExternalLoginUrl(rawUrl: string, providerId?: string): boolean {
   let parsed: URL;
   try {
@@ -161,10 +191,70 @@ export function isInteractiveExternalLoginUrl(rawUrl: string, providerId?: strin
     "consent.google.com",
   ]);
   if (!googleAuthHosts.has(parsed.hostname)) return false;
-  if (parsed.hostname === "accounts.google.com" && parsed.searchParams.get("passive") === "true") {
+  if (isGoogleAuthTransitionUrl(rawUrl)) {
     return false;
   }
   return true;
+}
+
+async function probeExtractedPageSignedInDom(
+  page: Page,
+  providerId?: string,
+): Promise<boolean | null> {
+  if (!page || typeof page.evaluate !== "function") return null;
+  const normalizedProvider = providerId?.trim().toLowerCase() || "ai-studio";
+  if (normalizedProvider !== "gemini" && normalizedProvider !== "ai-studio") {
+    return null;
+  }
+  try {
+    return await page.evaluate((prov) => {
+      if (prov === "gemini") {
+        const accountControl = Boolean(
+          document.querySelector(
+            'a[href*="accounts.google.com/SignOutOptions"], a[aria-label*="Google Account" i], img[alt*="Google Account" i], button[aria-label*="Google Account" i]',
+          ),
+        );
+        const hasGuestPromptText = Array.from(
+          document.querySelectorAll("a, button, span, div, p"),
+        ).some((el) => {
+          const text = (el.textContent || "").trim();
+          return /sign in to save activity/i.test(text);
+        });
+        const signInButton = Boolean(
+          document.querySelector(
+            'a[href*="accounts.google.com/ServiceLogin"], a[href*="accounts.google.com/InteractiveLogin"], a[href*="accounts.google.com/v3/signin"], a[aria-label*="Sign in" i], button[aria-label*="Sign in" i]',
+          ) ||
+            hasGuestPromptText ||
+            Array.from(
+              document.querySelectorAll(
+                'a[href*="accounts.google.com"]:not([href*="SignOutOptions"]), button',
+              ),
+            ).some((el) => /^(?:sign in|log in|đăng nhập)$/i.test((el.textContent || "").trim())),
+        );
+        if (signInButton && !accountControl) return false;
+        if (accountControl && !signInButton) return true;
+        return null;
+      }
+
+      if (prov === "ai-studio") {
+        const composer = Boolean(
+          document.querySelector('textarea[aria-label="Enter a prompt"]'),
+        );
+        const signInButton = Boolean(
+          document.querySelector(
+            'a[href*="accounts.google.com"], button[aria-label*="Sign in" i]',
+          ),
+        );
+        if (signInButton && !composer) return false;
+        if (composer) return true;
+        return null;
+      }
+
+      return null;
+    }, normalizedProvider);
+  } catch {
+    return null;
+  }
 }
 
 export function filterExtractedCdpCookies(
@@ -295,7 +385,7 @@ export async function extractChromeProfileSession(options: {
 
   const timeoutMs = options.timeoutMs ?? 30_000;
   const refreshOnline = options.refreshOnline === true;
-  const refreshWaitMs = Math.max(2_000, Math.min(options.refreshWaitMs ?? 8_000, timeoutMs));
+  const refreshWaitMs = Math.max(2_000, Math.min(options.refreshWaitMs ?? 15_000, Math.min(timeoutMs, 30_000)));
   let context: BrowserContext | undefined;
   try {
     context = await chromium.launchPersistentContext(profileDir, {
@@ -326,26 +416,58 @@ export async function extractChromeProfileSession(options: {
 
     if (refreshOnline) {
       activePage = context.pages().find((candidate) => !candidate.isClosed()) ?? await context.newPage();
+      try {
+        const cdp = await context.newCDPSession(activePage);
+        try {
+          let rawUa = await activePage.evaluate(() => navigator.userAgent).catch(() => "");
+          if (!rawUa) {
+            const versionInfo = await cdp.send("Browser.getVersion").catch(() => null) as { userAgent?: string } | null;
+            rawUa = versionInfo?.userAgent || "";
+          }
+          if (rawUa && /HeadlessChrome\//i.test(rawUa)) {
+            await cdp.send("Network.setUserAgentOverride", {
+              userAgent: sanitizeHeadlessChromeUserAgent(rawUa),
+            });
+          }
+        } finally {
+          await cdp.detach().catch(() => {});
+        }
+      } catch {}
+
       await activePage.goto(options.targetUrl, {
         waitUntil: "domcontentloaded",
         timeout: refreshWaitMs,
       }).catch(() => {});
-      const settleDeadline = Date.now() + Math.min(refreshWaitMs, 4_500);
+      const settleDeadline = Date.now() + Math.min(refreshWaitMs, 8_000);
       let reachedTargetAt: number | null = null;
+      let interactiveLoginSince: number | null = null;
       while (Date.now() < settleDeadline && !activePage.isClosed()) {
         const currentUrl = activePage.url() || "";
         if (isInteractiveExternalLoginUrl(currentUrl, options.providerId)) {
-          break;
-        }
-        try {
-          if (new URL(currentUrl).origin === targetParsed.origin) {
-            if (reachedTargetAt === null) {
-              reachedTargetAt = Date.now();
-            } else if (Date.now() - reachedTargetAt >= 1_500) {
+          reachedTargetAt = null;
+          if (interactiveLoginSince === null) {
+            interactiveLoginSince = Date.now();
+          } else if (Date.now() - interactiveLoginSince >= 2_000) {
+            const loginPromptState = await activePage.evaluate(() => ({
+              ready: document.readyState === "complete",
+              hasInput: Boolean(document.querySelector('input[type="email"], input[type="password"]')),
+            })).catch(() => null);
+            if (loginPromptState?.ready || loginPromptState?.hasInput) {
               break;
             }
           }
-        } catch {}
+        } else {
+          interactiveLoginSince = null;
+          try {
+            if (new URL(currentUrl).origin === targetParsed.origin) {
+              if (reachedTargetAt === null) {
+                reachedTargetAt = Date.now();
+              } else if (Date.now() - reachedTargetAt >= 2_500) {
+                break;
+              }
+            }
+          } catch {}
+        }
         await new Promise((resolve) => setTimeout(resolve, 250));
       }
       finalUrl = activePage.url() || "";
@@ -357,6 +479,13 @@ export async function extractChromeProfileSession(options: {
         }
       })();
       authenticated = onTargetOrigin && !isInteractiveExternalLoginUrl(finalUrl, options.providerId);
+      const normalizedProvider = options.providerId?.trim().toLowerCase() || "ai-studio";
+      if (authenticated && (normalizedProvider === "gemini" || normalizedProvider === "ai-studio")) {
+        const domSignedIn = await probeExtractedPageSignedInDom(activePage, options.providerId);
+        if (domSignedIn === false) {
+          authenticated = false;
+        }
+      }
     } else {
       await context.setOffline(true);
     }

@@ -206,4 +206,23 @@ describe("Gemini Usage Limit Checker & Parsers", () => {
       new Date(2026, 11, 15, 9, 50, 0, 0).toISOString(),
     );
   });
+
+  test("GeminiUsageLimitChecker trả về signed_out khi Gemini /usage giữ URL gemini.google.com nhưng DOM ở Guest mode (Sign in)", async () => {
+    const fakePage = {
+      url: () => "https://gemini.google.com/app",
+      goto: async () => {},
+      reload: async () => {},
+      locator: () => ({
+        first: () => ({
+          waitFor: async () => {},
+        }),
+      }),
+      evaluate: async () => true,
+    } as unknown as Page;
+
+    const checker = new GeminiUsageLimitChecker();
+    const res = await checker.check(fakePage);
+    expect(res.status).toBe("signed_out");
+    expect(res.buckets).toEqual([]);
+  });
 });

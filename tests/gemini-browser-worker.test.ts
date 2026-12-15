@@ -1490,4 +1490,30 @@ describe("GeminiBrowserWorker, DomObserver & ClipboardSalvage", () => {
     expect(domFallbackCalled).toBe(true);
     expect(dialogVisible).toBe(false);
   });
+
+  test("prepareProvider phát hiện Gemini Guest mode (nút Sign in, thiếu Google Account) và ném lỗi authentication_error trước khi mở Model Picker", async () => {
+    const worker = new TestableGeminiWorker();
+    const composerLocator = {
+      isVisible: async () => true,
+    };
+    const fakePage = {
+      url: () => "https://gemini.google.com/app",
+      evaluate: async () => true,
+      locator: () => ({
+        count: async () => 1,
+        nth: () => composerLocator,
+        first: () => composerLocator,
+      }),
+    } as unknown as Page;
+
+    await expect(
+      (worker as unknown as {
+        prepareProvider: (page: Page, options: { prompt: string; modelSlug?: string; onChunk: () => void }) => Promise<void>;
+      }).prepareProvider(fakePage, {
+        prompt: "xin chào",
+        modelSlug: "4-hydrogen",
+        onChunk: () => {},
+      }),
+    ).rejects.toThrow("Phiên đăng nhập đã hết hạn");
+  });
 });

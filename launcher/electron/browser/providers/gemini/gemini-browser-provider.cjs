@@ -1,4 +1,5 @@
 const { BaseBrowserProvider, sanitizeChromeUserAgent } = require("../base-browser-provider.cjs");
+const { applyChromeClientHintsToSession } = require("../chrome-client-hints.cjs");
 const {
   GOOGLE_AUTH_COOKIE_NAMES,
   hasGoogleAuthSessionCookies,
@@ -129,6 +130,7 @@ class GeminiBrowserProvider extends BaseBrowserProvider {
     }
     const cleanUa = sanitizeChromeUserAgent(browserSession.getUserAgent());
     if (cleanUa) browserSession.setUserAgent(cleanUa);
+    applyChromeClientHintsToSession(browserSession, { userAgent: cleanUa || browserSession.getUserAgent() });
   }
 
   normalizeConversationId(value) {

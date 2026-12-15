@@ -942,3 +942,39 @@ test("gemini-turn-surface & chatgpt-turn-surface đánh dấu authenticationRequ
   assert.equal(gpt.tab.authenticationRequired, false);
 });
 
+test("GeminiBrowserProvider.onPrimarySessionCreated đồng bộ Sec-CH-UA và preload script như AI Studio", () => {
+  const { GeminiBrowserProvider } = require("../electron/browser/providers/gemini/gemini-browser-provider.cjs");
+  const { CLIENT_HINTS_PRELOAD_ID } = require("../electron/browser/providers/chrome-client-hints.cjs");
+
+  const headerListeners = [];
+  const registeredPreloads = [];
+  let appliedUa = null;
+  const fakeSession = {
+    getUserAgent: () => "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) CodexHub/6.19.13 Chrome/148.0.7778.280 Electron/42.11.18 Safari/537.36",
+    setUserAgent: (ua) => {
+      appliedUa = ua;
+    },
+    webRequest: {
+      onBeforeSendHeaders: (_filter, listener) => {
+        headerListeners.push(listener);
+      },
+    },
+    getPreloadScripts: () => registeredPreloads,
+    registerPreloadScript: (entry) => {
+      registeredPreloads.push(entry);
+      return entry.id;
+    },
+  };
+
+  const provider = new GeminiBrowserProvider();
+  provider.onPrimarySessionCreated(fakeSession);
+
+  assert.equal(
+    appliedUa,
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/148.0.7778.280 Safari/537.36",
+  );
+  assert.equal(headerListeners.length, 1);
+  assert.equal(registeredPreloads.length, 1);
+  assert.equal(registeredPreloads[0].id, CLIENT_HINTS_PRELOAD_ID);
+});
+

@@ -286,7 +286,8 @@ class BrowserControlServer {
       || request.url === "/v1/turn/end";
     const isTurnRelease = request.url === "/v1/turn/release";
     const isSessionInspect = request.url === "/v1/session/inspect";
-    if (request.method !== "POST" || (!isTurn && !isTurnRelease && !isSessionInspect)) {
+    const isSessionRefresh = request.url === "/v1/session/refresh";
+    if (request.method !== "POST" || (!isTurn && !isTurnRelease && !isSessionInspect && !isSessionRefresh)) {
       writeJson(response, 404, { error: "not_found" });
       return;
     }
@@ -298,6 +299,47 @@ class BrowserControlServer {
       if (isSessionInspect) {
         const result = await host.inspectSession();
         writeJson(response, 200, result);
+        return;
+      }
+      if (isSessionRefresh) {
+        if (!body || typeof body !== "object" || typeof body.provider !== "string" || !body.provider.trim()) {
+          throw new Error("provider is invalid");
+        }
+        const providerId = body.provider.trim().toLowerCase();
+        const registry = this.providerRegistry || host?.providerRegistry || null;
+        const providerValid = registry ? registry.has(providerId) : host?._hasProvider?.(providerId) === true;
+        if (!providerValid) {
+          throw new Error(`Unknown browser provider: ${providerId}`);
+        }
+        let profileId = "default";
+        if (body.profileId !== undefined) {
+          if (typeof body.profileId !== "string" || !/^[a-z0-9][a-z0-9-]{0,31}$/.test(body.profileId.trim().toLowerCase())) {
+            throw new Error("profileId is invalid");
+          }
+          profileId = body.profileId.trim().toLowerCase();
+        }
+        if (body.force !== undefined && typeof body.force !== "boolean") {
+          throw new Error("force is invalid");
+        }
+        if (typeof host.trySilentRefreshExternalProfile !== "function") {
+          writeJson(response, 200, {
+            ok: true,
+            refreshed: false,
+            reason: "silent_refresh_unavailable",
+          });
+          return;
+        }
+        const refreshResult = await host.trySilentRefreshExternalProfile(providerId, profileId, {
+          force: body.force === true,
+        });
+        writeJson(response, 200, {
+          ok: true,
+          refreshed: Boolean(refreshResult?.refreshed),
+          reason: refreshResult?.reason || null,
+          ...(Number.isFinite(refreshResult?.cookieCount)
+            ? { cookieCount: refreshResult.cookieCount }
+            : {}),
+        });
         return;
       }
       if (isTurnRelease) {

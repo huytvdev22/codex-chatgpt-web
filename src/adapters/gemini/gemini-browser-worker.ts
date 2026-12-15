@@ -31,7 +31,10 @@ import {
   type GeminiResponseObservation,
 } from "./gemini-dom-observer";
 import {
+  assertGeminiPageAuthenticated,
   buildGeminiConversationUrl,
+  detectGeminiSignedOutDom,
+  GEMINI_AUTH_REQUIRED_MESSAGE,
   GEMINI_CONVERSATION_ID_WAIT_TIMEOUT_MS,
   GEMINI_HOME_URL,
   GEMINI_ORIGIN,
@@ -244,6 +247,7 @@ export class GeminiBrowserWorker extends BaseWebBrowserWorker<
     await measure("composerReadyMs", () =>
       this.waitForVisibleComposer(page, 20_000, options.signal),
     );
+    await assertGeminiPageAuthenticated(page);
     await dismissGeminiDiscoveryDialogIfVisible(page, options.signal);
 
     await measure("clipboardSetupMs", () => this.clipboardSalvage.setupHook(page));
@@ -286,6 +290,9 @@ export class GeminiBrowserWorker extends BaseWebBrowserWorker<
           throw new Error(
             `[Gemini Web Error] ${capabilityResult.reason || `Limit reached for model '${target.modelLabel || target.modelSlug}'.`}`,
           );
+        }
+        if (await detectGeminiSignedOutDom(page)) {
+          throw new Error(GEMINI_AUTH_REQUIRED_MESSAGE);
         }
         throw new Error(
           `[Gemini] Không thể chuyển sang model '${target.modelLabel || target.modelSlug}' trên cuộc trò chuyện hiện tại: ${capabilityResult.reason || "không tìm thấy hoặc model bị giới hạn trên tài khoản này."}`,

@@ -677,6 +677,64 @@ export async function notifyLauncherTurn(
   }
 }
 
+export const LAUNCHER_SESSION_REFRESH_TIMEOUT_MS = 35_000;
+
+export async function requestLauncherExternalSessionRefresh(
+  descriptorPath: string,
+  options: {
+    provider: string;
+    profileId?: string;
+    force?: boolean;
+    timeoutMs?: number;
+    signal?: AbortSignal;
+  },
+): Promise<{ refreshed: boolean; reason?: string }> {
+  const timeoutMs = options.timeoutMs ?? LAUNCHER_SESSION_REFRESH_TIMEOUT_MS;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  timer.unref?.();
+  try {
+    const descriptor = readLauncherBrowserHostDescriptor(descriptorPath);
+    const response = await fetch(`${descriptor.control.endpoint}/v1/session/refresh`, {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${descriptor.control.token}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        provider: options.provider,
+        ...(options.profileId ? { profileId: options.profileId } : {}),
+        ...(options.force ? { force: true } : {}),
+      }),
+      signal: options.signal ? AbortSignal.any([controller.signal, options.signal]) : controller.signal,
+    });
+    if (!response.ok) {
+      const body = await response.json().catch(() => ({})) as Record<string, unknown>;
+      const reason = typeof body.reason === "string"
+        ? body.reason
+        : typeof body.error === "string"
+          ? body.error
+          : `http_${response.status}`;
+      return { refreshed: false, reason };
+    }
+    const body = await response.json().catch(() => ({})) as Record<string, unknown>;
+    return {
+      refreshed: body.refreshed === true,
+      ...(typeof body.reason === "string" ? { reason: body.reason } : {}),
+    };
+  } catch (error) {
+    if (options.signal?.aborted) {
+      throw new DOMException("Launcher session refresh cancelled", "AbortError");
+    }
+    return {
+      refreshed: false,
+      reason: error instanceof Error ? error.message : String(error),
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export interface ReleaseRetainedConversationOptions {
   timeoutMs?: number;
   provider?: string;

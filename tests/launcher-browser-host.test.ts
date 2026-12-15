@@ -13,6 +13,7 @@ import {
   notifyLauncherTurn,
   readLauncherBrowserHostDescriptor,
   releaseLauncherRetainedConversation,
+  requestLauncherExternalSessionRefresh,
   selectLauncherPage,
 } from "../src/launcher-browser-host";
 import type { Browser, BrowserContext, Page } from "playwright-core";
@@ -627,6 +628,50 @@ test("notifyLauncherTurn truyền acquisitionKind fresh_pool và reject giá tr�
 
     mode = "invalid";
     await expect(notifyLauncherTurn(descriptor, activity)).rejects.toThrow("invalid acquisition kind");
+  } finally {
+    server.stop(true);
+  }
+});
+
+test("requestLauncherExternalSessionRefresh xử lý 200 refreshed, 200 not refreshed và fail-safe khi 404", async () => {
+  let responseStatus = 200;
+  let responseBody: Record<string, unknown> = { ok: true, refreshed: true, cookieCount: 24 };
+  let receivedPath = "";
+  let receivedPayload: unknown = null;
+
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(req) {
+      receivedPath = new URL(req.url).pathname;
+      receivedPayload = await req.json() as Record<string, unknown>;
+      return Response.json(responseBody, { status: responseStatus });
+    },
+  });
+  try {
+    const descriptor = descriptorFile(`http://127.0.0.1:${server.port}`);
+    const okRes = await requestLauncherExternalSessionRefresh(descriptor, {
+      provider: "gemini",
+      profileId: "p2",
+    });
+    expect(receivedPath).toBe("/v1/session/refresh");
+    expect(receivedPayload).toEqual({ provider: "gemini", profileId: "p2" });
+    expect(okRes).toEqual({ refreshed: true });
+
+    responseBody = { ok: true, refreshed: false, reason: "chrome_signed_out" };
+    const signedOutRes = await requestLauncherExternalSessionRefresh(descriptor, {
+      provider: "ai-studio",
+      profileId: "default",
+    });
+    expect(signedOutRes).toEqual({ refreshed: false, reason: "chrome_signed_out" });
+
+    responseStatus = 404;
+    responseBody = { error: "not_found" };
+    const oldLauncherRes = await requestLauncherExternalSessionRefresh(descriptor, {
+      provider: "gemini",
+      profileId: "default",
+    });
+    expect(oldLauncherRes).toEqual({ refreshed: false, reason: "not_found" });
   } finally {
     server.stop(true);
   }

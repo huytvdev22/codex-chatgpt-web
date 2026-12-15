@@ -136,8 +136,19 @@ function isProfileExplicitlySignedOut(host, providerObj, profileId) {
   return providerObj?.isProfileSignedOut?.(cleanProfileId) === true;
 }
 
-async function importExternalCookiesIntoSession(browserSession, cookies, logger = null) {
-  await browserSession.clearStorageData({ storages: ["cookies", "localstorage"] });
+async function importExternalCookiesIntoSession(
+  browserSession,
+  cookies,
+  logger = null,
+  options = {},
+) {
+  const preserveExistingStorage = options?.preserveExistingStorage === true;
+  if (!preserveExistingStorage) {
+    const storages = options?.clearLocalStorage === false
+      ? ["cookies"]
+      : ["cookies", "localstorage"];
+    await browserSession.clearStorageData({ storages });
+  }
   let importedCount = 0;
   for (const cookie of Array.isArray(cookies) ? cookies : []) {
     try {
@@ -226,11 +237,17 @@ async function trySilentRefreshExternalProfileForHost(host, providerId, profileI
     browserSession,
     refreshResult.session.cookies,
     host.logger,
+    {
+      preserveExistingStorage: options.preserveExistingStorage === true,
+      clearLocalStorage: false,
+    },
   );
   if (importedCount === 0) {
     return { refreshed: false, reason: "no_cookies_imported" };
   }
 
+  host.externalProfileLastRefreshedAt ||= new Map();
+  host.externalProfileLastRefreshedAt.set(key, Date.now());
   host.explicitlySignedOutProfiles?.delete(key);
   providerObj.updateProfileAuthentication?.(cleanProfileId, true);
   host.turnTabManager?.freshSurfacePool?.invalidate(
@@ -372,6 +389,7 @@ class BrowserHost {
     this.onProfileAuthenticated = typeof onProfileAuthenticated === "function" ? onProfileAuthenticated : null;
     this.explicitlySignedOutProfiles = new Set();
     this.silentRefreshLastAttemptAt = new Map();
+    this.externalProfileLastRefreshedAt = new Map();
     this.externalChromeLogin = externalChromeLogin;
     if (profile !== "production" && profile !== "development") {
       throw new Error("Browser host profile is invalid");
@@ -1901,6 +1919,12 @@ class BrowserHost {
         this.homeSurfaceOpen = true;
         await contents.loadURL(IDLE_BROWSER_URL);
         await importExternalCookiesIntoSession(browserSession, sessionData.cookies, this.logger);
+        const importedProfileId = sessionData.profileId || providerObj.getActiveProfileId?.() || "default";
+        this.externalProfileLastRefreshedAt ||= new Map();
+        this.externalProfileLastRefreshedAt.set(
+          `${providerObj.id}::${String(importedProfileId).trim().toLowerCase() || "default"}`,
+          Date.now(),
+        );
         await contents.loadURL(providerObj.homeUrl);
 
         if (Array.isArray(sessionData.localStorage) && sessionData.localStorage.length > 0) {

@@ -11,6 +11,7 @@ const {
   dialog,
   nativeTheme,
   Notification,
+  powerMonitor,
   screen,
   shell,
   webContents,
@@ -22,6 +23,7 @@ const {
 } = require("./browser/browser-host.cjs");
 const { sanitizeChromeUserAgent } = require("./browser/providers/base-browser-provider.cjs");
 const { ExternalChromeLoginService } = require("./browser/external-chrome-login-service.cjs");
+const { ExternalAuthRefreshScheduler } = require("./browser/external-auth-refresh-scheduler.cjs");
 const { BrowserControlServer } = require("./browser/control-server.cjs");
 const { AudioMuteController } = require("./app/audio-mute-controller.cjs");
 const { getAutostart, setAutostart } = require("./app/autostart.cjs");
@@ -109,6 +111,7 @@ let browserControl = null;
 let runtimeSupervisor = null;
 let trayController = null;
 let catalogMonitor = null;
+let authRefreshScheduler = null;
 let quitting = false;
 let shutdownInProgress = false;
 let exitCommitted = false;
@@ -297,6 +300,8 @@ async function requestQuit() {
     }
     await runtimeSupervisor?.shutdown({ cancelActiveTurns: true, force: true });
     catalogMonitor?.stop();
+    authRefreshScheduler?.stop?.();
+    authRefreshScheduler = null;
     quitting = true;
     await performanceStore?.close();
     await browserHost?.persistSession();
@@ -826,6 +831,16 @@ async function start() {
         ...navigationErrorForLog(error),
       });
     });
+    authRefreshScheduler = new ExternalAuthRefreshScheduler({
+      host: browserHost,
+      logger,
+      powerMonitor,
+    });
+    void startupAuthenticationRefresh.finally(() => {
+      if (!quitting && !browserHost?.destroyed) {
+        authRefreshScheduler?.start?.();
+      }
+    });
   }
   if (!launcherSmokeTest) void updateController.checkOnce();
   if (launcherSmokeTest) {
@@ -1024,6 +1039,8 @@ async function start() {
   }).finally(finishRuntimeStartup);
 
   app.on("before-quit", (event) => {
+    authRefreshScheduler?.stop?.();
+    authRefreshScheduler = null;
     if (limitsWatchDebounce) {
       clearTimeout(limitsWatchDebounce);
       limitsWatchDebounce = null;

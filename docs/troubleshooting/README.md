@@ -5,6 +5,7 @@
 
 | ID | Vấn đề / Lỗi | Providers | Trạng thái | File chi tiết |
 | :--- | :--- | :--- | :--- | :--- |
+| **193** | Phiên Google AI Studio & Gemini nhanh hết hạn trên Windows (DBSC + lỗ hổng Silent Refresh) | `ai-studio`, `gemini`, `launcher`, `web`, `assistant` | ⏳ Chờ User Test & Confirm | [193-windows-google-dbsc-session-expiry-and-proactive-silent-refresh.md](./193-windows-google-dbsc-session-expiry-and-proactive-silent-refresh.md) |
 | **192** | Ghi log lỗi HTTP 400 pre-flight/validation của Image & Speech API vào màn Diagnostics | `gemini`, `ai-studio`, `images`, `speech`, `diagnostics` | ⏳ Chờ User Test & Confirm | [192-image-speech-preflight-diagnostics-logging.md](./192-image-speech-preflight-diagnostics-logging.md) |
 | **191** | Bắt riêng `CANNED_REFUSAL` trên Gemini Web & làm gọn payload `TOOL_RESULT_CONTINUATION` | `gemini`, `web`, `assistant`, `protocol` | ✅ Đã Confirm | [191-gemini-canned-refusal-recovery-and-compact-tool-results.md](./191-gemini-canned-refusal-recovery-and-compact-tool-results.md) |
 | **190** | Báo `MISSING_RESPONSE_ENVELOPE` trên Gemini Web do đuôi nhiễu fence đóng (`Grok`/`Gro`) và nuốt thẻ đóng khi lồng codeblock (`rp_bbd2e050`, `rp_fa3164ae`) | `gemini`, `web`, `assistant`, `protocol` | ⏳ Chờ User Test & Confirm | [190-gemini-trailing-fence-noise-and-swallowed-closing-envelope.md](./190-gemini-trailing-fence-noise-and-swallowed-closing-envelope.md) |
