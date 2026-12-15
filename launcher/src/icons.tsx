@@ -19,11 +19,13 @@ export type IconName =
   | "mcp"
   | "minus"
   | "models"
+  | "more"
   | "pause"
   | "pencil"
   | "personalization"
   | "plus"
   | "reload"
+  | "search"
   | "settings"
   | "setup"
   | "sidebar"
@@ -55,11 +57,13 @@ export function Icon({ name, ...props }: { name: IconName } & SVGProps<SVGSVGEle
       {name === "mcp" ? <><path {...common} d="M8 7.5 12 4l4 3.5v5L12 16l-4-3.5v-5Z" /><path {...common} d="m8 12.5-3 2.7v3.3L8 21l3-2.5V16M16 12.5l3 2.7v3.3L16 21l-3-2.5V16" /></> : null}
       {name === "minus" ? <path {...common} d="M5 12h14" /> : null}
       {name === "models" ? <><path {...common} d="m12 3 8 4.5-8 4.5-8-4.5L12 3Z" /><path {...common} d="m4 12 8 4.5 8-4.5M4 16.5 12 21l8-4.5" /></> : null}
+      {name === "more" ? <><circle fill="currentColor" cx="6" cy="12" r="1.5" /><circle fill="currentColor" cx="12" cy="12" r="1.5" /><circle fill="currentColor" cx="18" cy="12" r="1.5" /></> : null}
       {name === "pause" ? <><rect fill="currentColor" x="6" y="5" width="4" height="14" rx="1" /><rect fill="currentColor" x="14" y="5" width="4" height="14" rx="1" /></> : null}
       {name === "pencil" ? <path {...common} d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5Z" /> : null}
       {name === "personalization" ? <><circle {...common} cx="12" cy="8.5" r="3.5" /><path {...common} d="M5 19.5a7 7 0 0 1 14 0" /></> : null}
       {name === "plus" ? <path {...common} d="M5 12h14M12 5v14" /> : null}
       {name === "reload" ? <><path {...common} d="M19 8a8 8 0 1 0 .3 7" /><path {...common} d="M19 4v4h-4" /></> : null}
+      {name === "search" ? <><circle {...common} cx="11" cy="11" r="7" /><path {...common} d="m20 20-3.5-3.5" /></> : null}
       {name === "settings" ? <><circle {...common} cx="12" cy="12" r="3" /><path {...common} d="M19.4 15a1.7 1.7 0 0 0 .34 1.88l.06.06-2.83 2.83-.06-.06a1.7 1.7 0 0 0-1.88-.34 1.7 1.7 0 0 0-1.03 1.56V21h-4v-.08A1.7 1.7 0 0 0 8.97 19.4a1.7 1.7 0 0 0-1.88.34l-.06.06-2.83-2.83.06-.06A1.7 1.7 0 0 0 4.6 15 1.7 1.7 0 0 0 3.08 14H3v-4h.08A1.7 1.7 0 0 0 4.6 9a1.7 1.7 0 0 0-.34-1.88l-.06-.06 2.83-2.83.06.06A1.7 1.7 0 0 0 8.97 4.6 1.7 1.7 0 0 0 10 3.08V3h4v.08A1.7 1.7 0 0 0 15.03 4.6a1.7 1.7 0 0 0 1.88-.34l.06-.06 2.83 2.83-.06.06A1.7 1.7 0 0 0 19.4 9 1.7 1.7 0 0 0 20.92 10H21v4h-.08A1.7 1.7 0 0 0 19.4 15Z" /></> : null}
       {name === "setup" ? <><path {...common} d="M14.7 6.3a4 4 0 0 0-5 5L4 17l3 3 5.7-5.7a4 4 0 0 0 5-5l-2.5 2.5-3-3 2.5-2.5Z" /></> : null}
       {name === "sidebar" ? <><rect {...common} x="3" y="4" width="18" height="16" rx="2.5" /><path {...common} d="M9 4v16" /></> : null}

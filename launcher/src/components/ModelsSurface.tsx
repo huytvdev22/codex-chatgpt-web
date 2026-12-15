@@ -35,6 +35,18 @@ function providerDisplayName(providerId: string): string {
   return providerId;
 }
 
+function providerShortName(providerId: string): string {
+  if (providerId === "m365-copilot") return "M365";
+  if (providerId === "ai-studio") return "AI Studio";
+  if (providerId === "gemini") return "Gemini";
+  if (providerId === "chatgpt") return "ChatGPT";
+  if (providerId === "duck-ai") return "Duck.ai";
+  if (providerId === "claude") return "Claude";
+  return providerId;
+}
+
+type ModelsStatusFilter = "all" | "enabled" | "signed-in" | "customized";
+
 function launcherProviderKey(providerId: string): string {
   if (providerId === "m365-copilot") return "m365";
   return providerId;
@@ -86,6 +98,12 @@ export function ModelsSurface({
   const [refreshResults, setRefreshResults] = useState<Record<string, ProviderRefreshResult>>({});
   const [confirmResetAll, setConfirmResetAll] = useState(false);
   const [editingModel, setEditingModel] = useState<ManagedModelView | null>(null);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [statusFilter, setStatusFilter] = useState<ModelsStatusFilter>("all");
+  const [selectedProvider, setSelectedProvider] = useState<string>("all");
+  const [collapsedProviders, setCollapsedProviders] = useState<Record<string, boolean>>({});
+  const [expandedDisabledProviders, setExpandedDisabledProviders] = useState<Record<string, boolean>>({});
+  const [moreMenuOpen, setMoreMenuOpen] = useState(false);
 
   const [draftDisplayName, setDraftDisplayName] = useState("");
   const [draftContextWindow, setDraftContextWindow] = useState("");
@@ -93,6 +111,8 @@ export function ModelsSurface({
   const [draftSupportsImage, setDraftSupportsImage] = useState(true);
 
   const dialogRef = useRef<HTMLDialogElement | null>(null);
+  const moreMenuRef = useRef<HTMLDivElement | null>(null);
+  const didInitCollapseRef = useRef(false);
   const dialogTitleId = useId();
 
   const loadModels = useCallback(async () => {
@@ -151,6 +171,125 @@ export function ModelsSurface({
     },
     [browser, providers],
   );
+
+  useEffect(() => {
+    if (!snapshot || didInitCollapseRef.current || snapshot.providers.length === 0) return;
+    didInitCollapseRef.current = true;
+    const anySignedIn = snapshot.providers.some((group) => isProviderSignedIn(group.providerId));
+    const initial: Record<string, boolean> = {};
+    for (let index = 0; index < snapshot.providers.length; index += 1) {
+      const group = snapshot.providers[index];
+      const signedIn = isProviderSignedIn(group.providerId);
+      initial[group.providerId] = anySignedIn ? !signedIn : index > 0;
+    }
+    setCollapsedProviders(initial);
+  }, [snapshot, isProviderSignedIn]);
+
+  useEffect(() => {
+    if (!moreMenuOpen) return;
+    const handlePointerDown = (event: MouseEvent) => {
+      if (moreMenuRef.current && !moreMenuRef.current.contains(event.target as Node)) {
+        setMoreMenuOpen(false);
+        setConfirmResetAll(false);
+      }
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setMoreMenuOpen(false);
+        setConfirmResetAll(false);
+      }
+    };
+    document.addEventListener("mousedown", handlePointerDown);
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", handlePointerDown);
+      document.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [moreMenuOpen]);
+
+  const normalizedQuery = searchQuery.trim().toLowerCase();
+  const isFiltering =
+    normalizedQuery.length > 0 || statusFilter !== "all" || selectedProvider !== "all";
+
+  const totalCustomizedCount = useMemo(
+    () =>
+      snapshot
+        ? snapshot.providers.reduce(
+            (sum, group) => sum + group.models.filter((model) => model.customized).length,
+            0,
+          )
+        : 0,
+    [snapshot],
+  );
+
+  const visibleGroups = useMemo(() => {
+    if (!snapshot) return [];
+    const results: Array<{
+      group: ManagedProviderGroupView;
+      filteredModels: ManagedModelView[];
+    }> = [];
+    for (const group of snapshot.providers) {
+      if (selectedProvider !== "all" && group.providerId !== selectedProvider) continue;
+      const signedIn = isProviderSignedIn(group.providerId);
+      if (statusFilter === "signed-in" && !signedIn) continue;
+
+      const providerNameLower = providerDisplayName(group.providerId).toLowerCase();
+      const filteredModels = group.models.filter((model) => {
+        if (statusFilter === "enabled" && !model.effectiveEnabled) return false;
+        if (statusFilter === "customized" && !model.customized) return false;
+        if (normalizedQuery) {
+          const matchesQuery =
+            model.displayName.toLowerCase().includes(normalizedQuery) ||
+            model.slug.toLowerCase().includes(normalizedQuery) ||
+            providerNameLower.includes(normalizedQuery);
+          if (!matchesQuery) return false;
+        }
+        return true;
+      });
+
+      if (filteredModels.length > 0 || (!normalizedQuery && statusFilter === "all")) {
+        results.push({ group, filteredModels });
+      }
+    }
+    return results;
+  }, [snapshot, selectedProvider, statusFilter, normalizedQuery, isProviderSignedIn]);
+
+  const shownModelsCount = useMemo(
+    () => visibleGroups.reduce((sum, item) => sum + item.filteredModels.length, 0),
+    [visibleGroups],
+  );
+
+  const forceExpandAll = normalizedQuery.length > 0 || selectedProvider !== "all";
+  const allVisibleExpanded =
+    visibleGroups.length > 0 &&
+    visibleGroups.every((item) => !collapsedProviders[item.group.providerId]);
+
+  const handleToggleAllAccordions = () => {
+    const collapseTarget = allVisibleExpanded;
+    setCollapsedProviders((prev) => {
+      const next = { ...prev };
+      for (const item of visibleGroups) {
+        next[item.group.providerId] = collapseTarget;
+      }
+      return next;
+    });
+  };
+
+  const handleSelectProvider = (providerId: string) => {
+    setSelectedProvider((prev) => {
+      const next = prev === providerId ? "all" : providerId;
+      if (next !== "all") {
+        setCollapsedProviders((collapsed) => ({ ...collapsed, [next]: false }));
+      }
+      return next;
+    });
+  };
+
+  const handleClearFilters = () => {
+    setSearchQuery("");
+    setStatusFilter("all");
+    setSelectedProvider("all");
+  };
 
   const handleToggleModel = async (model: ManagedModelView) => {
     if (!model.available || saving || refreshingTarget !== null) return;
@@ -220,6 +359,7 @@ export function ModelsSurface({
       return;
     }
     setConfirmResetAll(false);
+    setMoreMenuOpen(false);
     setSaving(true);
     setError(null);
     try {
@@ -234,6 +374,8 @@ export function ModelsSurface({
   };
 
   const handleOpenConfig = async () => {
+    setMoreMenuOpen(false);
+    setConfirmResetAll(false);
     setError(null);
     try {
       await api.openModelsConfig();
@@ -322,14 +464,33 @@ export function ModelsSurface({
         ) : (
           <>
             <div className="models-toolbar">
-              <div className="models-summary-pill">
-                <strong>
-                  {copy.modelsActiveSummary
-                    .replace("{enabled}", String(snapshot.totalEnabledCount))
-                    .replace("{total}", String(totalModels))}
-                </strong>
+              <div className="models-toolbar-summary">
+                <div className="models-summary-pill">
+                  <strong>
+                    {copy.modelsActiveSummary
+                      .replace("{enabled}", String(snapshot.totalEnabledCount))
+                      .replace("{total}", String(totalModels))}
+                  </strong>
+                </div>
+                {isFiltering ? (
+                  <span className="models-filtered-count">
+                    {copy.modelsShowingFiltered
+                      .replace("{shown}", String(shownModelsCount))
+                      .replace("{total}", String(totalModels))}
+                  </span>
+                ) : null}
               </div>
               <div className="models-toolbar-actions">
+                {!forceExpandAll && visibleGroups.length > 1 ? (
+                  <button
+                    aria-expanded={allVisibleExpanded}
+                    className="button-secondary models-inline-btn"
+                    onClick={handleToggleAllAccordions}
+                    type="button"
+                  >
+                    {allVisibleExpanded ? copy.modelsCollapseAll : copy.modelsExpandAll}
+                  </button>
+                ) : null}
                 <button
                   className="button-secondary models-inline-btn"
                   disabled={saving || refreshingTarget !== null}
@@ -339,203 +500,405 @@ export function ModelsSurface({
                   <Icon name="reload" style={{ width: 13, height: 13 }} />
                   <span>{refreshingTarget === "all" ? copy.modelsRefreshing : copy.modelsRefreshAll}</span>
                 </button>
-                <button
-                  className="button-secondary models-inline-btn"
-                  disabled={saving}
-                  onClick={() => void handleOpenConfig()}
-                  type="button"
-                >
-                  <Icon name="external" style={{ width: 13, height: 13 }} />
-                  <span>{copy.modelsOpenJson}</span>
-                </button>
-                <button
-                  className={`button-secondary${confirmResetAll ? " is-danger" : ""}`}
-                  disabled={saving || refreshingTarget !== null}
-                  onBlur={() => setConfirmResetAll(false)}
-                  onClick={() => void handleResetAll()}
-                  type="button"
-                >
-                  {confirmResetAll ? copy.modelsConfirmResetAll : copy.modelsResetAll}
-                </button>
+                <div className="models-more-wrap" ref={moreMenuRef}>
+                  <button
+                    aria-expanded={moreMenuOpen}
+                    aria-haspopup="menu"
+                    aria-label={copy.modelsMoreActions}
+                    className="button-secondary models-more-trigger"
+                    onClick={() => {
+                      setMoreMenuOpen((prev) => {
+                        if (prev) setConfirmResetAll(false);
+                        return !prev;
+                      });
+                    }}
+                    title={copy.modelsMoreActions}
+                    type="button"
+                  >
+                    <Icon name="more" style={{ width: 15, height: 15 }} />
+                  </button>
+                  {moreMenuOpen ? (
+                    <div aria-label={copy.modelsMoreActions} className="models-more-menu" role="menu">
+                      <button
+                        className="models-more-item"
+                        disabled={saving}
+                        onClick={() => void handleOpenConfig()}
+                        role="menuitem"
+                        type="button"
+                      >
+                        <Icon name="external" style={{ width: 13, height: 13 }} />
+                        <span>{copy.modelsOpenJson}</span>
+                      </button>
+                      <button
+                        className={`models-more-item${confirmResetAll ? " is-danger" : ""}`}
+                        disabled={saving || refreshingTarget !== null}
+                        onClick={() => void handleResetAll()}
+                        role="menuitem"
+                        type="button"
+                      >
+                        <Icon name="reload" style={{ width: 13, height: 13 }} />
+                        <span>
+                          {confirmResetAll ? copy.modelsConfirmResetAll : copy.modelsResetAll}
+                        </span>
+                      </button>
+                    </div>
+                  ) : null}
+                </div>
               </div>
             </div>
 
-            <p className="personalization-hint">{copy.modelsHotReloadNote}</p>
-
-            {snapshot.providers.map((group) => {
-              const signedIn = isProviderSignedIn(group.providerId);
-              const providerIsRefreshing =
-                refreshingTarget === "all" || refreshingTarget === group.providerId;
-              const providerOn = group.enabledCount > 0;
-              const cannotTurnOffProvider =
-                providerOn && snapshot.totalEnabledCount - group.enabledCount < 1;
-              const lastResult = refreshResults[group.providerId];
-
-              return (
-                <div className="models-provider-section" key={group.providerId}>
-                  <div className="models-provider-header">
-                    <div className="models-provider-meta">
-                      <div className="models-provider-title">
-                        <strong>{providerDisplayName(group.providerId)}</strong>
-                        <span className={`models-status-badge${signedIn ? " is-ok" : " is-muted"}`}>
-                          {signedIn ? copy.modelsProviderSignedIn : copy.modelsProviderSignedOut}
-                        </span>
-                      </div>
-                      <small className="models-provider-sub">
-                        {group.lastRefreshedAt
-                          ? copy.modelsLastSynced.replace(
-                              "{time}",
-                              formatTimeShort(group.lastRefreshedAt),
-                            )
-                          : copy.modelsUsingBuiltinDefaults}
-                      </small>
-                    </div>
-
-                    <div className="models-provider-actions">
-                      <button
-                        className="text-button models-inline-btn"
-                        disabled={saving || refreshingTarget !== null}
-                        onClick={() => void handleRefresh(group.providerId)}
-                        type="button"
-                      >
-                        <Icon name="reload" style={{ width: 12, height: 12 }} />
-                        <span>
-                          {providerIsRefreshing
-                            ? copy.modelsRefreshing
-                            : copy.modelsRefreshProvider}
-                        </span>
-                      </button>
-
-                      <button
-                        aria-checked={providerOn}
-                        aria-label={copy.modelsToggleProviderLabel.replace(
-                          "{provider}",
-                          providerDisplayName(group.providerId),
-                        )}
-                        className={`switch${providerOn ? " is-on" : ""}`}
-                        disabled={
-                          saving ||
-                          refreshingTarget !== null ||
-                          group.availableCount === 0 ||
-                          cannotTurnOffProvider
-                        }
-                        onClick={() => void handleToggleProvider(group)}
-                        role="switch"
-                        title={
-                          cannotTurnOffProvider
-                            ? copy.modelsMinimumRequiredHint
-                            : copy.modelsToggleProviderLabel.replace(
-                                "{provider}",
-                                providerDisplayName(group.providerId),
-                              )
-                        }
-                        type="button"
-                      >
-                        <span />
-                      </button>
-                    </div>
-                  </div>
-
-                  {lastResult ? (
-                    <div
-                      className={`models-refresh-banner${
-                        lastResult.status === "ok"
-                          ? " is-ok"
-                          : lastResult.status === "busy"
-                            ? " is-warn"
-                            : " is-error"
-                      }`}
+            <div className="models-sticky-controls">
+              <div className="models-filter-row">
+                <div className="models-search-box">
+                  <Icon className="models-search-icon" name="search" />
+                  <input
+                    aria-label={copy.modelsSearchPlaceholder}
+                    className="models-search-input"
+                    onChange={(event) => setSearchQuery(event.target.value)}
+                    placeholder={copy.modelsSearchPlaceholder}
+                    type="search"
+                    value={searchQuery}
+                  />
+                  {searchQuery ? (
+                    <button
+                      aria-label={copy.modelsSearchClear}
+                      className="models-search-clear"
+                      onClick={() => setSearchQuery("")}
+                      type="button"
                     >
-                      {lastResult.status === "ok"
-                        ? copy.modelsRefreshSuccess
-                            .replace("{count}", String(lastResult.discoveredCount))
-                            .replace("{added}", String(lastResult.addedCount))
-                            .replace("{unavailable}", String(lastResult.unavailableCount))
-                        : lastResult.status === "busy"
-                          ? copy.modelsRefreshBusy
-                          : lastResult.message}
-                    </div>
-                  ) : group.lastError ? (
-                    <div className="models-refresh-banner is-error">{group.lastError}</div>
+                      <Icon name="close" style={{ width: 12, height: 12 }} />
+                    </button>
                   ) : null}
-
-                  <div className="models-list">
-                    {group.models.map((model) => {
-                      const isLastEnabled =
-                        model.effectiveEnabled && snapshot.totalEnabledCount <= 1;
-
-                      return (
-                        <div
-                          className={`models-row${
-                            model.effectiveEnabled ? "" : " is-disabled"
-                          }${!model.available ? " is-unavailable" : ""}`}
-                          key={model.slug}
-                        >
-                          <div className="models-row-info">
-                            <div className="models-row-head">
-                              <strong>{model.displayName}</strong>
-                              <code className="models-slug-code">{model.slug}</code>
-                              <span className="skills-source-tag">
-                                {model.source === "builtin"
-                                  ? copy.modelsBadgeBuiltin
-                                  : copy.modelsBadgeDiscovered}
-                              </span>
-                              {model.customized ? (
-                                <span className="skills-source-tag is-accent">
-                                  {copy.modelsBadgeCustomized}
-                                </span>
-                              ) : null}
-                              {!model.available ? (
-                                <span className="skills-source-tag is-warning">
-                                  {copy.modelsBadgeUnavailable}
-                                </span>
-                              ) : null}
-                            </div>
-                            <small className="models-row-specs">
-                              {formatContextCompact(model.contextWindow)} ctx ·{" "}
-                              {formatReasoningLabel(model.defaultReasoningLevel)} ·{" "}
-                              {model.inputModalities.includes("image")
-                                ? "Text + Image"
-                                : "Text only"}
-                            </small>
-                          </div>
-
-                          <div className="models-row-controls">
-                            <button
-                              className="text-button"
-                              disabled={saving || refreshingTarget !== null}
-                              onClick={() => setEditingModel(model)}
-                              type="button"
-                            >
-                              {copy.modelsEdit}
-                            </button>
-                            <button
-                              aria-checked={model.effectiveEnabled}
-                              aria-label={model.displayName}
-                              className={`switch${model.effectiveEnabled ? " is-on" : ""}`}
-                              disabled={
-                                saving ||
-                                refreshingTarget !== null ||
-                                !model.available ||
-                                isLastEnabled
-                              }
-                              onClick={() => void handleToggleModel(model)}
-                              role="switch"
-                              title={
-                                isLastEnabled ? copy.modelsMinimumRequiredHint : model.slug
-                              }
-                              type="button"
-                            >
-                              <span />
-                            </button>
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
                 </div>
-              );
-            })}
+
+                <div
+                  aria-label="Filter models by status"
+                  className="models-status-pills"
+                  role="group"
+                >
+                  {(
+                    [
+                      ["all", copy.modelsFilterAll],
+                      ["enabled", `${copy.modelsFilterEnabled} (${snapshot.totalEnabledCount})`],
+                      ["signed-in", copy.modelsFilterSignedIn],
+                      [
+                        "customized",
+                        totalCustomizedCount > 0
+                          ? `${copy.modelsFilterCustomized} (${totalCustomizedCount})`
+                          : copy.modelsFilterCustomized,
+                      ],
+                    ] as const
+                  ).map(([key, label]) => (
+                    <button
+                      aria-pressed={statusFilter === key}
+                      className={`skills-filter-pill${statusFilter === key ? " is-active" : ""}`}
+                      key={key}
+                      onClick={() => setStatusFilter(key)}
+                      type="button"
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div aria-label="Filter by provider" className="models-provider-pills" role="group">
+                <button
+                  aria-pressed={selectedProvider === "all"}
+                  className={`skills-filter-pill models-provider-pill${
+                    selectedProvider === "all" ? " is-active" : ""
+                  }`}
+                  onClick={() => setSelectedProvider("all")}
+                  type="button"
+                >
+                  {copy.modelsProviderAll}
+                </button>
+                {snapshot.providers.map((group) => {
+                  const signedIn = isProviderSignedIn(group.providerId);
+                  const active = selectedProvider === group.providerId;
+                  return (
+                    <button
+                      aria-pressed={active}
+                      className={`skills-filter-pill models-provider-pill${
+                        active ? " is-active" : ""
+                      }`}
+                      key={group.providerId}
+                      onClick={() => handleSelectProvider(group.providerId)}
+                      type="button"
+                    >
+                      <span
+                        aria-hidden="true"
+                        className={`models-provider-dot${signedIn ? " is-ok" : " is-muted"}`}
+                      />
+                      <span>{providerShortName(group.providerId)}</span>
+                      <span className="models-pill-count">
+                        {group.enabledCount}/{group.totalCount}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <p className="personalization-hint models-hotreload-hint">{copy.modelsHotReloadNote}</p>
+
+            {visibleGroups.length === 0 ? (
+              <div className="models-empty-state">
+                <p>{copy.modelsEmptyFilterTitle}</p>
+                <button
+                  className="button-secondary"
+                  onClick={handleClearFilters}
+                  type="button"
+                >
+                  {copy.modelsEmptyFilterAction}
+                </button>
+              </div>
+            ) : (
+              visibleGroups.map(({ group, filteredModels }) => {
+                const signedIn = isProviderSignedIn(group.providerId);
+                const providerIsRefreshing =
+                  refreshingTarget === "all" || refreshingTarget === group.providerId;
+                const providerOn = group.enabledCount > 0;
+                const cannotTurnOffProvider =
+                  providerOn && snapshot.totalEnabledCount - group.enabledCount < 1;
+                const lastResult = refreshResults[group.providerId];
+                const isExpanded = forceExpandAll || !collapsedProviders[group.providerId];
+
+                const enabledModels = filteredModels.filter((model) => model.effectiveEnabled);
+                const inactiveModels = filteredModels.filter((model) => !model.effectiveEnabled);
+                const shouldCollapseInactive =
+                  !normalizedQuery &&
+                  statusFilter === "all" &&
+                  filteredModels.length > 5 &&
+                  enabledModels.length > 0 &&
+                  inactiveModels.length > 0;
+                const showInactive = Boolean(expandedDisabledProviders[group.providerId]);
+                const displayedModels = shouldCollapseInactive
+                  ? showInactive
+                    ? [...enabledModels, ...inactiveModels]
+                    : enabledModels
+                  : filteredModels;
+
+                return (
+                  <div
+                    className={`models-provider-section${isExpanded ? "" : " is-collapsed"}`}
+                    key={group.providerId}
+                  >
+                    <div className="models-provider-header">
+                      <button
+                        aria-expanded={isExpanded}
+                        className="models-provider-toggle"
+                        onClick={() => {
+                          if (forceExpandAll) return;
+                          setCollapsedProviders((prev) => ({
+                            ...prev,
+                            [group.providerId]: !prev[group.providerId],
+                          }));
+                        }}
+                        type="button"
+                      >
+                        <Icon
+                          className={`models-chevron${isExpanded ? " is-open" : ""}`}
+                          name="chevron"
+                        />
+                        <div className="models-provider-meta">
+                          <div className="models-provider-title">
+                            <strong>{providerDisplayName(group.providerId)}</strong>
+                            <span className={`models-status-badge${signedIn ? " is-ok" : " is-muted"}`}>
+                              {signedIn
+                                ? copy.modelsProviderSignedIn
+                                : copy.modelsProviderSignedOut}
+                            </span>
+                            <span className="models-provider-count">
+                              {group.enabledCount}/{group.totalCount}
+                            </span>
+                          </div>
+                          <small className="models-provider-sub">
+                            {group.lastRefreshedAt
+                              ? copy.modelsLastSynced.replace(
+                                  "{time}",
+                                  formatTimeShort(group.lastRefreshedAt),
+                                )
+                              : copy.modelsUsingBuiltinDefaults}
+                            {!signedIn && group.enabledCount > 0 ? (
+                              <span className="models-signed-out-warn">
+                                {" · "}
+                                {copy.modelsSignedOutEnabledHint}
+                              </span>
+                            ) : null}
+                          </small>
+                        </div>
+                      </button>
+
+                      <div className="models-provider-actions">
+                        <button
+                          className="text-button models-inline-btn"
+                          disabled={saving || refreshingTarget !== null}
+                          onClick={() => void handleRefresh(group.providerId)}
+                          type="button"
+                        >
+                          <Icon name="reload" style={{ width: 12, height: 12 }} />
+                          <span>
+                            {providerIsRefreshing
+                              ? copy.modelsRefreshing
+                              : copy.modelsRefreshProvider}
+                          </span>
+                        </button>
+
+                        <button
+                          aria-checked={providerOn}
+                          aria-label={copy.modelsToggleProviderLabel.replace(
+                            "{provider}",
+                            providerDisplayName(group.providerId),
+                          )}
+                          className={`switch${providerOn ? " is-on" : ""}`}
+                          disabled={
+                            saving ||
+                            refreshingTarget !== null ||
+                            group.availableCount === 0 ||
+                            cannotTurnOffProvider
+                          }
+                          onClick={() => void handleToggleProvider(group)}
+                          role="switch"
+                          title={
+                            cannotTurnOffProvider
+                              ? copy.modelsMinimumRequiredHint
+                              : copy.modelsToggleProviderLabel.replace(
+                                  "{provider}",
+                                  providerDisplayName(group.providerId),
+                                )
+                          }
+                          type="button"
+                        >
+                          <span />
+                        </button>
+                      </div>
+                    </div>
+
+                    {lastResult ? (
+                      <div
+                        className={`models-refresh-banner${
+                          lastResult.status === "ok"
+                            ? " is-ok"
+                            : lastResult.status === "busy"
+                              ? " is-warn"
+                              : " is-error"
+                        }`}
+                      >
+                        {lastResult.status === "ok"
+                          ? copy.modelsRefreshSuccess
+                              .replace("{count}", String(lastResult.discoveredCount))
+                              .replace("{added}", String(lastResult.addedCount))
+                              .replace("{unavailable}", String(lastResult.unavailableCount))
+                          : lastResult.status === "busy"
+                            ? copy.modelsRefreshBusy
+                            : lastResult.message}
+                      </div>
+                    ) : group.lastError ? (
+                      <div className="models-refresh-banner is-error">{group.lastError}</div>
+                    ) : null}
+
+                    {isExpanded ? (
+                      <div className="models-list">
+                        {displayedModels.map((model) => {
+                          const isLastEnabled =
+                            model.effectiveEnabled && snapshot.totalEnabledCount <= 1;
+                          const sourceLabel =
+                            model.source === "builtin"
+                              ? copy.modelsBadgeBuiltin
+                              : copy.modelsBadgeDiscovered;
+
+                          return (
+                            <div
+                              className={`models-row${
+                                model.effectiveEnabled ? "" : " is-disabled"
+                              }${!model.available ? " is-unavailable" : ""}`}
+                              key={model.slug}
+                            >
+                              <div className="models-row-info">
+                                <div className="models-row-head">
+                                  <strong>{model.displayName}</strong>
+                                  <code className="models-slug-code">{model.slug}</code>
+                                  {model.customized ? (
+                                    <span className="skills-source-tag is-accent">
+                                      {copy.modelsBadgeCustomized}
+                                    </span>
+                                  ) : null}
+                                  {!model.available ? (
+                                    <span className="skills-source-tag is-warning">
+                                      {copy.modelsBadgeUnavailable}
+                                    </span>
+                                  ) : null}
+                                </div>
+                                <small className="models-row-specs">
+                                  {formatContextCompact(model.contextWindow)} ctx ·{" "}
+                                  {formatReasoningLabel(model.defaultReasoningLevel)} ·{" "}
+                                  {model.inputModalities.includes("image")
+                                    ? "Text + Image"
+                                    : "Text only"}{" "}
+                                  · {sourceLabel}
+                                </small>
+                              </div>
+
+                              <div className="models-row-controls">
+                                <button
+                                  className="text-button"
+                                  disabled={saving || refreshingTarget !== null}
+                                  onClick={() => setEditingModel(model)}
+                                  type="button"
+                                >
+                                  {copy.modelsEdit}
+                                </button>
+                                <button
+                                  aria-checked={model.effectiveEnabled}
+                                  aria-label={model.displayName}
+                                  className={`switch${model.effectiveEnabled ? " is-on" : ""}`}
+                                  disabled={
+                                    saving ||
+                                    refreshingTarget !== null ||
+                                    !model.available ||
+                                    isLastEnabled
+                                  }
+                                  onClick={() => void handleToggleModel(model)}
+                                  role="switch"
+                                  title={
+                                    isLastEnabled ? copy.modelsMinimumRequiredHint : model.slug
+                                  }
+                                  type="button"
+                                >
+                                  <span />
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })}
+
+                        {shouldCollapseInactive ? (
+                          <button
+                            aria-expanded={showInactive}
+                            className="models-show-more-btn"
+                            onClick={() =>
+                              setExpandedDisabledProviders((prev) => ({
+                                ...prev,
+                                [group.providerId]: !prev[group.providerId],
+                              }))
+                            }
+                            type="button"
+                          >
+                            {showInactive
+                              ? copy.modelsHideHiddenModels
+                              : copy.modelsShowHiddenModels.replace(
+                                  "{count}",
+                                  String(inactiveModels.length),
+                                )}
+                          </button>
+                        ) : null}
+                      </div>
+                    ) : null}
+                  </div>
+                );
+              })
+            )}
           </>
         )}
       </div>
