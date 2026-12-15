@@ -1033,6 +1033,15 @@ code {
   width: min(var(--settings-width), calc(100% - 64px));
 }
 
+.content-scroll.is-medium {
+  width: min(var(--content-width-medium), calc(100% - 48px));
+}
+
+.content-scroll.is-wide {
+  width: min(var(--content-width-wide), calc(100% - 48px));
+  max-width: none;
+}
+
 .content-scroll.is-full {
   width: 100% !important;
   max-width: none !important;
@@ -2558,7 +2567,9 @@ code {
 
 @media (max-width: 900px) {
   .content-scroll,
-  .content-scroll.is-narrow {
+  .content-scroll.is-narrow,
+  .content-scroll.is-medium,
+  .content-scroll.is-wide {
     width: calc(100% - 48px);
   }
 
@@ -2569,7 +2580,9 @@ code {
 
 @media (max-width: 760px) {
   .content-scroll,
-  .content-scroll.is-narrow {
+  .content-scroll.is-narrow,
+  .content-scroll.is-medium,
+  .content-scroll.is-wide {
     width: calc(100% - 36px);
     padding-top: 34px;
   }
@@ -3254,7 +3267,7 @@ code {
   justify-content: space-between;
   gap: 12px;
   flex-wrap: wrap;
-  margin: 14px 0 12px;
+  margin: 0 0 12px;
 }
 
 .usage-range-pills {
@@ -3318,6 +3331,29 @@ code {
 .usage-kpi-card span {
   color: var(--color-text-tertiary);
   font-size: var(--text-xs);
+}
+
+.usage-breakdown-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 24px;
+  align-items: start;
+  margin-top: 16px;
+}
+
+.usage-breakdown-col {
+  min-width: 0;
+}
+
+.usage-breakdown-col .section-heading {
+  margin-top: 0;
+}
+
+@media (max-width: 840px) {
+  .usage-breakdown-grid {
+    grid-template-columns: 1fr;
+    gap: 16px;
+  }
 }
 
 .usage-group-list,
@@ -3837,7 +3873,7 @@ dialog.models-edit-dialog::backdrop {
 .usage-limits-section {
   display: grid;
   gap: 12px;
-  margin-bottom: 18px;
+  margin: 24px 0 18px;
 }
 
 .usage-limits-header {
@@ -3884,7 +3920,9 @@ dialog.models-edit-dialog::backdrop {
 
 .usage-limits-card-list {
   display: grid;
-  gap: 8px;
+  grid-template-columns: repeat(auto-fit, minmax(min(360px, 100%), 1fr));
+  gap: 12px;
+  align-items: start;
 }
 
 .usage-limit-card {
@@ -4391,11 +4429,6 @@ dialog.models-edit-dialog::backdrop {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-}
-
-.content-scroll.response-parse-surface {
-  width: min(1600px, calc(100% - 48px));
-  max-width: none;
 }
 
 .response-parse-surface {

@@ -316,14 +316,8 @@ export function UsageSurface({
     );
   };
 
-  return (
-    <section className="content-surface">
-      <div className="content-scroll is-narrow">
-        <header className="surface-header">
-          <h1>{copy.usageTitle}</h1>
-          <p>{copy.usageSubtitle}</p>
-        </header>
-
+  const limitsAndSettingsSection = (
+    <>
         <div className="usage-limits-section">
           <div className="usage-limits-header">
             <div>
@@ -515,6 +509,16 @@ export function UsageSurface({
             </button>
           </div>
         </div>
+    </>
+  );
+
+  return (
+    <section className="content-surface">
+      <div className="content-scroll is-wide">
+        <header className="surface-header">
+          <h1>{copy.usageTitle}</h1>
+          <p>{copy.usageSubtitle}</p>
+        </header>
 
         <div className="usage-toolbar">
           <div className="usage-range-pills" role="group">
@@ -598,17 +602,24 @@ export function UsageSurface({
               </div>
             </div>
 
-            <div className="section-heading is-spaced">
-              <span>{copy.usageSectionByProvider}</span>
+            <div className="usage-breakdown-grid">
+              <div className="usage-breakdown-col">
+                <div className="section-heading">
+                  <span>{copy.usageSectionByProvider}</span>
+                </div>
+                {renderGroupList(summary.byProvider, true)}
+              </div>
+              <div className="usage-breakdown-col">
+                <div className="section-heading">
+                  <span>{copy.usageSectionByModel}</span>
+                </div>
+                {renderGroupList(summary.byModel, false)}
+              </div>
             </div>
-            {renderGroupList(summary.byProvider, true)}
-
-            <div className="section-heading is-spaced">
-              <span>{copy.usageSectionByModel}</span>
-            </div>
-            {renderGroupList(summary.byModel, false)}
           </>
         )}
+
+        {limitsAndSettingsSection}
       </div>
     </section>
   );

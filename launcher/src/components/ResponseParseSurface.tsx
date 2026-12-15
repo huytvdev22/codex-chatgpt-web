@@ -403,7 +403,7 @@ export function ResponseParseSurface({
 
   return (
     <section className="content-surface">
-      <div className="content-scroll response-parse-surface">
+      <div className="content-scroll is-wide response-parse-surface">
         <header className="surface-header response-parse-header">
           <div>
             <span>{copy.monitoring}</span>

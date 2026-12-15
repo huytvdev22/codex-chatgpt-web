@@ -377,7 +377,7 @@ export function McpServersSurface({
 
   return (
     <section className="content-surface">
-      <div className="content-scroll is-narrow">
+      <div className="content-scroll is-medium">
         <header className="surface-header">
           <div className="mcp-header-row">
             <div>

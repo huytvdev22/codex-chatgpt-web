@@ -158,7 +158,7 @@ export function PerformanceSurface({ api, copy }: { api: LauncherApi; copy: Copy
 
   return (
     <section className="content-surface">
-      <div className="content-scroll performance-surface">
+      <div className="content-scroll is-wide performance-surface">
         <header className="surface-header">
           <span>Diagnostics</span>
           <h1>{copy.performance}</h1>
