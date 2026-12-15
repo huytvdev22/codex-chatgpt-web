@@ -65,3 +65,9 @@ export {
   type McpInitialCatalogOptions,
   type McpToolDeltaOptions,
 } from "./mcp-tool-catalog-renderer";
+
+export {
+  TaskAnchorBuilder,
+  taskAnchorBuilder,
+  type TaskAnchorBuildInput,
+} from "./task-anchor-builder";

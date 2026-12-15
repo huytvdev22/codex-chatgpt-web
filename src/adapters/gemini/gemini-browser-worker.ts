@@ -31,7 +31,10 @@ import {
   type GeminiResponseObservation,
 } from "./gemini-dom-observer";
 import {
+  assertGeminiPageAuthenticated,
   buildGeminiConversationUrl,
+  detectGeminiSignedOutDom,
+  GEMINI_AUTH_REQUIRED_MESSAGE,
   GEMINI_CONVERSATION_ID_WAIT_TIMEOUT_MS,
   GEMINI_HOME_URL,
   GEMINI_ORIGIN,
@@ -49,6 +52,8 @@ export interface GeminiBrowserRunOptions extends BaseBrowserRunOptions {
   conversationKey?: string;
   existingConversationId?: string;
   launcherReused?: boolean;
+  forceReloadConversation?: boolean;
+  skipReusedCooldown?: boolean;
   modelSlug?: string;
   reasoning?: string;
   images?: NormalizedImageAttachment[];
@@ -63,6 +68,10 @@ const GEMINI_STALL_NO_ACTIVITY_MS = 120_000;
 const GEMINI_STALL_ACTIVE_MS = 180_000;
 const GEMINI_STALL_DEEP_THINKING_MS = 300_000;
 const GEMINI_LONG_PROMPT_THRESHOLD_CHARS = 8_000;
+const GEMINI_REUSED_COOLDOWN_MAX_ENTRIES = 200;
+const GEMINI_REUSED_SHORT_COOLDOWN_MS: readonly [number, number] = [1_200, 2_000];
+const GEMINI_REUSED_LONG_COOLDOWN_MS: readonly [number, number] = [2_000, 3_200];
+const GEMINI_REUSED_LONG_PROMPT_CHARS = 5_000;
 
 /**
  * Worker Playwright điều khiển giao diện Gemini Web (`gemini.google.com`)
@@ -89,6 +98,8 @@ export class GeminiBrowserWorker extends BaseWebBrowserWorker<
     GeminiObserverRuntimeState
   >();
   private readonly retainedConversationIds = new WeakMap<Page, string>();
+  // Lưu theo key hội thoại thay vì WeakMap<Page> vì mỗi turn CDP tạo Page wrapper mới dù tái dùng tab.
+  private readonly lastTurnCompletedAt = new Map<string, number>();
 
   protected override async initializeTurnState(
     page: Page,
@@ -133,6 +144,37 @@ export class GeminiBrowserWorker extends BaseWebBrowserWorker<
     const initialUrl = page.url();
     this.assertNotAuthRedirect(initialUrl);
     const currentConversationId = parseGeminiConversationId(initialUrl);
+
+    if (options.forceReloadConversation === true) {
+      const convId =
+        options.existingConversationId ||
+        this.retainedConversationIds.get(page) ||
+        currentConversationId;
+      const targetUrl = convId
+        ? buildGeminiConversationUrl(convId)
+        : GEMINI_HOME_URL;
+      this.capabilityPicker.clearCache(page);
+      await this.capabilityPicker.invalidateDocumentCache(page).catch(() => {});
+
+      const initialBase = initialUrl.split("#")[0];
+      const targetBase = targetUrl.split("#")[0];
+      if (initialBase === targetBase && typeof page.reload === "function") {
+        await page.reload({
+          waitUntil: "domcontentloaded",
+          timeout: 30_000,
+        });
+      } else {
+        await page.goto(targetUrl, {
+          waitUntil: "domcontentloaded",
+          timeout: 30_000,
+        });
+      }
+      this.assertNotAuthRedirect(page.url());
+      if (convId) {
+        this.retainedConversationIds.set(page, convId);
+      }
+      return;
+    }
 
     if (options.existingConversationId) {
       if (
@@ -205,6 +247,7 @@ export class GeminiBrowserWorker extends BaseWebBrowserWorker<
     await measure("composerReadyMs", () =>
       this.waitForVisibleComposer(page, 20_000, options.signal),
     );
+    await assertGeminiPageAuthenticated(page);
     await dismissGeminiDiscoveryDialogIfVisible(page, options.signal);
 
     await measure("clipboardSetupMs", () => this.clipboardSalvage.setupHook(page));
@@ -248,6 +291,9 @@ export class GeminiBrowserWorker extends BaseWebBrowserWorker<
             `[Gemini Web Error] ${capabilityResult.reason || `Limit reached for model '${target.modelLabel || target.modelSlug}'.`}`,
           );
         }
+        if (await detectGeminiSignedOutDom(page)) {
+          throw new Error(GEMINI_AUTH_REQUIRED_MESSAGE);
+        }
         throw new Error(
           `[Gemini] Không thể chuyển sang model '${target.modelLabel || target.modelSlug}' trên cuộc trò chuyện hiện tại: ${capabilityResult.reason || "không tìm thấy hoặc model bị giới hạn trên tài khoản này."}`,
         );
@@ -272,6 +318,8 @@ export class GeminiBrowserWorker extends BaseWebBrowserWorker<
     promptText: string,
     options: GeminiBrowserRunOptions,
   ): Promise<void> {
+    await this.waitBeforeReusedPromptInsert(page, promptText, options);
+
     if (options.images && options.images.length > 0) {
       await this.attachments.attachImages(
         page,
@@ -438,6 +486,7 @@ export class GeminiBrowserWorker extends BaseWebBrowserWorker<
       throw new DOMException("Gemini turn aborted", "AbortError");
     }
 
+    this.recordTurnCompletedAt(this.resolveCooldownKeys(options));
     return rawResponse;
   }
 
@@ -448,11 +497,14 @@ export class GeminiBrowserWorker extends BaseWebBrowserWorker<
     const immediateId = parseGeminiConversationId(page.url());
     if (options.retain === false) {
       await this.capabilityPicker.invalidateDocumentCache(page);
-      return (
+      const retainedOrExisting =
         immediateId ||
         this.retainedConversationIds.get(page) ||
-        options.existingConversationId
+        options.existingConversationId;
+      this.recordTurnCompletedAt(
+        this.resolveCooldownKeys(options, retainedOrExisting),
       );
+      return retainedOrExisting;
     }
 
     const knownId =
@@ -484,6 +536,7 @@ export class GeminiBrowserWorker extends BaseWebBrowserWorker<
         "[gemini-worker] Gemini did not expose /app/{id} URL yet; keeping launcher tab retained in-session.",
       );
     }
+    this.recordTurnCompletedAt(this.resolveCooldownKeys(options, resolved));
     return resolved;
   }
 
@@ -501,6 +554,137 @@ export class GeminiBrowserWorker extends BaseWebBrowserWorker<
       })
       .then(() => true)
       .catch(() => false);
+  }
+
+  protected resolveReusedTurnCooldownTargetMs(promptLength: number): number {
+    const [minMs, maxMs] =
+      promptLength >= GEMINI_REUSED_LONG_PROMPT_CHARS
+        ? GEMINI_REUSED_LONG_COOLDOWN_MS
+        : GEMINI_REUSED_SHORT_COOLDOWN_MS;
+    if (maxMs <= minMs) return minMs;
+    return minMs + Math.floor(Math.random() * (maxMs - minMs + 1));
+  }
+
+  private resolveCooldownKeys(
+    options: GeminiBrowserRunOptions,
+    resolvedConversationId?: string,
+  ): string[] {
+    const keys: string[] = [];
+    for (const candidate of [
+      options.conversationKey,
+      options.existingConversationId,
+      resolvedConversationId,
+    ]) {
+      const normalized = candidate?.trim();
+      if (normalized && !keys.includes(normalized)) {
+        keys.push(normalized);
+      }
+    }
+    return keys;
+  }
+
+  private recordTurnCompletedAt(
+    keys: readonly string[],
+    timestamp = Date.now(),
+  ): void {
+    for (const key of keys) {
+      if (this.lastTurnCompletedAt.has(key)) {
+        this.lastTurnCompletedAt.delete(key);
+      }
+      this.lastTurnCompletedAt.set(key, timestamp);
+      while (this.lastTurnCompletedAt.size > GEMINI_REUSED_COOLDOWN_MAX_ENTRIES) {
+        const oldestKey = this.lastTurnCompletedAt.keys().next().value;
+        if (oldestKey === undefined) break;
+        this.lastTurnCompletedAt.delete(oldestKey);
+      }
+    }
+  }
+
+  private getLatestTurnCompletedAt(keys: readonly string[]): number | undefined {
+    let latest: number | undefined;
+    for (const key of keys) {
+      const value = this.lastTurnCompletedAt.get(key);
+      if (value !== undefined && (latest === undefined || value > latest)) {
+        latest = value;
+      }
+    }
+    return latest;
+  }
+
+  private async waitBeforeReusedPromptInsert(
+    page: Page,
+    promptText: string,
+    options: GeminiBrowserRunOptions,
+  ): Promise<void> {
+    if (
+      options.launcherReused !== true ||
+      options.forceReloadConversation === true ||
+      options.skipReusedCooldown === true
+    ) {
+      return;
+    }
+    if (options.signal?.aborted) {
+      throw new DOMException("Gemini turn aborted", "AbortError");
+    }
+
+    const keys = this.resolveCooldownKeys(options);
+    const lastEndedAt = this.getLatestTurnCompletedAt(keys);
+    if (lastEndedAt === undefined) {
+      return;
+    }
+
+    const elapsedMs = Date.now() - lastEndedAt;
+    const targetMs = this.resolveReusedTurnCooldownTargetMs(promptText.length);
+    const remainingMs = targetMs - elapsedMs;
+    if (remainingMs <= 0) {
+      return;
+    }
+
+    console.log(
+      `[${this.logPrefix}] Nghỉ tự nhiên ${remainingMs}ms trước khi chèn prompt (${promptText.length} ký tự) trên tab tái dùng.`,
+    );
+    await this.waitAbortableTimeout(page, remainingMs, options.signal);
+  }
+
+  private async waitAbortableTimeout(
+    page: Page,
+    durationMs: number,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    if (signal?.aborted) {
+      throw new DOMException("Gemini turn aborted", "AbortError");
+    }
+    if (durationMs <= 0) return;
+
+    const waitPromise =
+      typeof page.waitForTimeout === "function"
+        ? page.waitForTimeout(durationMs)
+        : new Promise<void>((resolve) => setTimeout(resolve, durationMs));
+
+    if (!signal) {
+      await waitPromise;
+      return;
+    }
+
+    let onAbort: (() => void) | undefined;
+    try {
+      await Promise.race([
+        waitPromise,
+        new Promise<never>((_, reject) => {
+          onAbort = () => {
+            reject(new DOMException("Gemini turn aborted", "AbortError"));
+          };
+          signal.addEventListener("abort", onAbort, { once: true });
+        }),
+      ]);
+    } finally {
+      if (onAbort) {
+        signal.removeEventListener("abort", onAbort);
+      }
+    }
+    if (signal.aborted) {
+      throw new DOMException("Gemini turn aborted", "AbortError");
+    }
   }
 
   private getRuntimeState(page: Page): GeminiObserverRuntimeState {

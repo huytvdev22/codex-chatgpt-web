@@ -1,5 +1,9 @@
 import { AdapterRegistry, type ProviderAdapterFactory } from "../adapters/adapter-registry";
 import { resolveRequestedProfileId, type SpeechSpeakerInput } from "../adapters/base";
+import {
+  responseParseDiagnostics,
+  type ResponseParseDiagnostics,
+} from "../adapters/web/diagnostics";
 import { adapterFailureFromMessage, formatErrorResponse } from "../bridge";
 
 export type GeminiSpeechMethod = "generateContent" | "streamGenerateContent";
@@ -87,7 +91,29 @@ function extractSpeakerConfigs(generationConfig: Record<string, unknown> | null)
 export class GeminiSpeechService {
   constructor(
     private readonly adapterRegistry: AdapterRegistry = AdapterRegistry.getInstance(),
+    private readonly diagnostics: ResponseParseDiagnostics = responseParseDiagnostics,
   ) {}
+
+  public recordPreflightError(params: {
+    req: Request;
+    modelId: string;
+    method: GeminiSpeechMethod;
+    errorCode: string;
+    message: string;
+  }): void {
+    const profileId = resolveRequestedProfileId(params.req.headers);
+    const cleanModel = params.modelId.trim() || ":model";
+    const endpoint = `/v1beta/models/${cleanModel}:${params.method}`;
+    this.diagnostics.recordRuntimeEvent({
+      providerId: "ai-studio",
+      ...(profileId ? { profileId } : {}),
+      category: "bridge",
+      severity: "error",
+      errorCode: params.errorCode,
+      errorMessage: `[${endpoint}] ${params.message}`,
+      source: "web",
+    });
+  }
 
   private validateAndParse(
     modelId: string,
@@ -163,6 +189,13 @@ export class GeminiSpeechService {
   }): Promise<Response> {
     const validated = this.validateAndParse(params.modelId, params.raw);
     if (!validated.ok) {
+      this.recordPreflightError({
+        req: params.req,
+        modelId: params.modelId,
+        method: params.method,
+        errorCode: "SPEECH_REQUEST_VALIDATION_FAILED",
+        message: validated.message,
+      });
       return formatErrorResponse(400, "invalid_request_error", validated.message);
     }
 
@@ -176,11 +209,16 @@ export class GeminiSpeechService {
         ? params.adapterFactory()
         : this.adapterRegistry.createAdapter("ai-studio");
       if (typeof adapter.runSpeechTurn !== "function") {
-        return formatErrorResponse(
-          400,
-          "invalid_request_error",
-          "Configured 'ai-studio' adapter does not support TTS speech generation",
-        );
+        const message =
+          "Configured 'ai-studio' adapter does not support TTS speech generation";
+        this.recordPreflightError({
+          req: params.req,
+          modelId: params.modelId,
+          method: params.method,
+          errorCode: "SPEECH_ADAPTER_UNSUPPORTED",
+          message,
+        });
+        return formatErrorResponse(400, "invalid_request_error", message);
       }
 
       const requestedProfileId = resolveRequestedProfileId(params.req.headers);

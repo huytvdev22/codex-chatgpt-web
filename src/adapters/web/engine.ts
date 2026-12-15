@@ -78,6 +78,7 @@ import {
 } from "./turn-identity";
 import type { LocalBrowserRuntime } from "./local-browser-runtime";
 import { resolveLauncherDescriptorPath } from "./launcher-runtime";
+import { requestLauncherExternalSessionRefresh } from "../../launcher-browser-host";
 import type {
   WebAttachmentAttemptKind,
   WebProviderDefinition,
@@ -91,8 +92,39 @@ import {
 } from "./runtime-lifecycle";
 
 const MAX_TOOL_DESCRIBE_ROUNDS = 2;
+const DEFAULT_CANNED_REFUSAL_RELOAD_DELAY_MS: readonly [number, number] = [1_500, 2_500];
 const inFlightDiscoveries = new Set<string>();
 const inFlightLimitChecks = new Set<string>();
+
+function waitAbortableDelay(
+  ms: number,
+  signal?: AbortSignal,
+  abortMessage = "Turn aborted",
+): Promise<void> {
+  if (signal?.aborted) {
+    return Promise.reject(new DOMException(abortMessage, "AbortError"));
+  }
+  const duration = Math.max(0, Math.round(ms));
+  if (duration <= 0) return Promise.resolve();
+
+  return new Promise<void>((resolve, reject) => {
+    let onAbort: (() => void) | undefined;
+    const timer = setTimeout(() => {
+      if (onAbort && signal) {
+        signal.removeEventListener("abort", onAbort);
+      }
+      resolve();
+    }, duration);
+
+    if (signal) {
+      onAbort = () => {
+        clearTimeout(timer);
+        reject(new DOMException(abortMessage, "AbortError"));
+      };
+      signal.addEventListener("abort", onAbort, { once: true });
+    }
+  });
+}
 
 /**
  * Lỗi đánh dấu provider đang bận chạy turn hoặc đang refresh danh mục model.
@@ -310,6 +342,91 @@ export class WebTurnEngine {
     return { isAuthFailure: false };
   }
 
+  private async trySilentRefreshOnAuthError(params: {
+    error: unknown;
+    aborted: boolean;
+    hasEmittedOutput: boolean;
+    profileId?: string;
+    descriptorPath?: string;
+    refreshedProfileIds: Set<string>;
+    signal?: AbortSignal;
+    traceId: string;
+    traceFilePath?: string;
+    conversationId?: string;
+    attempt?: number;
+  }): Promise<boolean> {
+    if (
+      params.aborted ||
+      params.hasEmittedOutput ||
+      !params.descriptorPath ||
+      (this.definition.policies?.manageLauncherLeaseInEngine === false &&
+        !this.lifecycleOps?.refreshExternalSession)
+    ) {
+      return false;
+    }
+    if (this.definition.id !== "ai-studio" && this.definition.id !== "gemini") {
+      return false;
+    }
+    const rawMsg =
+      params.error instanceof Error ? params.error.message : String(params.error);
+    const classified = adapterFailureFromMessage(rawMsg);
+    if (classified.error.type !== "authentication_error") {
+      return false;
+    }
+    const profileKey = params.profileId?.trim().toLowerCase() || "default";
+    if (params.refreshedProfileIds.has(profileKey)) {
+      return false;
+    }
+    params.refreshedProfileIds.add(profileKey);
+
+    const refreshFn =
+      this.lifecycleOps?.refreshExternalSession ??
+      ((opts: {
+        descriptorPath: string;
+        provider: string;
+        profileId?: string;
+        signal?: AbortSignal;
+      }) =>
+        requestLauncherExternalSessionRefresh(opts.descriptorPath, {
+          provider: opts.provider,
+          profileId: opts.profileId,
+          signal: opts.signal,
+        }));
+
+    try {
+      const result = await refreshFn({
+        descriptorPath: params.descriptorPath,
+        provider: this.definition.id,
+        profileId: profileKey,
+        signal: params.signal,
+      });
+      if (result?.refreshed === true) {
+        console.info(
+          `[${this.definition.logPrefix}] Đã làm mới ngầm phiên Chrome cho profile '${profileKey}'; thử lại lượt hiện tại.`,
+        );
+        this.diagnostics.recordRuntimeEvent({
+          providerId: this.definition.id,
+          profileId: profileKey,
+          category: "browser",
+          severity: "info",
+          errorCode: "AUTH_SILENT_REFRESH_RECOVERED",
+          errorMessage: `Đã tự động làm mới ngầm phiên đăng nhập Chrome cho profile '${profileKey}' và thử lại lượt chạy.`,
+          traceId: params.traceId,
+          traceFilePath: params.traceFilePath,
+          conversationId: params.conversationId,
+          ...(params.attempt !== undefined ? { attempt: params.attempt } : {}),
+          source: "web",
+        });
+        return true;
+      }
+    } catch (refreshError) {
+      if (params.signal?.aborted) {
+        throw refreshError;
+      }
+    }
+    return false;
+  }
+
   async runTurn(
     parsed: CodexParsedRequest,
     incoming: IncomingMeta,
@@ -391,6 +508,7 @@ export class WebTurnEngine {
       let currentProfileId = initialProfile.profileId;
       let forceNewConversation = initialProfile.switchedFromStickyOrActive;
       const attemptedProfileIds = new Set<string>();
+      const refreshedProfileIds = new Set<string>();
       if (currentProfileId) {
         attemptedProfileIds.add(currentProfileId);
       }
@@ -654,6 +772,7 @@ export class WebTurnEngine {
 
       let retryNextProfileId: string | undefined;
       let retryFailoverReason: "quota" | "auth" | undefined;
+      let retrySameProfileAfterRefresh = false;
       let isAuthFailure = false;
       try {
         const configuredMaxRetries = this.definition.policies?.maxFormatRetries;
@@ -690,7 +809,7 @@ export class WebTurnEngine {
             providerName: this.definition.assistantName,
             outputFormat: structuredOutputFormat,
             abortSignal: turnRegistration.signal,
-            execute: async ({ attempt, prompt, isRetry }) => {
+            execute: async ({ attempt, prompt, isRetry, previousErrorCode }) => {
               pendingDescribeCalls = undefined;
               pendingExternalCallsCount = 0;
               totalPromptChars += prompt.length;
@@ -703,6 +822,10 @@ export class WebTurnEngine {
               let rawWebResponseForTrace: string | undefined;
               try {
                 const isFirstExternalAttempt = isInitialRound && attempt === 0;
+                const forceReloadConversation =
+                  isRetry &&
+                  previousErrorCode === "CANNED_REFUSAL" &&
+                  this.definition.policies?.reloadConversationOnCannedRefusal === true;
                 const effectiveIsNewConversation = isFirstExternalAttempt
                   ? isNewConversation
                   : false;
@@ -739,7 +862,8 @@ export class WebTurnEngine {
                   reasoningEffort,
                   conversationKey,
                   existingConversationId: activeConversationId,
-                  launcherReused: acquired.launcherReused,
+                  launcherReused: forceReloadConversation ? false : acquired.launcherReused,
+                  ...(forceReloadConversation ? { forceReloadConversation: true } : {}),
                   isNewConversation: effectiveIsNewConversation,
                   retain: retainTurn,
                   attachments,
@@ -970,7 +1094,38 @@ export class WebTurnEngine {
                 `[${this.definition.logPrefix}] [Format Error] Lỗi giao thức (${result.code}): ${result.message}`,
               );
             },
-            resolveRetryPrompt: result => {
+            beforeRetry: async result => {
+              if (
+                result.code === "CANNED_REFUSAL" &&
+                this.definition.policies?.reloadConversationOnCannedRefusal === true
+              ) {
+                const [minMs, maxMs] =
+                  this.definition.policies.cannedRefusalReloadDelayMs ??
+                  DEFAULT_CANNED_REFUSAL_RELOAD_DELAY_MS;
+                const safeMin = Math.max(0, Math.round(minMs));
+                const safeMax = Math.max(safeMin, Math.round(maxMs));
+                if (safeMax > 0) {
+                  const delayMs =
+                    safeMin + Math.floor(Math.random() * (safeMax - safeMin + 1));
+                  await waitAbortableDelay(
+                    delayMs,
+                    turnRegistration.signal,
+                    this.definition.policies.abortedTurnMessage ||
+                      `${this.definition.assistantName} turn aborted`,
+                  );
+                }
+              }
+            },
+            resolveRetryPrompt: (result, context) => {
+              if (
+                result.code === "CANNED_REFUSAL" &&
+                this.definition.policies?.reloadConversationOnCannedRefusal === true
+              ) {
+                console.warn(
+                  `[${this.definition.logPrefix}] Phát hiện CANNED_REFUSAL ở attempt ${context.attempt + 1} — reload sạch hội thoại và gửi lại nguyên văn prompt gốc.`,
+                );
+                return roundPrompt;
+              }
               if (structuredOutputFormat) return undefined;
               if (
                 result.code !== "UNKNOWN_TOOL" &&
@@ -991,6 +1146,7 @@ export class WebTurnEngine {
               const baseRetry = buildFormatRetryPrompt({
                 code: result.code,
                 message: result.message,
+                attempt: context.attempt,
                 outputFormat: structuredOutputFormat,
               });
               return schemaHint ? `${baseRetry}\n\n${schemaHint}` : baseRetry;
@@ -1059,11 +1215,11 @@ export class WebTurnEngine {
               ? "Các `<tool_call>` thực thi khác trong cùng tin nhắn vừa rồi chưa chạy — hãy gọi lại chúng sau khi xem schema dưới đây.\n\n"
               : "";
           roundPrompt = [
-            `<tool_result name="${INTERNAL_TOOL_DESCRIBE_NAME}">`,
-            "```json",
+            `mình gửi kết quả tool_resule nhé name="${INTERNAL_TOOL_DESCRIBE_NAME}"`,
+            "",
             JSON.stringify(lookupResult),
-            "```",
-            "</tool_result>",
+            "",
+            "",
             ...(mixedNotice ? [mixedNotice.trim()] : []),
             SHORT_OUTPUT_FORMAT_ANCHOR,
           ].join("\n\n");
@@ -1317,54 +1473,69 @@ export class WebTurnEngine {
 
         const rawMsg = error instanceof Error ? error.message : String(error);
         const classified = adapterFailureFromMessage(rawMsg);
-        const failoverOutcome = this.tryHandleFailoverError({
+        retrySameProfileAfterRefresh = await this.trySilentRefreshOnAuthError({
           error,
           aborted: turnRegistration.signal.aborted,
-          modelId: parsed.modelId,
-          profileId: currentProfileId,
-          threadId,
-          pinnedByCaller: initialProfile.pinnedByCaller,
-          attemptedProfileIds,
           hasEmittedOutput,
+          profileId: currentProfileId,
           descriptorPath: resolvedDescriptorPath,
+          refreshedProfileIds,
+          signal: turnRegistration.signal,
           traceId: turnTraceId,
           traceFilePath: traceSession?.getFilePath(),
           conversationId: activeConversationId,
           attempt: failoverAttempt + 1,
         });
-        isAuthFailure = failoverOutcome.isAuthFailure;
-        if (failoverOutcome.retryNextProfileId) {
-          retryNextProfileId = failoverOutcome.retryNextProfileId;
-          retryFailoverReason = failoverOutcome.reason;
-        }
-
-        if (!turnRegistration.signal.aborted && !recordedAttemptRuntimeError) {
-          this.diagnostics.recordRuntimeError(error, {
-            providerId: this.definition.id,
-            ...(currentProfileId ? { profileId: currentProfileId } : {}),
+        if (!retrySameProfileAfterRefresh) {
+          const failoverOutcome = this.tryHandleFailoverError({
+            error,
+            aborted: turnRegistration.signal.aborted,
+            modelId: parsed.modelId,
+            profileId: currentProfileId,
+            threadId,
+            pinnedByCaller: initialProfile.pinnedByCaller,
+            attemptedProfileIds,
+            hasEmittedOutput,
+            descriptorPath: resolvedDescriptorPath,
             traceId: turnTraceId,
             traceFilePath: traceSession?.getFilePath(),
             conversationId: activeConversationId,
-            source: "web",
+            attempt: failoverAttempt + 1,
           });
-        }
+          isAuthFailure = failoverOutcome.isAuthFailure;
+          if (failoverOutcome.retryNextProfileId) {
+            retryNextProfileId = failoverOutcome.retryNextProfileId;
+            retryFailoverReason = failoverOutcome.reason;
+          }
 
-        if (!retryNextProfileId) {
-          if (this.definition.policies?.emitErrorEventOnFailure ?? true) {
-            const prefix = this.definition.policies?.errorMessagePrefix;
-            emit({
-              type: "error",
-              message: prefix ? `${prefix} ${rawMsg}` : rawMsg,
-              ...(classified.error.code === "insufficient_quota" ||
-              classified.error.type === "authentication_error" ||
-              isModelTemporarilyUnavailableMessage(rawMsg)
-                ? { retryable: false }
-                : {}),
+          if (!turnRegistration.signal.aborted && !recordedAttemptRuntimeError) {
+            this.diagnostics.recordRuntimeError(error, {
+              providerId: this.definition.id,
+              ...(currentProfileId ? { profileId: currentProfileId } : {}),
+              traceId: turnTraceId,
+              traceFilePath: traceSession?.getFilePath(),
+              conversationId: activeConversationId,
+              source: "web",
             });
           }
 
-          if (this.definition.policies?.rethrowError ?? true) {
-            throw error;
+          if (!retryNextProfileId) {
+            if (this.definition.policies?.emitErrorEventOnFailure ?? true) {
+              const prefix = this.definition.policies?.errorMessagePrefix;
+              emit({
+                type: "error",
+                message: prefix ? `${prefix} ${rawMsg}` : rawMsg,
+                ...(classified.error.code === "insufficient_quota" ||
+                classified.error.type === "authentication_error" ||
+                isModelTemporarilyUnavailableMessage(rawMsg)
+                  ? { retryable: false }
+                  : {}),
+              });
+            }
+
+            if (this.definition.policies?.rethrowError ?? true) {
+              throw error;
+            }
           }
         }
       } finally {
@@ -1379,13 +1550,16 @@ export class WebTurnEngine {
           parsed,
           hasPriorAssistantReply,
           hasToolResults,
-          ...(retryNextProfileId ? { retainOverride: false } : {}),
+          ...(retrySameProfileAfterRefresh || retryNextProfileId ? { retainOverride: false } : {}),
           ...(isAuthFailure ? { authenticationRequired: true } : {}),
           abortSignal: turnRegistration.signal,
           ops: this.lifecycleOps,
         });
       }
 
+      if (retrySameProfileAfterRefresh) {
+        continue;
+      }
       if (retryNextProfileId) {
         const reasonLabel =
           retryFailoverReason === "auth"
@@ -1466,6 +1640,7 @@ export class WebTurnEngine {
       let currentProfileId = initialProfile.profileId;
       let forceNewConversation = initialProfile.switchedFromStickyOrActive;
       const attemptedProfileIds = new Set<string>();
+      const refreshedProfileIds = new Set<string>();
       if (currentProfileId) {
         attemptedProfileIds.add(currentProfileId);
       }
@@ -1586,6 +1761,7 @@ export class WebTurnEngine {
         let finalStatus: WebTurnFinalStatus = "failed";
         let retryNextProfileId: string | undefined;
         let retryFailoverReason: "quota" | "auth" | undefined;
+        let retrySameProfileAfterRefresh = false;
         let isAuthFailure = false;
         let traceError: unknown;
         try {
@@ -1673,41 +1849,56 @@ export class WebTurnEngine {
           traceError = error;
           finalStatus = turnRegistration.signal.aborted ? "aborted" : "failed";
           traceSession?.recordAttemptOutcome({ error });
-          const failoverOutcome = this.tryHandleFailoverError({
+          retrySameProfileAfterRefresh = await this.trySilentRefreshOnAuthError({
             error,
             aborted: turnRegistration.signal.aborted,
-            modelId: request.modelId,
-            profileId: currentProfileId,
-            threadId: request.conversationKey,
-            // Nếu đã có conversationId trên profile cũ, /v2/responses không giữ full history để tự dựng lại
-            pinnedByCaller:
-              initialProfile.pinnedByCaller || Boolean(activeConversationId),
-            attemptedProfileIds,
             hasEmittedOutput: false,
+            profileId: currentProfileId,
             descriptorPath: resolvedDescriptorPath,
+            refreshedProfileIds,
+            signal: turnRegistration.signal,
             traceId: turnTraceId,
             traceFilePath: traceSession?.getFilePath(),
             conversationId: activeConversationId,
             attempt: failoverAttempt + 1,
           });
-          isAuthFailure = failoverOutcome.isAuthFailure;
-          if (failoverOutcome.retryNextProfileId) {
-            retryNextProfileId = failoverOutcome.retryNextProfileId;
-            retryFailoverReason = failoverOutcome.reason;
-          }
-          if (!retryNextProfileId) {
-            if (!turnRegistration.signal.aborted) {
-              this.diagnostics.recordRuntimeError(error, {
-                providerId: this.definition.id,
-                ...(currentProfileId ? { profileId: currentProfileId } : {}),
-                traceId: turnTraceId,
-                traceFilePath: traceSession?.getFilePath(),
-                conversationId: activeConversationId,
-                attempt: failoverAttempt + 1,
-                source: "web",
-              });
+          if (!retrySameProfileAfterRefresh) {
+            const failoverOutcome = this.tryHandleFailoverError({
+              error,
+              aborted: turnRegistration.signal.aborted,
+              modelId: request.modelId,
+              profileId: currentProfileId,
+              threadId: request.conversationKey,
+              // Nếu đã có conversationId trên profile cũ, /v2/responses không giữ full history để tự dựng lại
+              pinnedByCaller:
+                initialProfile.pinnedByCaller || Boolean(activeConversationId),
+              attemptedProfileIds,
+              hasEmittedOutput: false,
+              descriptorPath: resolvedDescriptorPath,
+              traceId: turnTraceId,
+              traceFilePath: traceSession?.getFilePath(),
+              conversationId: activeConversationId,
+              attempt: failoverAttempt + 1,
+            });
+            isAuthFailure = failoverOutcome.isAuthFailure;
+            if (failoverOutcome.retryNextProfileId) {
+              retryNextProfileId = failoverOutcome.retryNextProfileId;
+              retryFailoverReason = failoverOutcome.reason;
             }
-            throw error;
+            if (!retryNextProfileId) {
+              if (!turnRegistration.signal.aborted) {
+                this.diagnostics.recordRuntimeError(error, {
+                  providerId: this.definition.id,
+                  ...(currentProfileId ? { profileId: currentProfileId } : {}),
+                  traceId: turnTraceId,
+                  traceFilePath: traceSession?.getFilePath(),
+                  conversationId: activeConversationId,
+                  attempt: failoverAttempt + 1,
+                  source: "web",
+                });
+              }
+              throw error;
+            }
           }
         } finally {
           traceSession?.finalize(finalStatus, activeConversationId, traceError);
@@ -1721,13 +1912,16 @@ export class WebTurnEngine {
             parsed: syntheticParsed,
             hasPriorAssistantReply: !isNewConversation,
             hasToolResults: false,
-            ...(retryNextProfileId ? { retainOverride: false } : {}),
+            ...(retrySameProfileAfterRefresh || retryNextProfileId ? { retainOverride: false } : {}),
             ...(isAuthFailure ? { authenticationRequired: true } : {}),
             abortSignal: turnRegistration.signal,
             ops: this.lifecycleOps,
           });
         }
 
+        if (retrySameProfileAfterRefresh) {
+          continue;
+        }
         if (retryNextProfileId) {
           const reasonLabel =
             retryFailoverReason === "auth"
@@ -1802,6 +1996,7 @@ export class WebTurnEngine {
       let currentProfileId = initialProfile.profileId;
       let forceNewConversation = initialProfile.switchedFromStickyOrActive;
       const attemptedProfileIds = new Set<string>();
+      const refreshedProfileIds = new Set<string>();
       if (currentProfileId) {
         attemptedProfileIds.add(currentProfileId);
       }
@@ -1871,6 +2066,7 @@ export class WebTurnEngine {
         let hasEmittedOutput = false;
         let finalStatus: WebTurnFinalStatus = "failed";
         let retryNextProfileId: string | undefined;
+        let retrySameProfileAfterRefresh = false;
         let isAuthFailure = false;
         try {
           const result = await this.definition.browser.executeTurn({
@@ -1883,7 +2079,13 @@ export class WebTurnEngine {
             reasoningEffort: request.reasoning,
             conversationKey,
             existingConversationId: activeConversationId,
-            launcherReused: forceNewConversation ? false : acquired.launcherReused,
+            launcherReused:
+              forceNewConversation || request.forceReloadConversation
+                ? false
+                : acquired.launcherReused,
+            ...(request.forceReloadConversation
+              ? { forceReloadConversation: true }
+              : {}),
             isNewConversation,
             retain,
             attachments,
@@ -1946,27 +2148,41 @@ export class WebTurnEngine {
           };
         } catch (error) {
           finalStatus = turnRegistration.signal.aborted ? "aborted" : "failed";
-          const failoverOutcome = this.tryHandleFailoverError({
+          retrySameProfileAfterRefresh = await this.trySilentRefreshOnAuthError({
             error,
             aborted: turnRegistration.signal.aborted,
-            modelId: request.modelId,
-            profileId: currentProfileId,
-            threadId: request.conversationKey,
-            pinnedByCaller:
-              initialProfile.pinnedByCaller || Boolean(activeConversationId),
-            attemptedProfileIds,
             hasEmittedOutput,
+            profileId: currentProfileId,
             descriptorPath: resolvedDescriptorPath,
+            refreshedProfileIds,
+            signal: turnRegistration.signal,
             traceId: turnTraceId,
             conversationId: activeConversationId,
             attempt: failoverAttempt + 1,
           });
-          isAuthFailure = failoverOutcome.isAuthFailure;
-          if (failoverOutcome.retryNextProfileId) {
-            retryNextProfileId = failoverOutcome.retryNextProfileId;
-          }
-          if (!retryNextProfileId) {
-            throw error;
+          if (!retrySameProfileAfterRefresh) {
+            const failoverOutcome = this.tryHandleFailoverError({
+              error,
+              aborted: turnRegistration.signal.aborted,
+              modelId: request.modelId,
+              profileId: currentProfileId,
+              threadId: request.conversationKey,
+              pinnedByCaller:
+                initialProfile.pinnedByCaller || Boolean(activeConversationId),
+              attemptedProfileIds,
+              hasEmittedOutput,
+              descriptorPath: resolvedDescriptorPath,
+              traceId: turnTraceId,
+              conversationId: activeConversationId,
+              attempt: failoverAttempt + 1,
+            });
+            isAuthFailure = failoverOutcome.isAuthFailure;
+            if (failoverOutcome.retryNextProfileId) {
+              retryNextProfileId = failoverOutcome.retryNextProfileId;
+            }
+            if (!retryNextProfileId) {
+              throw error;
+            }
           }
         } finally {
           await releaseWebTurnSurface({
@@ -1979,13 +2195,21 @@ export class WebTurnEngine {
             parsed: syntheticParsed,
             hasPriorAssistantReply: !isNewConversation,
             hasToolResults: false,
-            retainOverride: retryNextProfileId ? false : retain ? undefined : false,
+            retainOverride:
+              retrySameProfileAfterRefresh || retryNextProfileId
+                ? false
+                : retain
+                  ? undefined
+                  : false,
             ...(isAuthFailure ? { authenticationRequired: true } : {}),
             abortSignal: turnRegistration.signal,
             ops: this.lifecycleOps,
           });
         }
 
+        if (retrySameProfileAfterRefresh) {
+          continue;
+        }
         if (retryNextProfileId) {
           currentProfileId = retryNextProfileId;
           attemptedProfileIds.add(retryNextProfileId);
@@ -2070,12 +2294,11 @@ export class WebTurnEngine {
     const turnSignal = turnRegistration.signal;
     const traceSpec = options?.trace;
     const failoverConfig = options?.failover;
-    const resolvedDescriptorPath = failoverConfig
-      ? ((this.lifecycleOps?.resolveDescriptorPath ?? resolveLauncherDescriptorPath)(
-          this.definition.browser.descriptorPath,
-          this.definition.browser.descriptorSubdirs,
-        ) ?? undefined)
-      : undefined;
+    const resolvedDescriptorPath =
+      (this.lifecycleOps?.resolveDescriptorPath ?? resolveLauncherDescriptorPath)(
+        this.definition.browser.descriptorPath,
+        this.definition.browser.descriptorSubdirs,
+      ) ?? undefined;
     const initialProfile = failoverConfig
       ? this.failoverCoordinator.resolveInitialProfile({
           providerId: this.definition.id,
@@ -2096,6 +2319,7 @@ export class WebTurnEngine {
 
     let currentProfileId = initialProfile.profileId;
     const attemptedProfileIds = new Set<string>();
+    const refreshedProfileIds = new Set<string>();
     if (currentProfileId) {
       attemptedProfileIds.add(currentProfileId);
     }
@@ -2231,6 +2455,7 @@ export class WebTurnEngine {
         let traceError: unknown;
         let retryNextProfileId: string | undefined;
         let retryFailoverReason: "quota" | "auth" | undefined;
+        let retrySameProfileAfterRefresh = false;
         let isAuthFailure = false;
         try {
           traceSession?.recordAttemptPrompt({
@@ -2295,41 +2520,56 @@ export class WebTurnEngine {
           traceError = error;
           finalStatus = turnSignal.aborted ? "aborted" : "failed";
           traceSession?.recordAttemptOutcome({ error });
-          const failoverOutcome = this.tryHandleFailoverError({
+          retrySameProfileAfterRefresh = await this.trySilentRefreshOnAuthError({
             error,
             aborted: turnSignal.aborted,
-            modelId: failoverConfig?.modelId ?? traceSpec?.modelId ?? "default",
-            profileId: currentProfileId,
-            threadId: failoverConfig?.threadId,
-            pinnedByCaller:
-              initialProfile.pinnedByCaller || failoverConfig?.pinned === true,
-            attemptedProfileIds,
             hasEmittedOutput: false,
+            profileId: currentProfileId,
             descriptorPath: resolvedDescriptorPath,
-            allowFailover: Boolean(failoverConfig),
+            refreshedProfileIds,
+            signal: turnSignal,
             traceId: turnTraceId,
             traceFilePath: traceSession?.getFilePath(),
             conversationId: resolvedConvId,
             attempt: failoverAttempt + 1,
           });
-          isAuthFailure = failoverOutcome.isAuthFailure;
-          if (failoverOutcome.retryNextProfileId) {
-            retryNextProfileId = failoverOutcome.retryNextProfileId;
-            retryFailoverReason = failoverOutcome.reason;
-          }
-          if (!retryNextProfileId) {
-            if (traceSpec && !turnSignal.aborted) {
-              this.diagnostics.recordRuntimeError(error, {
-                providerId: this.definition.id,
-                ...(currentProfileId ? { profileId: currentProfileId } : {}),
-                traceId: turnTraceId,
-                traceFilePath: traceSession?.getFilePath(),
-                conversationId: resolvedConvId,
-                attempt: failoverAttempt + 1,
-                source: "web",
-              });
+          if (!retrySameProfileAfterRefresh) {
+            const failoverOutcome = this.tryHandleFailoverError({
+              error,
+              aborted: turnSignal.aborted,
+              modelId: failoverConfig?.modelId ?? traceSpec?.modelId ?? "default",
+              profileId: currentProfileId,
+              threadId: failoverConfig?.threadId,
+              pinnedByCaller:
+                initialProfile.pinnedByCaller || failoverConfig?.pinned === true,
+              attemptedProfileIds,
+              hasEmittedOutput: false,
+              descriptorPath: resolvedDescriptorPath,
+              allowFailover: Boolean(failoverConfig),
+              traceId: turnTraceId,
+              traceFilePath: traceSession?.getFilePath(),
+              conversationId: resolvedConvId,
+              attempt: failoverAttempt + 1,
+            });
+            isAuthFailure = failoverOutcome.isAuthFailure;
+            if (failoverOutcome.retryNextProfileId) {
+              retryNextProfileId = failoverOutcome.retryNextProfileId;
+              retryFailoverReason = failoverOutcome.reason;
             }
-            throw error;
+            if (!retryNextProfileId) {
+              if (traceSpec && !turnSignal.aborted) {
+                this.diagnostics.recordRuntimeError(error, {
+                  providerId: this.definition.id,
+                  ...(currentProfileId ? { profileId: currentProfileId } : {}),
+                  traceId: turnTraceId,
+                  traceFilePath: traceSession?.getFilePath(),
+                  conversationId: resolvedConvId,
+                  attempt: failoverAttempt + 1,
+                  source: "web",
+                });
+              }
+              throw error;
+            }
           }
         } finally {
           traceSession?.finalize(finalStatus, resolvedConvId, traceError);
@@ -2346,15 +2586,19 @@ export class WebTurnEngine {
             turnTraceId,
             finalStatus,
             conversationKey,
-            retainOverride: retryNextProfileId
-              ? false
-              : Boolean(shouldRetainCompleted && finalStatus === "completed"),
+            retainOverride:
+              retrySameProfileAfterRefresh || retryNextProfileId
+                ? false
+                : Boolean(shouldRetainCompleted && finalStatus === "completed"),
             ...(isAuthFailure ? { authenticationRequired: true } : {}),
             abortSignal: turnSignal,
             ops: this.lifecycleOps,
           });
         }
 
+        if (retrySameProfileAfterRefresh) {
+          continue;
+        }
         if (retryNextProfileId) {
           const reasonLabel =
             retryFailoverReason === "auth"

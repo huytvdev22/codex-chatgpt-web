@@ -1,8 +1,9 @@
 import type { Page } from "playwright-core";
 import type { CodexParsedRequest } from "../../types";
-import type {
-  LauncherAcquisitionKind,
-  LauncherBrowserConnection,
+import {
+  type LauncherAcquisitionKind,
+  type LauncherBrowserConnection,
+  requestLauncherExternalSessionRefresh,
 } from "../../launcher-browser-host";
 import {
   closeLauncherBrowserTurn,
@@ -24,6 +25,12 @@ export interface WebRuntimeLifecycleOps {
   endTurn: typeof endLauncherBrowserTurn;
   heartbeatTurn: typeof heartbeatLauncherBrowserTurn;
   closeTurn: typeof closeLauncherBrowserTurn;
+  refreshExternalSession?: (params: {
+    descriptorPath: string;
+    provider: string;
+    profileId?: string;
+    signal?: AbortSignal;
+  }) => Promise<{ refreshed: boolean; reason?: string }>;
 }
 
 const defaultLifecycleOps: WebRuntimeLifecycleOps = {
@@ -32,6 +39,12 @@ const defaultLifecycleOps: WebRuntimeLifecycleOps = {
   endTurn: endLauncherBrowserTurn,
   heartbeatTurn: heartbeatLauncherBrowserTurn,
   closeTurn: closeLauncherBrowserTurn,
+  refreshExternalSession: (params) =>
+    requestLauncherExternalSessionRefresh(params.descriptorPath, {
+      provider: params.provider,
+      profileId: params.profileId,
+      signal: params.signal,
+    }),
 };
 
 export interface AcquiredWebTurnSurface {

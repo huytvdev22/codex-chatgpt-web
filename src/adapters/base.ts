@@ -50,6 +50,7 @@ export interface ManagedTurnRequest {
   retain?: boolean;
   profileId?: string;
   attempt?: number;
+  forceReloadConversation?: boolean;
   streamIncremental?: boolean;
   onTextSnapshot?: (snapshot: string) => void;
   onChunk?: (chunk: string) => void;

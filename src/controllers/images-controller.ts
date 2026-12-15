@@ -18,15 +18,25 @@ export class ImagesController {
     try {
       raw = await readJsonRequestBody(req);
     } catch (error) {
-      return formatErrorResponse(
-        400,
-        "invalid_request_error",
-        error instanceof Error ? error.message : "Request body must be valid JSON",
-      );
+      const message =
+        error instanceof Error ? error.message : "Request body must be valid JSON";
+      this.imagesService.recordPreflightError({
+        req,
+        endpoint: "/v1/images/generations",
+        errorCode: "IMAGE_REQUEST_INVALID_JSON",
+        message,
+      });
+      return formatErrorResponse(400, "invalid_request_error", message);
     }
 
     const validated = this.imagesService.validateGenerationJson(raw);
     if (!validated.ok) {
+      this.imagesService.recordPreflightError({
+        req,
+        endpoint: "/v1/images/generations",
+        errorCode: "IMAGE_REQUEST_VALIDATION_FAILED",
+        message: validated.message,
+      });
       return formatErrorResponse(400, "invalid_request_error", validated.message);
     }
 
@@ -51,27 +61,41 @@ export class ImagesController {
         const form = await req.formData();
         validated = await this.imagesService.parseEditFormData(form);
       } catch (error) {
-        return formatErrorResponse(
-          400,
-          "invalid_request_error",
-          error instanceof Error ? error.message : "Invalid multipart form data",
-        );
+        const message =
+          error instanceof Error ? error.message : "Invalid multipart form data";
+        this.imagesService.recordPreflightError({
+          req,
+          endpoint: "/v1/images/edits",
+          errorCode: "IMAGE_REQUEST_INVALID_FORM_DATA",
+          message,
+        });
+        return formatErrorResponse(400, "invalid_request_error", message);
       }
     } else {
       let raw: unknown;
       try {
         raw = await readJsonRequestBody(req);
       } catch (error) {
-        return formatErrorResponse(
-          400,
-          "invalid_request_error",
-          error instanceof Error ? error.message : "Request body must be valid JSON",
-        );
+        const message =
+          error instanceof Error ? error.message : "Request body must be valid JSON";
+        this.imagesService.recordPreflightError({
+          req,
+          endpoint: "/v1/images/edits",
+          errorCode: "IMAGE_REQUEST_INVALID_JSON",
+          message,
+        });
+        return formatErrorResponse(400, "invalid_request_error", message);
       }
       validated = this.imagesService.validateEditJson(raw);
     }
 
     if (!validated.ok) {
+      this.imagesService.recordPreflightError({
+        req,
+        endpoint: "/v1/images/edits",
+        errorCode: "IMAGE_REQUEST_VALIDATION_FAILED",
+        message: validated.message,
+      });
       return formatErrorResponse(400, "invalid_request_error", validated.message);
     }
 

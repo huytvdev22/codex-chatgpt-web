@@ -1112,4 +1112,103 @@ describe("real-world commentary and split-envelope cases", () => {
     const splitRes = parseStrictWebResponse(splitBlocks);
     expect(splitRes.kind).toBe("protocol_error");
   });
+
+  test("chấp nhận đuôi nhiễu dính liền fence đóng trên Gemini Web như Grok/Gro (rp_bbd2e050, rp_f40f3db9)", () => {
+    const f3 = "`".repeat(3);
+    const f4 = "`".repeat(4);
+    const patchClose = "</" + "custom_tool_call>";
+    const toolWithTrailingGrok = [
+      `${f3}markdown`,
+      "<webResponse>",
+      '<tool_call>{"name":"exec_command","arguments":{"cmd":"git status --short"}}</tool_call>',
+      "</webResponse>",
+      `${f4} Grok`,
+      "",
+      f3,
+    ].join("\n");
+    const toolRes = parseStrictWebResponse(toolWithTrailingGrok);
+    expect(toolRes.kind).toBe("tool_calls");
+    if (toolRes.kind === "tool_calls") {
+      expect(toolRes.calls).toHaveLength(1);
+      expect(toolRes.calls[0]?.name).toBe("exec_command");
+    }
+
+    const patchWithGluedGro = [
+      `${f3}markdown`,
+      "<webResponse>",
+      '<custom_tool_call name="apply_patch">',
+      "*** Begin Patch",
+      "*** Update File: a.ts",
+      "@@",
+      "-old",
+      "+new",
+      "*** End Patch",
+      patchClose,
+      "</webResponse>",
+      `${f4}Gro`,
+      "",
+      "",
+      f3,
+    ].join("\n");
+    const patchRes = parseStrictWebResponse(patchWithGluedGro);
+    expect(patchRes.kind).toBe("tool_calls");
+    if (patchRes.kind === "tool_calls") {
+      expect(patchRes.calls).toHaveLength(1);
+      expect(patchRes.calls[0]?.name).toBe("apply_patch");
+    }
+
+    const trailingProse = [
+      `${f4}markdown`,
+      "<webResponse>",
+      '<tool_call>{"name":"exec_command","arguments":{"cmd":"git status"}}</tool_call>',
+      "</webResponse>",
+      "Đợi kết quả lệnh rồi mình kiểm tra tiếp nhé.",
+      f4,
+    ].join("\n");
+    const rejected = parseStrictWebResponse(trailingProse);
+    expect(rejected.kind).toBe("protocol_error");
+    if (rejected.kind === "protocol_error") {
+      expect(rejected.code).toBe("MISSING_RESPONSE_ENVELOPE");
+    }
+  });
+
+  test("cứu hộ final answer bị Gemini Web nuốt thẻ đóng webResponse do codeblock lồng (rp_fa3164ae) nhưng vẫn fail-closed với action", () => {
+    const f3 = "`".repeat(3);
+    const swallowedFinalAnswer = [
+      f3 + "markdown",
+      "<webResponse>",
+      "Đúng vậy, có 2 hướng xử lý:",
+      "",
+      f3 + "ts",
+      "interface ConversationBinding {",
+      "  conversationKey: string;",
+      "}",
+      f3,
+      "",
+      "Nếu muốn triển khai luôn, mình sẽ lên patch cụ thể.",
+      "",
+      f3,
+      "",
+      f3,
+    ].join("\n");
+    const res = parseStrictWebResponse(swallowedFinalAnswer);
+    expect(res.kind).toBe("final_answer");
+    if (res.kind === "final_answer") {
+      expect(res.content).toContain("interface ConversationBinding");
+      expect(res.content).toContain("mình sẽ lên patch cụ thể.");
+      expect(res.content.endsWith(f3)).toBe(false);
+    }
+
+    const swallowedAction = [
+      f3 + "markdown",
+      "<webResponse>",
+      '<tool_call>{"name":"exec_command","arguments":{"cmd":"ls"}}</tool_call>',
+      f3,
+    ].join("\n");
+    const actionRes = parseStrictWebResponse(swallowedAction);
+    expect(actionRes.kind).toBe("protocol_error");
+    if (actionRes.kind === "protocol_error") {
+      expect(actionRes.code).toBe("MISSING_RESPONSE_ENVELOPE");
+    }
+  });
 });

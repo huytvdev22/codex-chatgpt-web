@@ -5,9 +5,12 @@ import { join } from "node:path";
 import {
   filterExtractedStorageState,
   isAllowedChromeSessionHost,
+  isGoogleAuthTransitionUrl,
+  isInteractiveExternalLoginUrl,
   removeStaleChromeLockfiles,
   removeTemporaryChromeTabSessions,
   resolveChromeCookieRootDomains,
+  sanitizeHeadlessChromeUserAgent,
 } from "../src/chrome-session-extractor";
 
 describe("chrome-session-extractor", () => {
@@ -190,5 +193,42 @@ describe("chrome-session-extractor", () => {
     expect(isAllowedChromeSessionHost("gemini.google.com", geminiDomains)).toBe(true);
     expect(isAllowedChromeSessionHost(".google.com", geminiDomains)).toBe(true);
     expect(isAllowedChromeSessionHost("chatgpt.com", geminiDomains)).toBe(false);
+  });
+
+  test("chuẩn hóa HeadlessChrome UA và phân biệt URL trung gian Google với login tương tác", () => {
+    expect(
+      sanitizeHeadlessChromeUserAgent(
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/158.0.8127.108 Safari/537.36",
+      ),
+    ).toBe(
+      "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.8127.108 Safari/537.36",
+    );
+
+    expect(isGoogleAuthTransitionUrl("https://accounts.google.com/RotateCookies?foo=1")).toBe(true);
+    expect(isGoogleAuthTransitionUrl("https://accounts.google.com/CheckCookie?continue=https%3A%2F%2Fgemini.google.com")).toBe(true);
+    expect(isGoogleAuthTransitionUrl("https://accounts.google.com/SetSID?ss=1")).toBe(true);
+    expect(isGoogleAuthTransitionUrl("https://accounts.google.com/ServiceLogin?passive=true")).toBe(true);
+    expect(isGoogleAuthTransitionUrl("https://accounts.google.com/v3/signin/identifier")).toBe(false);
+
+    expect(isInteractiveExternalLoginUrl("https://accounts.google.com/RotateCookies", "gemini")).toBe(false);
+    expect(isInteractiveExternalLoginUrl("https://accounts.google.com/CheckCookie", "ai-studio")).toBe(false);
+    expect(isInteractiveExternalLoginUrl("https://accounts.google.com/ServiceLogin?passive=true", "gemini")).toBe(false);
+    expect(isInteractiveExternalLoginUrl("https://accounts.google.com/v3/signin/accountchooser", "gemini")).toBe(true);
+    expect(isInteractiveExternalLoginUrl("https://accounts.google.com/InteractiveLogin", "ai-studio")).toBe(true);
+    expect(isInteractiveExternalLoginUrl("https://accounts.google.com/ServiceLogin", "gemini")).toBe(true);
+  });
+
+  test("hỗ trợ allowlist domain và phân biệt auth URL cho Claude Web", () => {
+    const claudeDomains = resolveChromeCookieRootDomains("claude");
+    expect(claudeDomains).toEqual(["claude.ai", "anthropic.com"]);
+    expect(isAllowedChromeSessionHost("claude.ai", claudeDomains)).toBe(true);
+    expect(isAllowedChromeSessionHost(".anthropic.com", claudeDomains)).toBe(true);
+    expect(isAllowedChromeSessionHost("chatgpt.com", claudeDomains)).toBe(false);
+
+    expect(isInteractiveExternalLoginUrl("https://claude.ai/login", "claude")).toBe(true);
+    expect(isInteractiveExternalLoginUrl("https://challenges.cloudflare.com/turnstile", "claude")).toBe(true);
+    expect(isInteractiveExternalLoginUrl("https://accounts.google.com/v3/signin/accountchooser", "claude")).toBe(true);
+    expect(isInteractiveExternalLoginUrl("https://accounts.google.com/ServiceLogin?passive=true", "claude")).toBe(false);
+    expect(isInteractiveExternalLoginUrl("https://claude.ai/new", "claude")).toBe(false);
   });
 });

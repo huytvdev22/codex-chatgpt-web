@@ -26,6 +26,7 @@ import {
   waitForVisibleGeminiComposer,
 } from "./composer-input";
 import {
+  assertGeminiPageAuthenticated,
   buildGeminiConversationUrl,
   GEMINI_HOME_URL,
   GEMINI_ORIGIN,
@@ -170,6 +171,7 @@ export class GeminiImageWorker {
     this.assertNotAuthRedirect(page.url());
 
     await this.waitForVisibleComposer(page, 20_000, options.signal);
+    await assertGeminiPageAuthenticated(page);
     await dismissGeminiDiscoveryDialogIfVisible(
       page,
       options.signal,

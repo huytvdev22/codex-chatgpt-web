@@ -9,6 +9,7 @@ export const FAILOVER_CONFIGURABLE_PROVIDERS = [
   "ai-studio",
   "gemini",
   "chatgpt",
+  "claude",
 ] as const;
 
 export type FailoverConfigurableProviderId =

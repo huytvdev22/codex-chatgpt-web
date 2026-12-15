@@ -11,6 +11,7 @@ const {
   dialog,
   nativeTheme,
   Notification,
+  powerMonitor,
   screen,
   shell,
   webContents,
@@ -22,6 +23,7 @@ const {
 } = require("./browser/browser-host.cjs");
 const { sanitizeChromeUserAgent } = require("./browser/providers/base-browser-provider.cjs");
 const { ExternalChromeLoginService } = require("./browser/external-chrome-login-service.cjs");
+const { ExternalAuthRefreshScheduler } = require("./browser/external-auth-refresh-scheduler.cjs");
 const { BrowserControlServer } = require("./browser/control-server.cjs");
 const { AudioMuteController } = require("./app/audio-mute-controller.cjs");
 const { getAutostart, setAutostart } = require("./app/autostart.cjs");
@@ -47,6 +49,7 @@ const {
 const { writePrivateFileAtomic } = require("./infra/atomic-file.cjs");
 const { createPersonalizationStore } = require("./infra/personalization-store.cjs");
 const { createSkillsStore } = require("./infra/skills-store.cjs");
+const { createMcpServersStore } = require("./infra/mcp-servers-store.cjs");
 const { createUsageStore } = require("./infra/usage-store.cjs");
 const { PerformanceStore } = require("./infra/performance-store.cjs");
 const { PerformanceResourceCollector } = require("./infra/performance-resource-collector.cjs");
@@ -108,6 +111,7 @@ let browserControl = null;
 let runtimeSupervisor = null;
 let trayController = null;
 let catalogMonitor = null;
+let authRefreshScheduler = null;
 let quitting = false;
 let shutdownInProgress = false;
 let exitCommitted = false;
@@ -296,6 +300,8 @@ async function requestQuit() {
     }
     await runtimeSupervisor?.shutdown({ cancelActiveTurns: true, force: true });
     catalogMonitor?.stop();
+    authRefreshScheduler?.stop?.();
+    authRefreshScheduler = null;
     quitting = true;
     await performanceStore?.close();
     await browserHost?.persistSession();
@@ -315,7 +321,14 @@ async function requestQuit() {
   }
 }
 
-function runChromeSessionExtractor({ providerId, profileDir, chromeExecutablePath, targetUrl }) {
+function runChromeSessionExtractor({
+  providerId,
+  profileDir,
+  chromeExecutablePath,
+  targetUrl,
+  refreshOnline = false,
+  refreshWaitMs = null,
+}) {
   return new Promise((resolve, reject) => {
     const invocation = embeddedRuntimeInvocation({
       app,
@@ -329,6 +342,10 @@ function runChromeSessionExtractor({ providerId, profileDir, chromeExecutablePat
         targetUrl,
         ...(providerId ? ["--provider", providerId] : []),
         ...(chromeExecutablePath ? ["--chrome", chromeExecutablePath] : []),
+        ...(refreshOnline === true ? ["--refresh-online"] : []),
+        ...(Number.isFinite(refreshWaitMs) && refreshWaitMs > 0
+          ? ["--refresh-wait-ms", String(Math.round(refreshWaitMs))]
+          : []),
         "--json",
       ],
     });
@@ -574,6 +591,10 @@ async function start() {
       path.join(CORE_HOME, "skills.json"),
       path.join(CORE_HOME, "discovered-skills.json"),
     ),
+    mcpServersStore: createMcpServersStore({
+      codexConfigPath: path.join(LAUNCHER_PROFILE.codexHome, "config.toml"),
+      settingsPath: path.join(CORE_HOME, "mcp-settings.json"),
+    }),
     usageStore: createUsageStore(
       path.join(CORE_HOME, "usage-settings.json"),
       path.join(CORE_HOME, "usage-history.jsonl"),
@@ -810,6 +831,16 @@ async function start() {
         ...navigationErrorForLog(error),
       });
     });
+    authRefreshScheduler = new ExternalAuthRefreshScheduler({
+      host: browserHost,
+      logger,
+      powerMonitor,
+    });
+    void startupAuthenticationRefresh.finally(() => {
+      if (!quitting && !browserHost?.destroyed) {
+        authRefreshScheduler?.start?.();
+      }
+    });
   }
   if (!launcherSmokeTest) void updateController.checkOnce();
   if (launcherSmokeTest) {
@@ -1008,6 +1039,8 @@ async function start() {
   }).finally(finishRuntimeStartup);
 
   app.on("before-quit", (event) => {
+    authRefreshScheduler?.stop?.();
+    authRefreshScheduler = null;
     if (limitsWatchDebounce) {
       clearTimeout(limitsWatchDebounce);
       limitsWatchDebounce = null;

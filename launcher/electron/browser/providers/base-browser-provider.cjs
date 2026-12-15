@@ -76,6 +76,10 @@ class BaseBrowserProvider {
     return false;
   }
 
+  isInteractiveAuthUrl(_rawUrl) {
+    return false;
+  }
+
   getActiveProfileId() {
     return this.supportsProfiles ? this.activeProfileId : DEFAULT_PROFILE_ID;
   }
@@ -147,10 +151,12 @@ class BaseBrowserProvider {
       if (!id || !PROFILE_ID_REGEX.test(id) || seen.has(id)) continue;
       seen.add(id);
       const rawName = typeof item?.name === "string" ? item.name.trim() : "";
+      const authenticated = item?.authenticated === true;
       list.push({
         id,
         name: rawName ? rawName.slice(0, 40) : (id === DEFAULT_PROFILE_ID ? "Default" : id),
-        authenticated: item?.authenticated === true,
+        authenticated,
+        ...(!authenticated && item?.signedOut === true ? { signedOut: true } : {}),
       });
     }
     if (!seen.has(DEFAULT_PROFILE_ID)) {
@@ -232,13 +238,27 @@ class BaseBrowserProvider {
     return { removed, storePath: removedStorePath, partition: removedPartition };
   }
 
-  updateProfileAuthentication(profileId, authenticated) {
+  updateProfileAuthentication(profileId, authenticated, options = {}) {
     if (!this.supportsProfiles) return;
     const normalizedId = typeof profileId === "string" ? profileId.trim().toLowerCase() : DEFAULT_PROFILE_ID;
     const target = this.profiles.find(entry => entry.id === normalizedId);
     if (target) {
       target.authenticated = authenticated === true;
+      if (target.authenticated) {
+        delete target.signedOut;
+      } else if (options?.signedOut === true) {
+        target.signedOut = true;
+      } else if (options?.signedOut === false) {
+        delete target.signedOut;
+      }
     }
+  }
+
+  isProfileSignedOut(profileId = this.activeProfileId) {
+    if (!this.supportsProfiles) return false;
+    const normalizedId = typeof profileId === "string" ? profileId.trim().toLowerCase() : DEFAULT_PROFILE_ID;
+    const target = this.profiles.find(entry => entry.id === normalizedId);
+    return target?.signedOut === true;
   }
 
   conversationId(conversationKey, profileId = this.activeProfileId) {

@@ -1,6 +1,8 @@
 import { SafeCommandGuard } from "../tools/safe-command-guard";
+import { isWebCannedRefusal } from "./canned-refusal-detector";
 
 export type WebProtocolErrorCode =
+  | "CANNED_REFUSAL"
   | "MISSING_TRANSPORT_FENCE"
   | "MISSING_RESPONSE_ENVELOPE"
   | "MULTIPLE_RESPONSE_ENVELOPES"
@@ -174,8 +176,11 @@ function unwrapTransportFence(rawResponse: string): string {
   }
 
   // 2. Tự động làm sạch trailing backticks còn sót lại ở cuối sau </webResponse>
-  // Thường xảy ra khi copy từ giao diện web / code block bị dính các dấu backtick đóng (ví dụ: </webResponse>```)
-  const trailingFenceMatch = trimmed.match(/^([\s\S]*<\/webResponse>)[ \t\r\n]*`{1,4}[ \t\r\n]*$/);
+  // Thường xảy ra khi copy từ giao diện web / code block bị dính dấu backtick đóng (</webResponse>```)
+  // hoặc token nhiễu ngắn dính liền fence đóng trên Gemini Web (ví dụ: </webResponse>\n```` Grok\n\n``` hoặc ````Gro).
+  const trailingFenceMatch = trimmed.match(
+    /^([\s\S]*<\/webResponse>)[ \t\r\n]*(?:`{1,4}[ \t\r\n]*|`{3,4}[ \t]*[A-Za-z0-9_.-]{1,24}(?:[ \t\r\n]*`{1,4})?[ \t\r\n]*)$/,
+  );
   if (trailingFenceMatch) {
     trimmed = trailingFenceMatch[1].trim();
   }
@@ -584,6 +589,9 @@ const SIBLING_ENVELOPE_REGEX =
 const COMMENTARY_TAG_REGEX = /<\/?commentary\s*>/gi;
 const COMMENTARY_OPEN_REGEX = /<commentary\s*>/i;
 const COMMENTARY_CLOSE_REGEX = /<\/commentary\s*>/i;
+const STEP_NOTE_TAG_REGEX = /<\/?step_note\s*>/gi;
+const STEP_NOTE_OPEN_REGEX = /<step_note\s*>/i;
+const STEP_NOTE_CLOSE_REGEX = /<\/step_note\s*>/i;
 
 /**
  * Tìm tool frame đầu tiên nằm ngoài Markdown fenced code block.
@@ -683,7 +691,13 @@ function mergeSplitResponseEnvelopes(rawResponse: string): string | null {
     text => detectReservedControlMarkers(stripMarkdownCode(text)).length > 0,
   );
   if (hasControlInLeading) return null;
-  if (leadingTexts.some(text => isReportLikeCommentary(text))) return null;
+  if (
+    leadingTexts.some(text =>
+      isReportLikeCommentary(stripStepNoteBlocksOutsideMarkdownCode(text)),
+    )
+  ) {
+    return null;
+  }
 
   return [
     "````markdown",
@@ -758,11 +772,15 @@ function unwrapCommentary(text: string): string {
  * Xóa trọn khối `<commentary>...</commentary>` (đơn dòng hoặc đa dòng) ngoài Markdown code fence/span
  * để commentary không hiển thị trong `final_answer`.
  */
-function stripCommentaryBlocksOutsideMarkdownCode(content: string): string {
+function stripTagBlocksOutsideMarkdownCode(
+  content: string,
+  openRegex: RegExp,
+  closeRegex: RegExp,
+): string {
   const lines = content.split(/\r?\n/);
   const resultLines: string[] = [];
   let activeFence: { char: "`" | "~"; length: number } | null = null;
-  let inCommentaryBlock = false;
+  let inTaggedBlock = false;
 
   const stripFromPlainSegment = (plain: string): string => {
     let out = "";
@@ -770,22 +788,22 @@ function stripCommentaryBlocksOutsideMarkdownCode(content: string): string {
 
     while (cursor < plain.length) {
       const rest = plain.slice(cursor);
-      if (inCommentaryBlock) {
-        const closeMatch = COMMENTARY_CLOSE_REGEX.exec(rest);
+      if (inTaggedBlock) {
+        const closeMatch = closeRegex.exec(rest);
         if (!closeMatch) {
           return out;
         }
         cursor += closeMatch.index + closeMatch[0].length;
-        inCommentaryBlock = false;
+        inTaggedBlock = false;
       } else {
-        const openMatch = COMMENTARY_OPEN_REGEX.exec(rest);
+        const openMatch = openRegex.exec(rest);
         if (!openMatch) {
           out += rest;
           break;
         }
         out += rest.slice(0, openMatch.index);
         cursor += openMatch.index + openMatch[0].length;
-        inCommentaryBlock = true;
+        inTaggedBlock = true;
       }
     }
 
@@ -806,7 +824,7 @@ function stripCommentaryBlocksOutsideMarkdownCode(content: string): string {
       continue;
     }
 
-    if (!inCommentaryBlock) {
+    if (!inTaggedBlock) {
       const fenceMatch = line.match(/^\s*(`{3,}|~{3,})(.*)$/);
       if (fenceMatch) {
         const marker = fenceMatch[1];
@@ -819,7 +837,7 @@ function stripCommentaryBlocksOutsideMarkdownCode(content: string): string {
       }
     }
 
-    const startedLineInCommentary = inCommentaryBlock;
+    const startedLineInTaggedBlock = inTaggedBlock;
     const wasEmptyBefore = line.trim().length === 0;
     const transformed = mapNonCodeInLine(line, {
       dropCode: false,
@@ -828,7 +846,7 @@ function stripCommentaryBlocksOutsideMarkdownCode(content: string): string {
 
     if (
       transformed.trim().length === 0 &&
-      (startedLineInCommentary || !wasEmptyBefore)
+      (startedLineInTaggedBlock || !wasEmptyBefore)
     ) {
       continue;
     }
@@ -838,13 +856,129 @@ function stripCommentaryBlocksOutsideMarkdownCode(content: string): string {
   return resultLines.join("\n").replace(/\n{3,}/g, "\n\n").trim();
 }
 
-/** Final answer ẩn các khối `<commentary>...</commentary>` ngoài code, trừ trường hợp toàn bộ nội dung chỉ nằm trong `<commentary>`. */
-function normalizeFinalAnswerContent(content: string): string {
-  if (!/<\/?commentary\s*>/i.test(content)) {
+function stripCommentaryBlocksOutsideMarkdownCode(content: string): string {
+  return stripTagBlocksOutsideMarkdownCode(
+    content,
+    COMMENTARY_OPEN_REGEX,
+    COMMENTARY_CLOSE_REGEX,
+  );
+}
+
+/**
+ * Xóa trọn khối `<step_note>...</step_note>` ngoài Markdown code fence/span
+ * để ghi chú tiến độ nội bộ của web model luôn được ẩn hoàn toàn khỏi Codex UI.
+ */
+function stripStepNoteBlocksOutsideMarkdownCode(content: string): string {
+  if (!/<\/?step_note\s*>/i.test(content)) {
     return content;
   }
-  const stripped = stripCommentaryBlocksOutsideMarkdownCode(content);
-  return stripped.length > 0 ? unwrapCommentary(stripped) : unwrapCommentary(content);
+  const stripped = stripTagBlocksOutsideMarkdownCode(
+    content,
+    STEP_NOTE_OPEN_REGEX,
+    STEP_NOTE_CLOSE_REGEX,
+  );
+  return transformOutsideMarkdownCode(stripped, {
+    dropCode: false,
+    dropEmptyTransformedLines: true,
+    mapPlain: plain => plain.replace(STEP_NOTE_TAG_REGEX, ""),
+  })
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
+/** Final answer ẩn các khối `<commentary>...</commentary>` ngoài code, trừ trường hợp toàn bộ nội dung chỉ nằm trong `<commentary>`. */
+function normalizeFinalAnswerContent(content: string): string {
+  const withoutStepNote = stripStepNoteBlocksOutsideMarkdownCode(content);
+  const effective = withoutStepNote.length > 0 ? withoutStepNote : content;
+  if (!/<\/?commentary\s*>/i.test(effective)) {
+    return effective;
+  }
+  const stripped = stripCommentaryBlocksOutsideMarkdownCode(effective);
+  return stripped.length > 0 ? unwrapCommentary(stripped) : unwrapCommentary(effective);
+}
+
+/**
+ * Cứu hộ an toàn cho trường hợp final answer thuần Markdown mở transport fence 3-backtick
+ * (` ```markdown\n<webResponse>\n... `) và bên trong chứa codeblock con (` ```ts ... ``` `):
+ * trình render Markdown/HTML của Gemini Web đóng sớm fence ngoài rồi nuốt thẻ `</webResponse>`
+ * ở cuối, để lại các dòng fence đóng mồ côi (` ``` `).
+ *
+ * Fail-closed tuyệt đối: chỉ áp dụng khi KHÔNG có bất kỳ control marker thực thi nào
+ * (`<tool_call>`, `<custom_tool_call>`, `*** Begin Patch`, `<thought>`...) và có ít nhất 1
+ * codeblock lồng bên trong.
+ */
+function salvageSwallowedClosingEnvelopeForFinalAnswer(
+  rawResponse: string,
+  framed: string,
+): string | null {
+  const rawTrimmed = rawResponse.trim();
+  if (!/^`{3,4}[\w+-]*[ \t]*\r?\n[ \t]*<webResponse>[ \t]*\r?\n/.test(rawTrimmed)) {
+    return null;
+  }
+  if (!/\r?\n[ \t]*`{3,4}[ \t]*$/.test(rawTrimmed)) {
+    return null;
+  }
+  if (!framed.startsWith(ROOT_OPEN) || framed.includes(ROOT_CLOSE)) {
+    return null;
+  }
+
+  const body = framed.slice(ROOT_OPEN.length).trim();
+  if (!body) return null;
+
+  const lines = body.split(/\r?\n/);
+  let openFence: { char: "`" | "~"; length: number } | null = null;
+  let sawNestedCodeBlock = false;
+  let cutIndex = lines.length;
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i]!;
+    if (openFence) {
+      const closeMatch = line.match(/^[ \t]*(`{3,}|~{3,})[ \t]*$/);
+      if (
+        closeMatch &&
+        closeMatch[1]![0] === openFence.char &&
+        closeMatch[1]!.length >= openFence.length
+      ) {
+        openFence = null;
+      }
+      continue;
+    }
+
+    if (/^[ \t]*`{3,4}[ \t]*$/.test(line)) {
+      const restOnlyFencesOrBlank = lines
+        .slice(i)
+        .every(restLine => restLine.trim() === "" || /^[ \t]*`{3,4}[ \t]*$/.test(restLine));
+      if (restOnlyFencesOrBlank) {
+        cutIndex = i;
+        break;
+      }
+    }
+
+    const fenceMatch = line.match(/^[ \t]*(`{3,}|~{3,})(.*)$/);
+    if (fenceMatch) {
+      const marker = fenceMatch[1]!;
+      const info = fenceMatch[2] || "";
+      if (marker[0] !== "`" || !info.includes("`")) {
+        openFence = { char: marker[0] as "`" | "~", length: marker.length };
+        sawNestedCodeBlock = true;
+      }
+    }
+  }
+
+  if (!sawNestedCodeBlock || openFence !== null) {
+    return null;
+  }
+
+  const cleanedBody = lines.slice(0, cutIndex).join("\n").trim();
+  if (!cleanedBody) return null;
+  if (detectReservedControlMarkers(stripMarkdownCode(cleanedBody)).length > 0) {
+    return null;
+  }
+  if (hasExecutableToolAction(cleanedBody)) {
+    return null;
+  }
+
+  return normalizeFinalAnswerContent(cleanedBody);
 }
 
 /**
@@ -880,6 +1014,18 @@ export function parseStrictWebResponse(rawResponse: string): StrictWebResponseRe
   //   expose a malformed action as a harmless answer and hide a failed tool invocation.
   if (!hasOpeningEnvelope || !hasClosingEnvelope) {
     const detectedMarkers = detectReservedControlMarkers(framed);
+    if (
+      detectedMarkers.length === 1 &&
+      detectedMarkers[0] === "ROOT_OPEN"
+    ) {
+      const salvagedFinalAnswer = salvageSwallowedClosingEnvelopeForFinalAnswer(
+        effectiveResponse,
+        framed,
+      );
+      if (salvagedFinalAnswer) {
+        return { kind: "final_answer", content: salvagedFinalAnswer, rawResponse };
+      }
+    }
     if (detectedMarkers.length > 0) {
       return protocolError(
         rawResponse,
@@ -892,6 +1038,14 @@ export function parseStrictWebResponse(rawResponse: string): StrictWebResponseRe
       );
     }
 
+    if (isWebCannedRefusal(framed)) {
+      return protocolError(
+        rawResponse,
+        "CANNED_REFUSAL",
+        "Hệ thống lọc tự động của Web AI vừa trả về câu từ chối mẫu (canned refusal) thay vì xử lý yêu cầu.",
+      );
+    }
+
     if (!hasTransportFence) {
       return protocolError(
         rawResponse,
@@ -899,7 +1053,7 @@ export function parseStrictWebResponse(rawResponse: string): StrictWebResponseRe
         [
           "Final answer của AI không được bọc trọn trong đúng một khối 4-backtick markdown.",
           "Final answer được phép bỏ webResponse envelope nhưng transport wrapper vẫn là bắt buộc.",
-          "Hãy phát lại nguyên phản hồi vừa bị từ chối theo dạng:",
+          "Hãy gửi lại trọn vẹn nội dung câu trả lời theo dạng:",
           "````markdown",
           "... toàn bộ final answer Markdown ...",
           "````",
@@ -950,14 +1104,15 @@ export function parseStrictWebResponse(rawResponse: string): StrictWebResponseRe
           "Commentary trước tool call chứa control frame/tool syntax không đúng chuẩn; hủy toàn bộ atomic batch."
         );
       }
-      if (isReportLikeCommentary(leading)) {
+      const visibleLeading = stripStepNoteBlocksOutsideMarkdownCode(leading);
+      if (isReportLikeCommentary(visibleLeading)) {
         return protocolError(
           rawResponse,
           "MIXED_TOOL_AND_TEXT_CONTENT",
           "Không được viết báo cáo từng phần (heading/bảng/đoạn dài) chung với tool call; hãy chỉ xuất <tool_call> gọn hoặc để toàn bộ báo cáo ở lượt final answer cuối cùng."
         );
       }
-      commentary = unwrapCommentary(leading) || undefined;
+      commentary = visibleLeading ? unwrapCommentary(visibleLeading) || undefined : undefined;
       offset = frameStart;
     }
   }

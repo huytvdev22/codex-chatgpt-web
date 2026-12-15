@@ -1,3 +1,4 @@
+import { isWebCannedRefusal } from "../adapters/web/protocol/canned-refusal-detector";
 import {
   parseStrictWebResponse,
   type StrictWebResponseResult,
@@ -15,15 +16,16 @@ const RESERVED_CONTROL_MARKER_REGEX =
 const EXECUTABLE_ACTION_MARKER_REGEX =
   /(?:<\/?\s*(?:tool_call|custom_tool_call)\b|\*{3}\s*(?:Begin|End) Patch)/i;
 
-const TRAILING_CLOSE_NOISE_PATTERN = "(?:[ \\t]+[^\\r\\n`<>]{1,32})?[ \\t]*";
+const TRAILING_CLOSE_NOISE_PATTERN =
+  "(?:[ \\t]*[A-Za-z0-9_.-]{1,24}|[ \\t]+[^\\r\\n`<>]{1,32})?(?:[ \\t\\r\\n]*`{3,4})?[ \\t]*";
 
 const FULL_TRANSPORT_FENCE_REGEX = new RegExp(
-  `^(\`{3,4})(?:(?:markdown|md|xml|text|txt)?[ \\t]*\\r?\\n|[ \\t]*(?=<webResponse\\b))([\\s\\S]*?)(?:\\r?\\n[ \\t]*|(?<=<\\/\\s*webResponse\\s*>[ \\t]*))\\1${TRAILING_CLOSE_NOISE_PATTERN}$`,
+  `^(\`{3,4})(?:(?:markdown|md|xml|text|txt)?[ \\t]*\\r?\\n|[ \\t]*(?=<webResponse\\b))([\\s\\S]*?)(?:\\r?\\n[ \\t]*|(?<=<\\/\\s*webResponse\\s*>[ \\t]*))\`{3,4}${TRAILING_CLOSE_NOISE_PATTERN}$`,
   "i",
 );
 
 const TRAILING_WEBRESPONSE_FENCE_REGEX = new RegExp(
-  `(?:^|(?<!\`))((\`{3,4})(?:(?:markdown|md|xml|text|txt)?[ \\t]*\\r?\\n|[ \\t]*)(?=[ \\t]*<webResponse\\b)[\\s\\S]*<\\/\\s*webResponse\\s*>[ \\t]*(?:\\r?\\n[ \\t]*)?\\2${TRAILING_CLOSE_NOISE_PATTERN})$`,
+  `(?:^|(?<!\`))((\`{3,4})(?:(?:markdown|md|xml|text|txt)?[ \\t]*\\r?\\n|[ \\t]*)(?=[ \\t]*<webResponse\\b)[\\s\\S]*<\\/\\s*webResponse\\s*>[ \\t]*(?:\\r?\\n[ \\t]*)?\`{3,4}${TRAILING_CLOSE_NOISE_PATTERN})$`,
   "i",
 );
 
@@ -392,6 +394,19 @@ export class AssistantResponseParser {
       return {
         parsed: this.mapStrictResult(strictResult, rawResponse),
         normalized: preparedForStrict,
+      };
+    }
+
+    if (isWebCannedRefusal(trimmedRaw)) {
+      return {
+        parsed: {
+          kind: "protocol_error",
+          code: "CANNED_REFUSAL",
+          message:
+            "Hệ thống lọc tự động của Web AI vừa trả về câu từ chối mẫu (canned refusal) thay vì xử lý yêu cầu.",
+          rawResponse,
+        },
+        normalized,
       };
     }
 

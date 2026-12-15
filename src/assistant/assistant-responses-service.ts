@@ -54,6 +54,7 @@ const MAX_CONVERSATION_CACHE = 256;
 
 const PROVIDER_ASSISTANT_NAMES: Record<string, string> = {
   chatgpt: "ChatGPT",
+  claude: "Claude",
   gemini: "Gemini",
   "ai-studio": "Gemini",
   "m365-copilot": "M365",
@@ -124,7 +125,7 @@ export class AssistantResponsesService {
       responseParseDiagnostics,
     ),
     private readonly failoverCoordinator: ProfileFailoverCoordinator = ProfileFailoverCoordinator.getInstance(),
-  ) {}
+  ) { }
 
   public resolveProvider(requestedModel: unknown): AssistantProviderResolution {
     const access = this.modelRegistry.resolveProviderAccess(requestedModel);
@@ -255,9 +256,9 @@ export class AssistantResponsesService {
 
     const expanded =
       effectiveModel !== requestedModel &&
-      expandedRaw &&
-      typeof expandedRaw === "object" &&
-      !Array.isArray(expandedRaw)
+        expandedRaw &&
+        typeof expandedRaw === "object" &&
+        !Array.isArray(expandedRaw)
         ? { ...(expandedRaw as Record<string, unknown>), model: effectiveModel }
         : expandedRaw;
 
@@ -353,7 +354,7 @@ export class AssistantResponsesService {
           type: "error",
           message: `[Assistant/${effectiveProviderId}] ${rawMsg}`,
           ...(classified.error.code === "insufficient_quota" ||
-          isModelTemporarilyUnavailableMessage(rawMsg)
+            isModelTemporarilyUnavailableMessage(rawMsg)
             ? { retryable: false }
             : {}),
         });
@@ -468,7 +469,7 @@ export class AssistantResponsesService {
       !isEphemeral &&
       Boolean(
         this.conversationIdByKey.get(conversationKey) ||
-          this.sessionStore.get(conversationKey),
+        this.sessionStore.get(conversationKey),
       );
     const initialProfile = this.failoverCoordinator.resolveInitialProfile({
       providerId: effectiveProviderId,
@@ -499,11 +500,11 @@ export class AssistantResponsesService {
     const compileTurnPrompt = (isNewConv: boolean) => {
       const directives = !structuredFormat
         ? this.sessionStore.resolveTurnDirectives(isEphemeral ? undefined : conversationKey, {
-            isNewConversation: isNewConv,
-            normalized,
-            availableSkillsDigest: skillInfo.availableSkillsDigest,
-            selectedSkillsDigest: skillInfo.selectedSkillsDigest,
-          })
+          isNewConversation: isNewConv,
+          normalized,
+          availableSkillsDigest: skillInfo.availableSkillsDigest,
+          selectedSkillsDigest: skillInfo.selectedSkillsDigest,
+        })
         : undefined;
 
       return this.promptCompiler.compile({
@@ -542,8 +543,9 @@ export class AssistantResponsesService {
     let finalGate: AssistantStreamGate | null = null;
     let finalParsed!: Exclude<AssistantParsedResponse, { kind: "protocol_error" }>;
 
-    for (;;) {
+    for (; ;) {
       let formatRetryCount = 0;
+      let forceReloadNextAttempt = false;
       let attemptPrompt = roundPrompt;
       let pendingDescribeCalls: StrictWebToolCall[] | undefined;
       let restartAfterFailover = false;
@@ -551,11 +553,13 @@ export class AssistantResponsesService {
       while (true) {
         const streamGate = allowLiveStreaming
           ? new AssistantStreamGate((delta) => {
-              emit({ type: "text_delta", text: delta });
-            })
+            emit({ type: "text_delta", text: delta });
+          })
           : null;
         finalGate = streamGate;
 
+        const forceReloadThisAttempt = forceReloadNextAttempt;
+        forceReloadNextAttempt = false;
         attemptPrompts.push(attemptPrompt);
         let turnResult!: Awaited<ReturnType<NonNullable<typeof adapter.runManagedTurn>>>;
         const releaseInFlight = this.failoverCoordinator.acquireInFlight(
@@ -577,13 +581,14 @@ export class AssistantResponsesService {
               retain: !isEphemeral,
               ...(currentProfileId ? { profileId: currentProfileId } : {}),
               attempt: attemptPrompts.length - 1,
+              ...(forceReloadThisAttempt ? { forceReloadConversation: true } : {}),
               streamIncremental: allowLiveStreaming,
               ...(streamGate
                 ? {
-                    onTextSnapshot: (snapshot: string) => {
-                      streamGate.pushSnapshot(snapshot);
-                    },
-                  }
+                  onTextSnapshot: (snapshot: string) => {
+                    streamGate.pushSnapshot(snapshot);
+                  },
+                }
                 : {}),
             },
             { headers: reqHeaders, abortSignal },
@@ -598,25 +603,25 @@ export class AssistantResponsesService {
           if (isQuotaFail || isAuthFail) {
             const failover = isQuotaFail
               ? this.failoverCoordinator.handleQuotaFailure({
-                  providerId: effectiveProviderId,
-                  modelId: effectiveModel,
-                  profileId: currentProfileId,
-                  threadId: failoverThreadKey,
-                  errorMessage: rawMsg,
-                  pinnedByCaller: initialProfile.pinnedByCaller,
-                  attemptedProfileIds,
-                  hasEmittedOutput: Boolean(streamGate?.hasStreamedText()),
-                })
+                providerId: effectiveProviderId,
+                modelId: effectiveModel,
+                profileId: currentProfileId,
+                threadId: failoverThreadKey,
+                errorMessage: rawMsg,
+                pinnedByCaller: initialProfile.pinnedByCaller,
+                attemptedProfileIds,
+                hasEmittedOutput: Boolean(streamGate?.hasStreamedText()),
+              })
               : this.failoverCoordinator.handleAuthFailure({
-                  providerId: effectiveProviderId,
-                  modelId: effectiveModel,
-                  profileId: currentProfileId,
-                  threadId: failoverThreadKey,
-                  errorMessage: rawMsg,
-                  pinnedByCaller: initialProfile.pinnedByCaller,
-                  attemptedProfileIds,
-                  hasEmittedOutput: Boolean(streamGate?.hasStreamedText()),
-                });
+                providerId: effectiveProviderId,
+                modelId: effectiveModel,
+                profileId: currentProfileId,
+                threadId: failoverThreadKey,
+                errorMessage: rawMsg,
+                pinnedByCaller: initialProfile.pinnedByCaller,
+                attemptedProfileIds,
+                hasEmittedOutput: Boolean(streamGate?.hasStreamedText()),
+              });
             if (failover.shouldFailover && failover.nextProfileId) {
               const reasonLabel = isAuthFail
                 ? "hết phiên đăng nhập"
@@ -676,11 +681,26 @@ export class AssistantResponsesService {
           if (jsonRes.kind === "protocol_error") {
             if (formatRetryCount < MAX_FORMAT_RETRIES) {
               formatRetryCount += 1;
-              attemptPrompt = buildAssistantFormatRetryPrompt({
-                code: jsonRes.code,
-                message: jsonRes.message,
-                outputFormat: structuredFormat,
-              });
+              if (
+                jsonRes.code === "CANNED_REFUSAL" &&
+                effectiveProviderId === "gemini"
+              ) {
+                forceReloadNextAttempt = true;
+                await new Promise<void>((resolve) =>
+                  setTimeout(resolve, 1_500 + Math.floor(Math.random() * 1_001)),
+                );
+                if (abortSignal.aborted) {
+                  throw new DOMException("Assistant turn aborted", "AbortError");
+                }
+                attemptPrompt = roundPrompt;
+              } else {
+                attemptPrompt = buildAssistantFormatRetryPrompt({
+                  code: jsonRes.code,
+                  message: jsonRes.message,
+                  attempt: formatRetryCount - 1,
+                  outputFormat: structuredFormat,
+                });
+              }
               continue;
             }
             throw new Error(`Assistant structured output error: ${jsonRes.message}`);
@@ -741,6 +761,7 @@ export class AssistantResponsesService {
               attemptPrompt = buildAssistantFormatRetryPrompt({
                 code: validated.code,
                 message: validated.message,
+                attempt: formatRetryCount - 1,
                 schemaHint,
               });
               continue;
@@ -769,10 +790,25 @@ export class AssistantResponsesService {
         if (parsedResp.kind === "protocol_error") {
           if (!streamGate?.hasStreamedText() && formatRetryCount < MAX_FORMAT_RETRIES) {
             formatRetryCount += 1;
-            attemptPrompt = buildAssistantFormatRetryPrompt({
-              code: parsedResp.code,
-              message: parsedResp.message,
-            });
+            if (
+              parsedResp.code === "CANNED_REFUSAL" &&
+              effectiveProviderId === "gemini"
+            ) {
+              forceReloadNextAttempt = true;
+              await new Promise<void>((resolve) =>
+                setTimeout(resolve, 1_500 + Math.floor(Math.random() * 1_001)),
+              );
+              if (abortSignal.aborted) {
+                throw new DOMException("Assistant turn aborted", "AbortError");
+              }
+              attemptPrompt = roundPrompt;
+            } else {
+              attemptPrompt = buildAssistantFormatRetryPrompt({
+                code: parsedResp.code,
+                message: parsedResp.message,
+                attempt: formatRetryCount - 1,
+              });
+            }
             continue;
           }
           throw new Error(`Assistant protocol error (${parsedResp.code}): ${parsedResp.message}`);
@@ -800,11 +836,10 @@ export class AssistantResponsesService {
         }
         roundPrompt = [
           `<tool_result name="${INTERNAL_TOOL_DESCRIBE_NAME}">`,
-          "```json",
+          "",
           JSON.stringify(lookupResult),
-          "```",
-          "</tool_result>",
-          "Hãy xuất `<tool_call>` thực thi với schema trên bọc trong 1 code block chứa `<webResponse>...</webResponse>` hoặc trả lời trực tiếp bằng Markdown tự nhiên.",
+          "",
+          "",
         ].join("\n\n");
         continue;
       }

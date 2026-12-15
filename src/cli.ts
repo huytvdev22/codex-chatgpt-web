@@ -20,6 +20,7 @@ import {
 import { formatDoctorReport, runDoctor } from "./doctor";
 import { PerformanceClient } from "./performance-client";
 import { startServer } from "./server";
+import { runScheduleMcpServer } from "./schedule-mcp-server";
 import { assertServiceIdle, cancelActiveTurns, getServiceStatus, installService, interruptActiveTurn, restartService, startService, stopService, uninstallService } from "./service";
 import { preflightSetup, setup, type SetupOptions } from "./setup";
 import { VERSION } from "./version";
@@ -41,6 +42,7 @@ Usage:
   codex-chatgpt-web performance get --session ID_OR_NAME [--json]
   codex-chatgpt-web serve
   codex-chatgpt-web service <status|install|start|restart|stop|cancel-turns>
+  codex-chatgpt-web mcp schedule
   codex-chatgpt-web uninstall --yes
 
 Setup options:
@@ -421,16 +423,28 @@ async function main(): Promise<void> {
       const targetUrl = takeOption(args, "--target-url");
       const providerId = takeOption(args, "--provider");
       const chromePath = takeOption(args, "--chrome");
+      const refreshOnline = takeFlag(args, "--refresh-online");
+      const rawRefreshWaitMs = takeOption(args, "--refresh-wait-ms");
       takeFlag(args, "--json");
       assertNoArgs(args);
       if (!profileDir || !targetUrl) {
         throw new Error("browser extract-chrome-session requires --profile-dir and --target-url");
+      }
+      let refreshWaitMs: number | undefined;
+      if (rawRefreshWaitMs !== undefined) {
+        const parsedWait = Number.parseInt(rawRefreshWaitMs, 10);
+        if (!Number.isFinite(parsedWait) || parsedWait <= 0) {
+          throw new Error("--refresh-wait-ms must be a positive integer");
+        }
+        refreshWaitMs = parsedWait;
       }
       const extracted = await extractChromeProfileSession({
         profileDir,
         targetUrl,
         ...(providerId ? { providerId } : {}),
         ...(chromePath ? { chromeExecutablePath: chromePath } : {}),
+        ...(refreshOnline ? { refreshOnline: true } : {}),
+        ...(refreshWaitMs !== undefined ? { refreshWaitMs } : {}),
       });
       stdout.write(`${JSON.stringify(extracted)}\n`);
       return;
@@ -453,6 +467,11 @@ async function main(): Promise<void> {
     const server = startServer(config);
     stdout.write(`codex-chatgpt-web ${VERSION} listening on http://${config.host}:${server.port}/v1 (${config.mode})\n`);
     await new Promise<void>(() => {});
+  } else if (command === "mcp") {
+    const action = args.shift();
+    assertNoArgs(args);
+    if (action !== "schedule") throw new Error("MCP command must be: mcp schedule");
+    await runScheduleMcpServer();
   } else if (command === "service") await serviceCommand(args);
   else if (command === "hook") {
     const action = args.shift();

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Copy } from "../i18n";
 import type {
   DiagnosticsLogSettings,
@@ -18,7 +18,7 @@ const DETAIL_TABS: { id: DetailTab; label: string }[] = [
   { id: "parse_result", label: "Parse Result" },
 ];
 
-const KNOWN_PROVIDERS = ["chatgpt", "gemini", "ai-studio", "m365", "duck-ai"];
+const KNOWN_PROVIDERS = ["chatgpt", "claude", "gemini", "ai-studio", "m365", "duck-ai"];
 const KNOWN_CATEGORIES = ["parse", "browser", "quota", "loop_guard", "bridge"];
 const DEFAULT_STORAGE_SETTINGS: DiagnosticsLogSettings = {
   version: 1,
@@ -33,10 +33,16 @@ const TIME_RANGES: { id: string; label: string; sinceMs?: number }[] = [
   { id: "24h", label: "Last 24 hours", sinceMs: 24 * 60 * 60 * 1000 },
   { id: "1h", label: "Last 1 hour", sinceMs: 60 * 60 * 1000 },
 ];
+const PAGE_SIZE = 100;
+const SEARCH_DEBOUNCE_MS = 220;
+const TIME_FORMATTER = new Intl.DateTimeFormat(undefined, {
+  dateStyle: "short",
+  timeStyle: "medium",
+});
 
 function formatTime(iso: string): string {
   const ms = Date.parse(iso);
-  return Number.isFinite(ms) ? new Date(ms).toLocaleString() : iso;
+  return Number.isFinite(ms) ? TIME_FORMATTER.format(ms) : iso;
 }
 
 function formatBytes(bytes: number): string {
@@ -52,6 +58,51 @@ function resultLabel(kind: ResponseParseResultKind): string {
   if (kind === "tool_calls") return "Tool calls";
   return "Final answer";
 }
+
+const ResponseParseTableRow = memo(function ResponseParseTableRow({
+  item,
+  selected,
+  onToggleSelect,
+}: {
+  item: ResponseParseLogListItem;
+  selected: boolean;
+  onToggleSelect: (id: string) => void;
+}) {
+  return (
+    <tr className={selected ? "is-selected" : undefined}>
+      <th scope="row">
+        <button
+          type="button"
+          className="text-button response-parse-row-btn"
+          aria-current={selected ? "true" : undefined}
+          onClick={() => onToggleSelect(item.id)}
+        >
+          {formatTime(item.timestamp)}
+        </button>
+      </th>
+      <td>{item.profileId ? `${item.providerId} (${item.profileId})` : item.providerId}</td>
+      <td>
+        <span className="response-parse-category-badge">
+          {item.category || "parse"}
+        </span>
+      </td>
+      <td>
+        <span className={`response-parse-badge is-${item.resultKind}`}>
+          {resultLabel(item.resultKind)}
+        </span>
+      </td>
+      <td>
+        <code>{item.errorCode || "—"}</code>
+      </td>
+      <td>{item.attempt ?? "—"}</td>
+      <td>{item.source}</td>
+      <td>{formatBytes(item.rawLength)}</td>
+      <td>
+        <code className="response-parse-trace-id">{item.traceId || "—"}</code>
+      </td>
+    </tr>
+  );
+});
 
 function CopyTextButton({
   label,
@@ -148,6 +199,8 @@ export function ResponseParseSurface({
   const [timeRange, setTimeRange] = useState("all");
   const [onlyRetries, setOnlyRetries] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
+  const [debouncedQuery, setDebouncedQuery] = useState("");
+  const [page, setPage] = useState(0);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [detail, setDetail] = useState<ResponseParseDetailPayload | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
@@ -158,6 +211,7 @@ export function ResponseParseSurface({
   const [draftSettings, setDraftSettings] = useState<DiagnosticsLogSettings>(DEFAULT_STORAGE_SETTINGS);
   const [savingSettings, setSavingSettings] = useState(false);
   const [settingsStatus, setSettingsStatus] = useState("");
+  const listRequestSeqRef = useRef(0);
   const tabRefs = useRef<Record<DetailTab, HTMLButtonElement | null>>({
     overview: null,
     extracted: null,
@@ -170,7 +224,19 @@ export function ResponseParseSurface({
     [timeRange],
   );
 
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setDebouncedQuery(searchQuery.trim());
+    }, SEARCH_DEBOUNCE_MS);
+    return () => window.clearTimeout(timer);
+  }, [searchQuery]);
+
+  useEffect(() => {
+    setPage(0);
+  }, [providerFilter, categoryFilter, resultFilter, errorCodeFilter, onlyRetries, sinceMs, debouncedQuery]);
+
   const loadList = useCallback(async () => {
+    const reqSeq = ++listRequestSeqRef.current;
     setLoading(true);
     try {
       const next = await api.listResponseParseLogs({
@@ -180,22 +246,33 @@ export function ResponseParseSurface({
         ...(errorCodeFilter ? { errorCode: errorCodeFilter } : {}),
         ...(onlyRetries ? { onlyRetries: true } : {}),
         ...(sinceMs !== undefined ? { sinceMs } : {}),
-        ...(searchQuery.trim() ? { query: searchQuery.trim() } : {}),
+        ...(debouncedQuery ? { query: debouncedQuery } : {}),
+        limit: PAGE_SIZE,
+        offset: page * PAGE_SIZE,
       });
+      if (reqSeq !== listRequestSeqRef.current) return;
       setSnapshot(next);
       if (next?.settings) {
         setDraftSettings(next.settings);
       }
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
+      if (reqSeq === listRequestSeqRef.current) {
+        setError(cause instanceof Error ? cause.message : String(cause));
+      }
     } finally {
-      setLoading(false);
+      if (reqSeq === listRequestSeqRef.current) {
+        setLoading(false);
+      }
     }
-  }, [api, providerFilter, categoryFilter, resultFilter, errorCodeFilter, onlyRetries, sinceMs, searchQuery, setError]);
+  }, [api, providerFilter, categoryFilter, resultFilter, errorCodeFilter, onlyRetries, sinceMs, debouncedQuery, page, setError]);
 
   useEffect(() => {
     void loadList();
   }, [loadList]);
+
+  const handleToggleSelect = useCallback((id: string) => {
+    setSelectedId((prev) => (prev === id ? null : id));
+  }, []);
 
   useEffect(() => {
     if (!selectedId) {
@@ -241,6 +318,7 @@ export function ResponseParseSurface({
       setSnapshot(cleared);
       setSelectedId(null);
       setDetail(null);
+      setPage(0);
       setConfirmClear(false);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
@@ -269,10 +347,10 @@ export function ResponseParseSurface({
         retentionDays: Number(target.retentionDays) || DEFAULT_STORAGE_SETTINGS.retentionDays,
         maxRecordKb: Number(target.maxRecordKb) || DEFAULT_STORAGE_SETTINGS.maxRecordKb,
       });
-      setSnapshot(updated);
       if (updated?.settings) {
         setDraftSettings(updated.settings);
       }
+      await loadList();
       setSettingsStatus(patch ? "Reset to defaults" : "Saved");
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
@@ -314,10 +392,18 @@ export function ResponseParseSurface({
     detailRecord?.rawResponse ??
     detail?.turnTraceAttempt?.rawWebResponse ??
     detailRecord?.preview;
+  const visibleRecords = snapshot?.records ?? [];
+  const totalFiltered = snapshot?.totalFiltered ?? visibleRecords.length;
+  const currentOffset = snapshot?.offset ?? page * PAGE_SIZE;
+  const totalPages = Math.max(1, Math.ceil(totalFiltered / PAGE_SIZE));
+  const rangeStart = totalFiltered === 0 ? 0 : currentOffset + 1;
+  const rangeEnd = currentOffset + visibleRecords.length;
+  const canPrevPage = page > 0;
+  const canNextPage = snapshot?.hasMore ?? currentOffset + visibleRecords.length < totalFiltered;
 
   return (
     <section className="content-surface">
-      <div className="content-scroll response-parse-surface">
+      <div className="content-scroll is-wide response-parse-surface">
         <header className="surface-header response-parse-header">
           <div>
             <span>{copy.monitoring}</span>
@@ -625,47 +711,49 @@ export function ResponseParseSurface({
                 </tr>
               </thead>
               <tbody>
-                {(snapshot?.records ?? []).map((item: ResponseParseLogListItem) => {
-                  const selected = item.id === selectedId;
-                  return (
-                    <tr key={item.id} className={selected ? "is-selected" : undefined}>
-                      <th scope="row">
-                        <button
-                          type="button"
-                          className="text-button response-parse-row-btn"
-                          aria-current={selected ? "true" : undefined}
-                          onClick={() => setSelectedId(selected ? null : item.id)}
-                        >
-                          {formatTime(item.timestamp)}
-                        </button>
-                      </th>
-                      <td>{item.profileId ? `${item.providerId} (${item.profileId})` : item.providerId}</td>
-                      <td>
-                        <span className="response-parse-category-badge">
-                          {item.category || "parse"}
-                        </span>
-                      </td>
-                      <td>
-                        <span className={`response-parse-badge is-${item.resultKind}`}>
-                          {resultLabel(item.resultKind)}
-                        </span>
-                      </td>
-                      <td>
-                        <code>{item.errorCode || "—"}</code>
-                      </td>
-                      <td>{item.attempt ?? "—"}</td>
-                      <td>{item.source}</td>
-                      <td>{formatBytes(item.rawLength)}</td>
-                      <td>
-                        <code className="response-parse-trace-id">{item.traceId || "—"}</code>
-                      </td>
-                    </tr>
-                  );
-                })}
+                {visibleRecords.map((item: ResponseParseLogListItem) => (
+                  <ResponseParseTableRow
+                    key={item.id}
+                    item={item}
+                    selected={item.id === selectedId}
+                    onToggleSelect={handleToggleSelect}
+                  />
+                ))}
               </tbody>
             </table>
           </div>
         )}
+
+        {totalFiltered > 0 ? (
+          <div className="response-parse-pagination" role="navigation" aria-label="Diagnostics pagination">
+            <span className="performance-muted">
+              Showing {rangeStart}–{rangeEnd} of {totalFiltered}
+            </span>
+            {totalPages > 1 ? (
+              <div className="response-parse-pagination-actions">
+                <button
+                  type="button"
+                  className="button-secondary"
+                  disabled={loading || !canPrevPage}
+                  onClick={() => setPage((prev) => Math.max(0, prev - 1))}
+                >
+                  Previous
+                </button>
+                <span className="performance-muted">
+                  Page {page + 1} / {totalPages}
+                </span>
+                <button
+                  type="button"
+                  className="button-secondary"
+                  disabled={loading || !canNextPage}
+                  onClick={() => setPage((prev) => prev + 1)}
+                >
+                  Next
+                </button>
+              </div>
+            ) : null}
+          </div>
+        ) : null}
 
         {selectedId ? (
           <section className="response-parse-detail-card" aria-label="Selected record details">

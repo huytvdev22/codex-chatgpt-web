@@ -1848,4 +1848,165 @@ describe("WebTurnEngine & WebProviderAdapter Contract Tests", () => {
       },
     ]);
   });
+
+  test("30. Reactive silent refresh trên gemini/ai-studio thử làm mới ngầm trước khi failover hoặc đánh dấu signed_out", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "engine-silent-refresh-"));
+    try {
+      const limitStore = new LimitStore(join(dir, "provider-limits.json"));
+      const cooldownStore = new ProfileCooldownStore(join(dir, "cooldowns.json"));
+      const threadStore = new ThreadProfileBindingStore({
+        filePath: join(dir, "thread-bindings.json"),
+        debounceMs: 0,
+      });
+      const settingsStore = new ProfileFailoverSettingsStore(join(dir, "settings.json"));
+      settingsStore.save({
+        autoSwitchProfileOnAuthError: true,
+        autoSwitchProviders: ["gemini", "ai-studio"],
+      });
+      const coordinator = new ProfileFailoverCoordinator(
+        settingsStore,
+        cooldownStore,
+        threadStore,
+        limitStore,
+        () => ({
+          activeProfileId: "default",
+          profiles: [
+            { id: "default", name: "Default", authenticated: true },
+            { id: "p2", name: "Account 2", authenticated: true },
+          ],
+        }),
+      );
+
+      // Case 1: refreshExternalSession thành công -> retry trên chính 'default', không failover, endTurn không gửi authenticationRequired
+      const endActivitiesCase1: any[] = [];
+      const executeProfilesCase1: string[] = [];
+      let refreshCallsCase1 = 0;
+      let turnCounterCase1 = 0;
+
+      const engineCase1 = new WebTurnEngine(
+        {
+          id: "gemini",
+          assistantName: "Gemini",
+          logPrefix: "gemini-adapter",
+          conversation: { resolveConversationKey: () => "gem-silent-ok" },
+          browser: {
+            launcherProviderId: "gemini",
+            executeTurn: async () => {
+              turnCounterCase1 += 1;
+              if (turnCounterCase1 === 1) {
+                throw new Error(
+                  "[Gemini] Phiên đăng nhập đã hết hạn hoặc bị chuyển sang trang đăng nhập Google. Vui lòng Sign in with Chrome lại trên Launcher.",
+                );
+              }
+              return {
+                rawResponse: "````markdown\n<webResponse>\nĐã phục hồi!\n</webResponse>\n````",
+              };
+            },
+          },
+        },
+        undefined,
+        {
+          resolveDescriptorPath: () => join(dir, "launcher-browser.json"),
+          startTurn: async ({ activity }) => {
+            executeProfilesCase1.push(activity.profileId || "default");
+            return {
+              connection: { page: {} } as any,
+              surfaceId: "s".repeat(32),
+              conversationId: undefined,
+              reused: false,
+              connectorBound: false,
+            };
+          },
+          endTurn: async ({ activity }) => {
+            endActivitiesCase1.push(activity);
+          },
+          closeTurn: async () => {},
+          refreshExternalSession: async () => {
+            refreshCallsCase1 += 1;
+            return { refreshed: true };
+          },
+        },
+        undefined,
+        undefined,
+        coordinator,
+      );
+
+      const eventsCase1: AdapterEvent[] = [];
+      await engineCase1.runTurn(
+        { ...createParsedRequest([{ role: "user", content: "hi" }]), modelId: "gemini/auto" },
+        { headers: new Headers() },
+        ev => eventsCase1.push(ev),
+      );
+      expect(refreshCallsCase1).toBe(1);
+      expect(executeProfilesCase1).toEqual(["default", "default"]);
+      expect(endActivitiesCase1[0]?.authenticationRequired).toBeUndefined();
+      expect(endActivitiesCase1[0]?.retain).toBe(false);
+      expect(endActivitiesCase1[1]?.status).toBe("completed");
+      expect(eventsCase1.some(e => e.type === "text_delta" && e.text.includes("Đã phục hồi!"))).toBe(true);
+
+      // Case 2: refreshExternalSession thất bại -> đánh dấu authenticationRequired và failover sang 'p2' (chỉ refresh 1 lần cho mỗi profile)
+      const endActivitiesCase2: any[] = [];
+      const executeProfilesCase2: string[] = [];
+      const refreshAttemptedProfiles: string[] = [];
+
+      const engineCase2 = new WebTurnEngine(
+        {
+          id: "ai-studio",
+          assistantName: "Gemini",
+          logPrefix: "ai-studio-adapter",
+          conversation: { resolveConversationKey: () => "studio-silent-fail" },
+          browser: {
+            launcherProviderId: "ai-studio",
+            executeTurn: async () => {
+              if (executeProfilesCase2.at(-1) === "default") {
+                throw new AiStudioAuthRequiredError();
+              }
+              return {
+                rawResponse: "````markdown\n<webResponse>\nChạy bằng p2!\n</webResponse>\n````",
+              };
+            },
+          },
+        },
+        undefined,
+        {
+          resolveDescriptorPath: () => join(dir, "launcher-browser.json"),
+          startTurn: async ({ activity }) => {
+            executeProfilesCase2.push(activity.profileId || "default");
+            return {
+              connection: { page: {} } as any,
+              surfaceId: "s".repeat(32),
+              conversationId: undefined,
+              reused: false,
+              connectorBound: false,
+            };
+          },
+          endTurn: async ({ activity }) => {
+            endActivitiesCase2.push(activity);
+          },
+          closeTurn: async () => {},
+          refreshExternalSession: async ({ profileId }) => {
+            refreshAttemptedProfiles.push(profileId || "default");
+            return { refreshed: false, reason: "chrome_signed_out" };
+          },
+        },
+        undefined,
+        undefined,
+        coordinator,
+      );
+
+      const eventsCase2: AdapterEvent[] = [];
+      await engineCase2.runTurn(
+        { ...createParsedRequest([{ role: "user", content: "hi" }]), modelId: "ai-studio/auto" },
+        { headers: new Headers() },
+        ev => eventsCase2.push(ev),
+      );
+      expect(refreshAttemptedProfiles).toEqual(["default"]);
+      expect(executeProfilesCase2).toEqual(["default", "p2"]);
+      expect(endActivitiesCase2[0]?.authenticationRequired).toBe(true);
+      expect(endActivitiesCase2[1]?.status).toBe("completed");
+      expect(eventsCase2.some(e => e.type === "text_delta" && e.text.includes("Chạy bằng p2!"))).toBe(true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

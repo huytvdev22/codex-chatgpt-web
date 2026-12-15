@@ -62,6 +62,10 @@ test("returns only registered adapter models locally without native fallback", a
     "duck-ai/mistral-small-4",
     "duck-ai/gpt-oss-120b",
     "duck-ai/gemma-4-31b",
+    "claude/auto",
+    "claude/sonnet-5.5",
+    "claude/haiku-5.5",
+    "claude/opus-5.5",
   ]);
   expect(slugs.some(slug => slug === "gpt-5.6-sol" || slug === "gpt-5.5")).toBe(false);
   expect(slugs.some(slug => slug === "chatgpt-web" || slug.startsWith("chatgpt-web/"))).toBe(false);

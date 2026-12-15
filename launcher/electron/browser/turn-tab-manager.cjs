@@ -661,6 +661,64 @@ class TurnTabManager {
         }
         }
         signal?.throwIfAborted();
+        const landedUrl = typeof contents.getURL === "function" ? contents.getURL() : "";
+        let landedOnAuth = tab.authenticationRequired === true
+          || providerObj.isInteractiveAuthUrl?.(landedUrl) === true;
+        if (
+          !landedOnAuth
+          && !contents.isDestroyed()
+          && providerObj.id === "gemini"
+          && typeof providerObj.probeAuthentication === "function"
+        ) {
+          const domProbe = await providerObj.probeAuthentication(contents).catch(() => null);
+          if (domProbe && domProbe.readyState === "complete" && domProbe.signInButton === true && domProbe.authenticated === false) {
+            landedOnAuth = true;
+            tab.authenticationRequired = true;
+          }
+        }
+        if (
+          landedOnAuth
+          && !contents.isDestroyed()
+          && providerObj.supportsExternalChromeLogin?.()
+          && typeof this.host?.trySilentRefreshExternalProfile === "function"
+        ) {
+          this.host.logger?.info?.("browser.tab_silent_refresh_started", {
+            tabId: tab.id,
+            traceId: tab.traceId,
+            provider: providerObj.id,
+            profileId: tab.profileId || "default",
+          });
+          const silentResult = await this.host.trySilentRefreshExternalProfile(
+            providerObj.id,
+            tab.profileId || "default",
+            { targetSession: contents.session },
+          ).catch(() => null);
+          signal?.throwIfAborted();
+          if (silentResult?.refreshed && !contents.isDestroyed()) {
+            tab.authenticationRequired = false;
+            await loadCommittedBrowserSurface(
+              contents,
+              targetUrl,
+              TURN_TAB_RETRY_LOAD_TIMEOUT_MS,
+              { isCommittedUrl: urlMatcher },
+            );
+            signal?.throwIfAborted();
+            const postRefreshUrl = typeof contents.getURL === "function" ? contents.getURL() : "";
+            let postSignedOut = providerObj.isInteractiveAuthUrl?.(postRefreshUrl) === true;
+            if (
+              !postSignedOut
+              && !contents.isDestroyed()
+              && providerObj.id === "gemini"
+              && typeof providerObj.probeAuthentication === "function"
+            ) {
+              const postProbe = await providerObj.probeAuthentication(contents).catch(() => null);
+              if (postProbe && postProbe.readyState === "complete" && postProbe.signInButton === true && postProbe.authenticated === false) {
+                postSignedOut = true;
+              }
+            }
+            tab.authenticationRequired = postSignedOut;
+          }
+        }
         await providerObj.markOwnedSurface(tab);
       })(), aborted]);
       signal?.throwIfAborted();

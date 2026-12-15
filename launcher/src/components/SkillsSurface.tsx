@@ -243,7 +243,7 @@ export function SkillsSurface({
 
   return (
     <section className="content-surface">
-      <div className="content-scroll is-narrow">
+      <div className="content-scroll is-medium">
         <header className="surface-header">
           <h1>{copy.skillsTitle}</h1>
           <p>{copy.skillsSubtitle}</p>

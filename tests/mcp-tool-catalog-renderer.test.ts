@@ -235,7 +235,7 @@ describe("McpToolCatalogRenderer & Lean Turn 2+ Tests", () => {
       includeUserInstruction: false,
     });
 
-    expect(leanPlanTurn.finalPrompt).toContain("<tool_result id=\"call_p1\">");
+    expect(leanPlanTurn.finalPrompt).toContain("Kết quả lệnh vừa chạy (apply_patch):");
     expect(leanPlanTurn.finalPrompt).not.toContain("BBBBBBBB");
     expect(leanPlanTurn.finalPrompt).not.toContain("[MCP TOOL CATALOG]");
     expect(leanPlanTurn.finalPrompt.length).toBeLessThan(950);

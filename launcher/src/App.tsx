@@ -17,6 +17,7 @@ import { Icon, type IconName } from "./icons";
 import { PersonalizationSurface } from "./components/PersonalizationSurface";
 import { ModelsSurface } from "./components/ModelsSurface";
 import { SkillsSurface } from "./components/SkillsSurface";
+import { McpServersSurface } from "./components/McpServersSurface";
 import { UsageSurface } from "./components/UsageSurface";
 import { PerformanceSurface } from "./components/PerformanceSurface";
 import { ResponseParseSurface } from "./components/ResponseParseSurface";
@@ -571,6 +572,12 @@ function LauncherShell({
                   label={copy.skills}
                   onClick={() => navigateSurface("skills")}
                 />
+                <SidebarItem
+                  active={surface === "mcp"}
+                  icon="mcp"
+                  label={copy.mcpServersNav}
+                  onClick={() => navigateSurface("mcp")}
+                />
               </SidebarGroup>
               <SidebarGroup label={copy.monitoring}>
                 <SidebarItem
@@ -667,6 +674,13 @@ function LauncherShell({
             ) : null}
             {surface === "skills" ? (
               <SkillsSurface
+                api={api!}
+                copy={copy}
+                setError={setError}
+              />
+            ) : null}
+            {surface === "mcp" ? (
+              <McpServersSurface
                 api={api!}
                 copy={copy}
                 setError={setError}
@@ -828,9 +842,20 @@ function BrowserSurface({
         return entry?.status !== "exhausted";
       }) ?? null
     : null;
-  const activeExhaustedDetail =
+  const activeExhaustedBuckets =
     activeProviderLimitEntry?.status === "exhausted"
-      ? activeProviderLimitEntry.buckets
+      ? (() => {
+          const exhausted = activeProviderLimitEntry.buckets.filter(
+            (bucket) =>
+              bucket.severity === "exhausted" ||
+              (typeof bucket.percentUsed === "number" && bucket.percentUsed >= 100),
+          );
+          return exhausted.length > 0 ? exhausted : activeProviderLimitEntry.buckets;
+        })()
+      : [];
+  const activeExhaustedDetail =
+    activeExhaustedBuckets.length > 0
+      ? activeExhaustedBuckets
           .map((bucket) =>
             bucket.resetText ? `${bucket.label} (${bucket.resetText})` : bucket.label,
           )
@@ -1138,7 +1163,13 @@ function BrowserSurface({
                   className="profile-switcher-select"
                   disabled={profileControlLocked}
                   onChange={(event) => void switchProfile(event.target.value)}
-                  title="Switch account profile"
+                  title={[
+                    activeProfile?.name || activeProfileId,
+                    activeProfile?.authenticated ? copy.signedIn : null,
+                    activeProviderAlertLabel,
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")}
                   value={activeProfileId}
                 >
                   {profiles.map((profile) => {
@@ -1795,11 +1826,12 @@ function SettingsSurface({
                 { id: "ai-studio", label: "Google AI Studio" },
                 { id: "gemini", label: "Gemini" },
                 { id: "chatgpt", label: "ChatGPT" },
+                { id: "claude", label: "Claude" },
               ] as const
             ).map((entry) => {
               const selectedProviders = Array.isArray(snapshot.state.autoSwitchProviders)
                 ? snapshot.state.autoSwitchProviders
-                : ["ai-studio", "gemini", "chatgpt"];
+                : ["ai-studio", "gemini", "chatgpt", "claude"];
               const active = selectedProviders.includes(entry.id);
               return (
                 <button
@@ -1838,11 +1870,12 @@ function SettingsSurface({
                 { id: "ai-studio", label: "Google AI Studio" },
                 { id: "gemini", label: "Gemini" },
                 { id: "chatgpt", label: "ChatGPT" },
+                { id: "claude", label: "Claude" },
               ] as const
             ).map((entry) => {
               const selectedProviders = Array.isArray(snapshot.state.loadBalanceProviders)
                 ? snapshot.state.loadBalanceProviders
-                : ["ai-studio", "gemini", "chatgpt"];
+                : ["ai-studio", "gemini", "chatgpt", "claude"];
               const active = selectedProviders.includes(entry.id);
               return (
                 <button

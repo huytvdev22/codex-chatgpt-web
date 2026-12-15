@@ -557,3 +557,48 @@ test("browser control server validates suppressDownloads and marks owned tab on 
     await server.close();
   }
 });
+
+test("browser control server /v1/session/refresh kiểm tra auth, tham số và ủy quyền host.trySilentRefreshExternalProfile", async () => {
+  const refreshCalls = [];
+  const server = new BrowserControlServer({
+    logger: { info() {}, warn() {}, error() {} },
+    getPreferences: () => ({ showBrowserDuringTurns: false }),
+    getBrowserHost: () => ({
+      providerRegistry: {
+        has: (id) => id === "gemini" || id === "ai-studio",
+      },
+      trySilentRefreshExternalProfile: async (providerId, profileId, options) => {
+        refreshCalls.push({ providerId, profileId, options });
+        return { refreshed: true, cookieCount: 18 };
+      },
+    }),
+  });
+  await server.start();
+  const { endpoint, token } = server.descriptor();
+  const postRefresh = (body, authHeader = `Bearer ${token}`) => fetch(`${endpoint}/v1/session/refresh`, {
+    method: "POST",
+    headers: {
+      ...(authHeader ? { authorization: authHeader } : {}),
+      "content-type": "application/json",
+    },
+    body: JSON.stringify(body),
+  });
+  try {
+    assert.equal((await postRefresh({ provider: "gemini" }, "")).status, 401);
+    assert.equal((await postRefresh({ provider: "unknown-prov" })).status, 400);
+    assert.equal((await postRefresh({ provider: "gemini", profileId: "INVALID!" })).status, 400);
+    assert.equal((await postRefresh({ provider: "gemini", force: "yes" })).status, 400);
+
+    const okRes = await postRefresh({ provider: "gemini", profileId: "p2", force: true });
+    assert.equal(okRes.status, 200);
+    const json = await okRes.json();
+    assert.equal(json.ok, true);
+    assert.equal(json.refreshed, true);
+    assert.equal(json.cookieCount, 18);
+    assert.deepEqual(refreshCalls, [
+      { providerId: "gemini", profileId: "p2", options: { force: true } },
+    ]);
+  } finally {
+    await server.close();
+  }
+});

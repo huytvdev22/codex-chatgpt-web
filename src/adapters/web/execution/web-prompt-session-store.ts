@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { mcpSettingsStore } from "../../../mcp";
 import type { NormalizedCodexRequest, NormalizedTool } from "../normalization/canonical-types";
 import type { McpToolDeltaOptions } from "../prompt/mcp-tool-catalog-renderer";
 import { GUARD_TTL_MS } from "./turn-guard";
@@ -183,9 +184,10 @@ export class WebPromptSessionStore {
       hasSelectedSkills &&
       (!hasToolResults || selectedSkillsDigest !== (snapshot.lastSelectedSkillsDigest ?? ""));
 
+    const visibleTools = mcpSettingsStore.filterVisibleTools(normalized.activeCodingTools);
     const addedTools: NormalizedTool[] = [];
     const currentNames = new Set<string>();
-    for (const tool of normalized.activeCodingTools) {
+    for (const tool of visibleTools) {
       const qName = tool.identity.qualifiedName || tool.identity.name;
       currentNames.add(qName);
       const digest = computeToolDigest(tool);
@@ -229,7 +231,7 @@ export class WebPromptSessionStore {
       includeSelectedSkills,
       toolDelta: hasDelta
         ? {
-            currentTools: normalized.activeCodingTools,
+            currentTools: visibleTools,
             addedTools,
             removedToolNames,
             ...(addedDeferredNamespaces.length > 0 ? { addedDeferredNamespaces } : {}),
@@ -264,8 +266,9 @@ export class WebPromptSessionStore {
     this.pruneExpired();
 
     const existing = this.sessions.get(sessionKey);
+    const visibleTools = mcpSettingsStore.filterVisibleTools(normalized.activeCodingTools);
     const announcedToolDigests = new Map<string, string>();
-    for (const tool of normalized.activeCodingTools) {
+    for (const tool of visibleTools) {
       const qName = tool.identity.qualifiedName || tool.identity.name;
       announcedToolDigests.set(qName, computeToolDigest(tool));
     }

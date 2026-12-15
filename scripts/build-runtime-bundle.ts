@@ -82,7 +82,13 @@ if (!browserHelperBuild.success) {
 
 copyFileSync(join(root, "package.json"), join(appDir, "package.json"));
 copyFileSync(join(root, "bun.lock"), join(appDir, "bun.lock"));
-const install = Bun.spawnSync([process.execPath, "install", "--production", "--frozen-lockfile", "--ignore-scripts"], {
+
+const installArgs = ["install", "--production", "--frozen-lockfile", "--ignore-scripts"];
+if (process.env.BUN_OFFLINE === "1" || process.env.npm_config_offline === "true") {
+  installArgs.push("--offline");
+}
+
+const install = Bun.spawnSync([process.execPath, ...installArgs], {
   cwd: appDir,
   stdout: "pipe",
   stderr: "pipe",

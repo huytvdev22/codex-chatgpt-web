@@ -7,7 +7,8 @@ import {
   type ProviderLimitBucket,
   type ProviderLimitCheckResult,
 } from "../../limits/types";
-import { isGeminiAuthUrl } from "./conversation-url";
+import { parseQuotaResetAtMs } from "../../limits/profile-cooldown-store";
+import { detectGeminiSignedOutDom, isGeminiAuthUrl } from "./conversation-url";
 
 export const GEMINI_USAGE_URL = "https://gemini.google.com/usage";
 
@@ -52,6 +53,7 @@ function extractPercentFromText(raw?: string | null): number | null {
 
 export function parseGeminiUsageDomSnapshot(
   dom: GeminiUsageDomSnapshot,
+  nowMs = Date.now(),
 ): ProviderLimitCheckResult {
   const buckets: ProviderLimitBucket[] = [];
 
@@ -71,6 +73,8 @@ export function parseGeminiUsageDomSnapshot(
     const remainingPercent = Math.max(0, 100 - percentUsed);
     const id = item.testId.trim().replace(/[^a-z0-9_-]+/gi, "_") || `bucket_${buckets.length + 1}`;
     const resetText = item.resetText?.trim() || null;
+    const resetAtMs = resetText ? parseQuotaResetAtMs(resetText, nowMs) : null;
+    const resetAt = resetAtMs !== null ? new Date(resetAtMs).toISOString() : null;
 
     buckets.push({
       id,
@@ -78,7 +82,7 @@ export function parseGeminiUsageDomSnapshot(
       percentUsed,
       usedText: item.percentText?.trim() || `${percentUsed}% used`,
       remainingText: `${remainingPercent}% left`,
-      resetAt: null,
+      resetAt,
       resetText,
       severity: computeLimitBucketSeverity(
         percentUsed,
@@ -188,7 +192,7 @@ export class GeminiUsageLimitChecker {
       .catch(() => {});
 
     const finalUrl = typeof page.url === "function" ? page.url() : GEMINI_USAGE_URL;
-    if (isGeminiAuthUrl(finalUrl)) {
+    if (isGeminiAuthUrl(finalUrl) || (await detectGeminiSignedOutDom(page))) {
       return {
         status: "signed_out",
         planName: null,

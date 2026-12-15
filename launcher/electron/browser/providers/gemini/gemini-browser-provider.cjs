@@ -1,4 +1,5 @@
 const { BaseBrowserProvider, sanitizeChromeUserAgent } = require("../base-browser-provider.cjs");
+const { applyChromeClientHintsToSession } = require("../chrome-client-hints.cjs");
 const {
   GOOGLE_AUTH_COOKIE_NAMES,
   hasGoogleAuthSessionCookies,
@@ -6,6 +7,7 @@ const {
 const {
   allowedGeminiNavigation,
   bindGeminiTurnContents,
+  isInteractiveGeminiAuthUrl,
   markGeminiTurnSurface,
 } = require("./gemini-turn-surface.cjs");
 const { GeminiSmokeTester } = require("./gemini-smoke-tester.cjs");
@@ -128,6 +130,7 @@ class GeminiBrowserProvider extends BaseBrowserProvider {
     }
     const cleanUa = sanitizeChromeUserAgent(browserSession.getUserAgent());
     if (cleanUa) browserSession.setUserAgent(cleanUa);
+    applyChromeClientHintsToSession(browserSession, { userAgent: cleanUa || browserSession.getUserAgent() });
   }
 
   normalizeConversationId(value) {
@@ -165,6 +168,10 @@ class GeminiBrowserProvider extends BaseBrowserProvider {
 
   isAuthOrAppUrl(value) {
     return isGeminiAuthOrAppUrl(value);
+  }
+
+  isInteractiveAuthUrl(rawUrl) {
+    return isInteractiveGeminiAuthUrl(rawUrl);
   }
 
   allowedAuthUrl(rawUrl) {

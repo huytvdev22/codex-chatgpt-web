@@ -103,6 +103,46 @@ function toListItem(record) {
   };
 }
 
+function buildSearchHaystack(record) {
+  return [
+    record.traceId,
+    record.conversationId,
+    record.errorCode,
+    record.errorMessage,
+    record.preview,
+    record.providerId,
+    record.profileId,
+  ]
+    .filter(Boolean)
+    .join("\n")
+    .toLowerCase();
+}
+
+function readRecordAtOffset(filePath, byteOffset, byteLength) {
+  if (!filePath || !Number.isFinite(byteOffset) || !Number.isFinite(byteLength) || byteLength <= 0) {
+    return null;
+  }
+  let fd = null;
+  try {
+    fd = fs.openSync(filePath, "r");
+    const buffer = Buffer.allocUnsafe(byteLength);
+    const bytesRead = fs.readSync(fd, buffer, 0, byteLength, byteOffset);
+    if (bytesRead <= 0) return null;
+    const line = buffer.subarray(0, bytesRead).toString("utf8").trim();
+    return line ? parseJsonlRecord(line) : null;
+  } catch {
+    return null;
+  } finally {
+    if (fd !== null) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        // Ignore close error
+      }
+    }
+  }
+}
+
 class ResponseParseDiagnosticsStore {
   constructor(options = {}) {
     const coreHome = options.coreHome || "";
@@ -123,6 +163,8 @@ class ResponseParseDiagnosticsStore {
       : DEFAULT_MAX_LIST_LIMIT;
     this.now = typeof options.now === "function" ? options.now : () => new Date();
     this.storageError = false;
+    this._indexCache = null;
+    this._diskParseCount = 0;
   }
 
   getSettings() {
@@ -168,9 +210,109 @@ class ResponseParseDiagnosticsStore {
     return total;
   }
 
+  getFileFingerprint() {
+    const files = [];
+    let totalDiskBytes = 0;
+    const signatureParts = [];
+    for (const candidate of [`${this.filePath}.1`, this.filePath]) {
+      try {
+        const stat = fs.statSync(candidate);
+        if (!stat.isFile()) {
+          signatureParts.push(`${candidate}:missing`);
+          continue;
+        }
+        totalDiskBytes += stat.size;
+        files.push({ filePath: candidate, size: stat.size, mtimeMs: stat.mtimeMs });
+        signatureParts.push(`${candidate}:${stat.size}:${stat.mtimeMs}`);
+      } catch {
+        signatureParts.push(`${candidate}:missing`);
+      }
+    }
+    return {
+      signature: signatureParts.join("|"),
+      files,
+      totalDiskBytes,
+    };
+  }
+
+  getIndexedEntries() {
+    const fingerprint = this.getFileFingerprint();
+    if (this._indexCache && this._indexCache.signature === fingerprint.signature) {
+      return this._indexCache;
+    }
+
+    const entries = [];
+    let hadReadError = false;
+    this._diskParseCount += 1;
+
+    for (const fileInfo of fingerprint.files) {
+      try {
+        const buf = fs.readFileSync(fileInfo.filePath);
+        let pos = 0;
+        const len = buf.length;
+        while (pos < len) {
+          let nl = buf.indexOf(0x0a, pos);
+          if (nl === -1) nl = len;
+          let lineEnd = nl;
+          if (lineEnd > pos && buf[lineEnd - 1] === 0x0d) {
+            lineEnd -= 1;
+          }
+          const byteLength = lineEnd - pos;
+          if (byteLength > 0) {
+            const lineStr = buf.subarray(pos, lineEnd).toString("utf8");
+            if (lineStr.trim()) {
+              const parsed = parseJsonlRecord(lineStr);
+              if (parsed) {
+                const tsMs = Date.parse(parsed.timestamp);
+                if (Number.isFinite(tsMs)) {
+                  entries.push({
+                    id: parsed.id,
+                    tsMs,
+                    item: toListItem(parsed),
+                    searchText: buildSearchHaystack(parsed),
+                    filePath: fileInfo.filePath,
+                    byteOffset: pos,
+                    byteLength,
+                  });
+                }
+              }
+            }
+          }
+          pos = nl + 1;
+        }
+      } catch {
+        hadReadError = true;
+      }
+    }
+
+    this.storageError = hadReadError;
+    this._indexCache = {
+      signature: fingerprint.signature,
+      entries,
+      totalDiskBytes: fingerprint.totalDiskBytes,
+    };
+    return this._indexCache;
+  }
+
+  getRetainedEntries(nowMs, settings) {
+    const retentionMs =
+      this.explicitRetentionMs ?? settings.retentionDays * DAY_MS;
+    const cache = this.getIndexedEntries();
+    const retained = [];
+    for (const entry of cache.entries) {
+      if (nowMs - entry.tsMs > retentionMs) continue;
+      retained.push(entry);
+    }
+    return {
+      entries: retained.slice(-this.maxListLimit).reverse(),
+      totalDiskBytes: cache.totalDiskBytes,
+    };
+  }
+
   list(filters = {}) {
-    const allRecords = this.readRetainedRecords();
     const nowMs = this.now().getTime();
+    const settings = this.getSettings();
+    const { entries: allEntries, totalDiskBytes } = this.getRetainedEntries(nowMs, settings);
     const providers = new Set();
     const categories = new Set();
     const errorCodes = new Set();
@@ -181,17 +323,17 @@ class ResponseParseDiagnosticsStore {
     let finalAnswers = 0;
     let last24hErrors = 0;
 
-    for (const record of allRecords) {
+    for (const entry of allEntries) {
+      const record = entry.item;
       providers.add(record.providerId);
-      categories.add(resolveRecordCategory(record));
+      categories.add(record.category);
       if (record.errorCode) errorCodes.add(record.errorCode);
       if (record.resultKind === "protocol_error" || record.resultKind === "runtime_error") {
         errors += 1;
         if (record.resultKind === "runtime_error") {
           runtimeErrors += 1;
         }
-        const ts = Date.parse(record.timestamp);
-        if (Number.isFinite(ts) && nowMs - ts <= DAY_MS) {
+        if (nowMs - entry.tsMs <= DAY_MS) {
           last24hErrors += 1;
         }
       } else if (record.resultKind === "warning") {
@@ -203,11 +345,31 @@ class ResponseParseDiagnosticsStore {
       }
     }
 
-    const filtered = this.applyFilters(allRecords, filters, nowMs);
+    const filtered = this.applyFilterEntries(allEntries, filters, nowMs);
+    const totalFiltered = filtered.length;
+    const hasPagination =
+      Number.isFinite(filters.limit) && filters.limit > 0;
+    const offset =
+      Number.isFinite(filters.offset) && filters.offset >= 0
+        ? Math.floor(filters.offset)
+        : 0;
+    const limit = hasPagination
+      ? Math.max(1, Math.min(this.maxListLimit, Math.floor(filters.limit)))
+      : totalFiltered;
+    const pageEntries = hasPagination
+      ? filtered.slice(offset, offset + limit)
+      : offset > 0
+        ? filtered.slice(offset)
+        : filtered;
+
     return {
-      records: filtered.map(toListItem),
+      records: pageEntries.map((entry) => entry.item),
+      totalFiltered,
+      offset,
+      limit: hasPagination ? limit : undefined,
+      hasMore: offset + pageEntries.length < totalFiltered,
       summary: {
-        total: allRecords.length,
+        total: allEntries.length,
         errors,
         runtimeErrors,
         warnings,
@@ -220,16 +382,29 @@ class ResponseParseDiagnosticsStore {
       },
       filePath: this.filePath,
       storageError: this.storageError,
-      settings: this.getSettings(),
-      currentDiskBytes: this.getCurrentDiskBytes(),
+      settings,
+      currentDiskBytes: totalDiskBytes,
     };
   }
 
   detail(recordId) {
     if (typeof recordId !== "string" || !recordId.trim()) return null;
     const cleanId = recordId.trim();
-    const records = this.readRetainedRecords();
-    const found = records.find((item) => item.id === cleanId);
+    const nowMs = this.now().getTime();
+    const settings = this.getSettings();
+    const { entries } = this.getRetainedEntries(nowMs, settings);
+    const entry = entries.find((item) => item.id === cleanId);
+    let found = null;
+    if (entry) {
+      const raw = readRecordAtOffset(entry.filePath, entry.byteOffset, entry.byteLength);
+      if (raw && raw.id === cleanId) {
+        found = raw;
+      }
+    }
+    if (!found) {
+      const records = this.readRetainedRecords();
+      found = records.find((item) => item.id === cleanId) || null;
+    }
     if (!found) return null;
     const record = {
       ...found,
@@ -254,10 +429,12 @@ class ResponseParseDiagnosticsStore {
   resolveOpenableTurnTracePath(recordId) {
     if (typeof recordId !== "string" || !recordId.trim()) return null;
     const cleanId = recordId.trim();
-    const records = this.readRetainedRecords();
-    const record = records.find((item) => item.id === cleanId);
-    if (!record) return null;
-    return this.resolveTurnTraceFile(record);
+    const nowMs = this.now().getTime();
+    const settings = this.getSettings();
+    const { entries } = this.getRetainedEntries(nowMs, settings);
+    const entry = entries.find((item) => item.id === cleanId);
+    if (!entry) return null;
+    return this.resolveTurnTraceFile(entry.item);
   }
 
   clear() {
@@ -272,6 +449,7 @@ class ResponseParseDiagnosticsStore {
     } catch {
       this.storageError = true;
     }
+    this._indexCache = null;
     return this.list();
   }
 
@@ -302,6 +480,18 @@ class ResponseParseDiagnosticsStore {
   }
 
   applyFilters(records, filters, nowMs) {
+    const entries = records.map((record) => ({
+      item: {
+        ...record,
+        category: resolveRecordCategory(record),
+      },
+      tsMs: Date.parse(record.timestamp),
+      searchText: buildSearchHaystack(record),
+    }));
+    return this.applyFilterEntries(entries, filters, nowMs).map((entry) => entry.item);
+  }
+
+  applyFilterEntries(entries, filters, nowMs) {
     const providerId =
       typeof filters.providerId === "string" && filters.providerId.trim()
         ? filters.providerId.trim()
@@ -328,32 +518,20 @@ class ResponseParseDiagnosticsStore {
         ? filters.query.trim().toLowerCase()
         : null;
 
-    return records.filter((record) => {
+    return entries.filter((entry) => {
+      const record = entry.item;
       if (providerId && record.providerId !== providerId) return false;
-      if (category && resolveRecordCategory(record) !== category) return false;
+      if (category && record.category !== category) return false;
       if (resultKind && record.resultKind !== resultKind) return false;
       if (errorCode && record.errorCode !== errorCode) return false;
       if (onlyRetries && (!Number.isInteger(record.attempt) || record.attempt <= 1)) {
         return false;
       }
       if (sinceMs !== null) {
-        const ts = Date.parse(record.timestamp);
-        if (!Number.isFinite(ts) || nowMs - ts > sinceMs) return false;
+        if (!Number.isFinite(entry.tsMs) || nowMs - entry.tsMs > sinceMs) return false;
       }
       if (query) {
-        const haystack = [
-          record.traceId,
-          record.conversationId,
-          record.errorCode,
-          record.errorMessage,
-          record.preview,
-          record.providerId,
-          record.profileId,
-        ]
-          .filter(Boolean)
-          .join("\n")
-          .toLowerCase();
-        if (!haystack.includes(query)) return false;
+        if (!entry.searchText.includes(query)) return false;
       }
       return true;
     });

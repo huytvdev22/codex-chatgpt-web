@@ -9,6 +9,10 @@ import {
   normalizeGeminiConversationUrl,
   parseGeminiConversationId,
 } from "../adapters/gemini/conversation-url";
+import {
+  responseParseDiagnostics,
+  type ResponseParseDiagnostics,
+} from "../adapters/web/diagnostics";
 import { adapterFailureFromMessage, formatErrorResponse } from "../bridge";
 import { readCodexConfiguredModel } from "../codex-integration-document";
 import { ModelRegistry } from "../models/model-registry";
@@ -283,7 +287,28 @@ export class ImagesService {
     private readonly modelRegistry: ModelRegistry = ModelRegistry.getInstance(),
     private readonly adapterRegistry: AdapterRegistry = AdapterRegistry.getInstance(),
     private readonly readConfiguredModel: () => string | undefined = readCodexConfiguredModel,
+    private readonly diagnostics: ResponseParseDiagnostics = responseParseDiagnostics,
   ) {}
+
+  public recordPreflightError(params: {
+    req: Request;
+    endpoint: "/v1/images/generations" | "/v1/images/edits";
+    errorCode: string;
+    message: string;
+    conversationId?: string;
+  }): void {
+    const profileId = resolveRequestedProfileId(params.req.headers);
+    this.diagnostics.recordRuntimeEvent({
+      providerId: "gemini",
+      ...(profileId ? { profileId } : {}),
+      category: "bridge",
+      severity: "error",
+      errorCode: params.errorCode,
+      errorMessage: `[${params.endpoint}] ${params.message}`,
+      ...(params.conversationId ? { conversationId: params.conversationId } : {}),
+      source: "web",
+    });
+  }
 
   private getThreadImageConversation(threadId?: string): string | undefined {
     const key = threadId?.trim();
@@ -601,7 +626,18 @@ export class ImagesService {
       params.parsed.requestedModel,
       params.req.headers,
     );
+    const endpoint =
+      Array.isArray(params.parsed.images) && params.parsed.images.length > 0
+        ? "/v1/images/edits"
+        : "/v1/images/generations";
     if (!target.ok) {
+      this.recordPreflightError({
+        req: params.req,
+        endpoint,
+        errorCode: "IMAGE_TARGET_INVALID",
+        message: target.message,
+        conversationId: params.parsed.conversationId,
+      });
       return formatErrorResponse(400, "invalid_request_error", target.message);
     }
 
@@ -635,11 +671,16 @@ export class ImagesService {
         ? params.adapterFactory()
         : this.adapterRegistry.createAdapter("gemini");
       if (typeof adapter.runImageTurn !== "function") {
-        return formatErrorResponse(
-          400,
-          "invalid_request_error",
-          "Configured 'gemini' adapter does not support image generation",
-        );
+        const message =
+          "Configured 'gemini' adapter does not support image generation";
+        this.recordPreflightError({
+          req: params.req,
+          endpoint,
+          errorCode: "IMAGE_ADAPTER_UNSUPPORTED",
+          message,
+          conversationId: existingConversationId,
+        });
+        return formatErrorResponse(400, "invalid_request_error", message);
       }
 
       const result = await adapter.runImageTurn(

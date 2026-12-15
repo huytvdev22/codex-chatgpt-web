@@ -4,6 +4,7 @@ import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import type { AppConfig, SubagentProtocol } from "./config";
 import { atomicWriteFile, expandUserPath, getConfigDir } from "./config";
+import type { InstalledCodexScheduleMcp } from "./codex-schedule-mcp";
 
 export const MANAGED_COMMENT = "# Managed by codex-chatgpt-web; `codex-chatgpt-web uninstall` restores prior values.";
 export const MANAGED_ROUTE_COMMENT =
@@ -63,6 +64,7 @@ export interface CodexIntegrationJournal {
   previous: Record<ManagedAssignmentKey, PreviousAssignment>;
   previousRealtimeWebrtcCallBaseUrl: PreviousAssignment;
   interruptHook: InstalledCodexInterruptHook;
+  scheduleMcp?: InstalledCodexScheduleMcp;
   previousMultiAgent?: PreviousFeatureAssignment;
   previousMultiAgentV2?: PreviousFeatureAssignment;
   previousAgentMaxDepth?: PreviousAgentAssignment;

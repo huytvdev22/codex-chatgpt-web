@@ -42,7 +42,7 @@ describe("Shared Web Core (Phase 1)", () => {
       isNewConversation: true,
     });
     expect(fullResult.finalPrompt.startsWith("A".repeat(100))).toBe(true);
-    expect(fullResult.finalPrompt).toContain("script cầu nối cục bộ");
+    expect(fullResult.finalPrompt).toContain("Mình dùng một script cầu nối cục bộ để thực thi các khối lệnh bạn gửi.");
     expect(fullResult.finalPrompt).not.toContain("M365 Copilot");
 
     const trimmedResult = compileWebPrompt(parsed, {

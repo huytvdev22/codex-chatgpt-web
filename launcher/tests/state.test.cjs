@@ -199,7 +199,7 @@ test("session refresh reminders are deferred by exactly 48 hours", () => {
 });
 
 test("sanitizeAutoSwitchProviders và stateStore giữ tương thích ngược và lọc provider hợp lệ", () => {
-  assert.deepEqual(sanitizeAutoSwitchProviders(undefined), ["ai-studio", "gemini", "chatgpt"]);
+  assert.deepEqual(sanitizeAutoSwitchProviders(undefined), ["ai-studio", "gemini", "chatgpt", "claude"]);
   assert.deepEqual(sanitizeAutoSwitchProviders(["Gemini", "unknown", "ai-studio", "gemini"]), [
     "gemini",
     "ai-studio",
