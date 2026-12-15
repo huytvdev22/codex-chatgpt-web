@@ -8,7 +8,10 @@ import {
   GeminiCapabilityDocumentCache,
   type GeminiCapabilityCacheScope,
 } from "./capability-document-cache";
-import { geminiHumanDriver } from "./composer-input";
+import {
+  dismissGeminiDiscoveryDialogIfVisible,
+  geminiHumanDriver,
+} from "./composer-input";
 import { GEMINI_SELECTORS } from "./selectors";
 import type {
   GeminiCapabilityTarget,
@@ -25,7 +28,7 @@ const DEFAULT_SELECTOR_READY_TIMEOUT_MS = 10_000;
 const SELECTOR_READY_POLL_MS = 150;
 const MAX_INSTANT_MOCK_POLLS = 5;
 const PICKER_READ_TIMEOUT_MS = 1_500;
-const THINKING_HOVER_TIMEOUT_MS = 1_000;
+const THINKING_HOVER_TIMEOUT_MS = 450;
 
 export interface GeminiCapabilityResult {
   readonly modelSelected: boolean;
@@ -118,7 +121,22 @@ export class GeminiCapabilityPicker {
       return { modelSelected: true, thinkingSelected: true };
     }
     const scope = options?.cacheScope;
-    const readiness = await this.waitForTriggerReady(page, options);
+    let readiness = await this.waitForTriggerReady(page, options);
+    if (
+      !readiness.trigger &&
+      (options?.readyTimeoutMs ?? DEFAULT_SELECTOR_READY_TIMEOUT_MS) > 0
+    ) {
+      await dismissGeminiDiscoveryDialogIfVisible(page, options?.signal).catch(
+        () => false,
+      );
+      readiness = await this.waitForTriggerReady(page, {
+        ...options,
+        readyTimeoutMs: Math.min(
+          2_500,
+          options?.readyTimeoutMs ?? DEFAULT_SELECTOR_READY_TIMEOUT_MS,
+        ),
+      });
+    }
     if (!readiness.trigger) {
       metrics?.setCapabilityCacheOutcome(
         scope ? "miss" : "not-applicable",
@@ -188,7 +206,7 @@ export class GeminiCapabilityPicker {
     }
 
     try {
-      await this.openPicker(page, readiness.trigger, 2_500, options?.signal);
+      await this.openPicker(page, readiness.trigger, 900, options?.signal);
 
       const modelOutcome = await this.ensureModelOrModeSelected(
         page,
@@ -361,7 +379,8 @@ export class GeminiCapabilityPicker {
                 rect.width > 0 &&
                 rect.height > 0 &&
                 style.display !== "none" &&
-                style.visibility === "visible"
+                style.visibility === "visible" &&
+                style.opacity !== "0"
               );
             };
             const triggers = Array.from(document.querySelectorAll(selectors.trigger)).filter(visible);
@@ -388,7 +407,7 @@ export class GeminiCapabilityPicker {
             trigger: GEMINI_SELECTORS.modePickerTrigger,
             menu: GEMINI_SELECTORS.modeMenu,
           },
-          { timeout: 1_000 },
+          { timeout: 2_500 },
         ),
     });
     if (result !== "playwright") {
@@ -458,42 +477,64 @@ export class GeminiCapabilityPicker {
         }
       },
       readState: async (): Promise<VerifiedClickState> => {
+        if (
+          options.expectChecked !== true &&
+          typeof menu?.isVisible === "function" &&
+          !(await menu.isVisible().catch(() => true))
+        ) {
+          return "satisfied";
+        }
         if (!canEvaluate) return "satisfied";
-        return await item.evaluate(
-          (element, selectors): VerifiedClickState => {
-            const visible = (el: Element) => {
-              const rect = el.getBoundingClientRect();
-              const style = getComputedStyle(el);
-              return (
-                rect.width > 0 &&
-                rect.height > 0 &&
-                style.display !== "none" &&
-                style.visibility === "visible"
-              );
-            };
-            const menus = Array.from(document.querySelectorAll(selectors.menu)).filter(visible);
-            if (element.getAttribute("aria-checked") === "true") {
-              return "satisfied";
-            }
-            if (!selectors.expectChecked && menus.length === 0) {
-              return "satisfied";
-            }
-            if (
-              !element.isConnected ||
-              !visible(element) ||
-              menus.length !== 1 ||
-              element.closest(':disabled, [aria-disabled="true"], [inert]')
-            ) {
-              return "unsafe";
-            }
-            return "ready";
-          },
-          {
-            menu: options.menuSelector,
-            expectChecked: options.expectChecked === true,
-          },
-          { timeout: 1_000 },
-        );
+        try {
+          return await item.evaluate(
+            (element, selectors): VerifiedClickState => {
+              const visible = (el: Element) => {
+                const rect = el.getBoundingClientRect();
+                const style = getComputedStyle(el);
+                return (
+                  rect.width > 0 &&
+                  rect.height > 0 &&
+                  style.display !== "none" &&
+                  style.visibility === "visible" &&
+                  style.opacity !== "0"
+                );
+              };
+              const menus = Array.from(document.querySelectorAll(selectors.menu)).filter(visible);
+              if (element.getAttribute("aria-checked") === "true") {
+                return "satisfied";
+              }
+              if (!selectors.expectChecked && menus.length === 0) {
+                return "satisfied";
+              }
+              if (
+                !element.isConnected ||
+                !visible(element) ||
+                menus.length !== 1 ||
+                element.closest(':disabled, [aria-disabled="true"], [inert]')
+              ) {
+                return "unsafe";
+              }
+              return "ready";
+            },
+            {
+              menu: options.menuSelector,
+              expectChecked: options.expectChecked === true,
+            },
+            { timeout: 2_500 },
+          );
+        } catch {
+          if (options.signal?.aborted) {
+            throw new DOMException("Gemini capability selection aborted", "AbortError");
+          }
+          if (
+            options.expectChecked !== true &&
+            typeof menu?.isVisible === "function" &&
+            !(await menu.isVisible().catch(() => true))
+          ) {
+            return "satisfied";
+          }
+          return "unsafe";
+        }
       },
     });
   }
@@ -666,7 +707,7 @@ export class GeminiCapabilityPicker {
             menuSelector: GEMINI_SELECTORS.modeMenu,
             signal,
           });
-          await this.waitBriefly(page, 250);
+          await this.waitBriefly(page, 120);
           await this.reopenMenuIfClosed(page, signal);
         }
         return { selected: true, verifiedModel: true };
@@ -703,7 +744,7 @@ export class GeminiCapabilityPicker {
               menuSelector: GEMINI_SELECTORS.modeMenu,
               signal,
             });
-            await this.waitBriefly(page, 250);
+            await this.waitBriefly(page, 120);
             await this.reopenMenuIfClosed(page, signal);
           }
           return { selected: true, verifiedModel: true };
@@ -756,7 +797,7 @@ export class GeminiCapabilityPicker {
               menuSelector: GEMINI_SELECTORS.modeMenu,
               signal,
             });
-            await this.waitBriefly(page, 250);
+            await this.waitBriefly(page, 120);
           }
           return { selected: true, verifiedModel: true };
         }
@@ -789,17 +830,21 @@ export class GeminiCapabilityPicker {
     const submenuId = await thinkingTrigger
       .getAttribute("aria-controls", { timeout: PICKER_READ_TIMEOUT_MS })
       .catch(() => null);
-    if (await menu.isVisible().catch(() => false)) {
-      await thinkingTrigger.hover({ timeout: THINKING_HOVER_TIMEOUT_MS }).catch(() => {});
-      await this.waitBriefly(page, 220);
-    }
-
     const submenuSelector = submenuId
       ? `#${submenuId}`
       : ".submenu-container gem-menu";
     const submenu = submenuId
       ? page.locator(`#${submenuId}`)
       : page.locator(".submenu-container gem-menu").last();
+
+    if (await menu.isVisible().catch(() => false)) {
+      await thinkingTrigger.hover({ timeout: THINKING_HOVER_TIMEOUT_MS }).catch(() => {});
+      if (typeof submenu.waitFor === "function") {
+        await submenu.waitFor({ state: "visible", timeout: 250 }).catch(() => {});
+      } else {
+        await this.waitBriefly(page, 120);
+      }
+    }
 
     if (!(await submenu.isVisible().catch(() => false))) {
       const { position: triggerPos } = await geminiHumanDriver.moveMouseToLocator(
@@ -841,10 +886,10 @@ export class GeminiCapabilityPicker {
               return "ready";
             },
             submenuSelector,
-            { timeout: 1_000 },
+            { timeout: 2_500 },
           ),
       }).catch(() => {});
-      await this.waitBriefly(page, 180);
+      await this.waitBriefly(page, 100);
     }
 
     if (!(await submenu.isVisible().catch(() => false))) {
@@ -872,7 +917,7 @@ export class GeminiCapabilityPicker {
           menuSelector: submenuSelector,
           signal,
         });
-        await this.waitBriefly(page, 200);
+        await this.waitBriefly(page, 100);
       }
       return true;
     }
@@ -885,7 +930,7 @@ export class GeminiCapabilityPicker {
     if (await menu.isVisible().catch(() => false)) return;
     const trigger = await this.findVisibleTrigger(page);
     if (trigger && !(await this.isItemDisabled(trigger))) {
-      await this.openPicker(page, trigger, 2_000, signal).catch(() => {});
+      await this.openPicker(page, trigger, 900, signal).catch(() => {});
     }
   }
 
@@ -893,7 +938,7 @@ export class GeminiCapabilityPicker {
     const menu = page.locator(GEMINI_SELECTORS.modeMenu).first();
     if (await menu.isVisible().catch(() => false)) {
       await page.keyboard.press("Escape").catch(() => {});
-      await this.waitBriefly(page, 120);
+      await this.waitBriefly(page, 60);
     }
   }
 }

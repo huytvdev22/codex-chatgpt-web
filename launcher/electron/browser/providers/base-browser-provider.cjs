@@ -332,6 +332,10 @@ class BaseBrowserProvider {
 
   // --- Optional lifecycle hooks: subclass MAY override ---
 
+  requiresAuthentication() {
+    return true;
+  }
+
   getFallbackTitle() {
     return this.displayName;
   }

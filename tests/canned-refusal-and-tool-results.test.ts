@@ -7,6 +7,7 @@ import { parseStrictWebResponse } from "../src/adapters/web/protocol/strict-resp
 import { parseAndValidateJsonSchemaResponse } from "../src/adapters/web/protocol/json-schema-response";
 import { runWebProtocolRetry } from "../src/adapters/web/protocol/retry-response";
 import {
+  APPLY_PATCH_ERROR_RECOVERY_HINT,
   OUTPUT_FORMAT_HINTS,
   PLAN_SURVEY_CONTINUATION_PROMPT,
   TOOL_REMINDER_PROMPT,
@@ -457,6 +458,91 @@ describe("Canned Refusal Detection & Neutral Recovery", () => {
     expect(full).not.toContain("trong webResponse>");
     expect(full).not.toContain("proposed_plan()");
     expect(full).toContain("<webResponse>...</webResponse>");
+    expect(APPLY_PATCH_ERROR_RECOVERY_HINT).not.toContain("TUYỆT ĐỐI KHÔNG");
+
+    const collapsedRetry = buildFormatRetryPrompt({
+      code: "INVALID_PATCH_GRAMMAR",
+      message: "Dòng 10 bị gộp nhiều dòng diff thành 1 dòng",
+      attempt: 0,
+    });
+    expect(collapsedRetry).toContain("gộp mất xuống dòng");
+    expect(collapsedRetry).toContain("${...}");
+  });
+
+  test("WebTurnEngine tăng nhẹ backoff khi CANNED_REFUSAL lặp liên tiếp ở attempt >= 2", async () => {
+    const events: AdapterEvent[] = [];
+    let attemptCount = 0;
+    const origSetTimeout = globalThis.setTimeout;
+    const recordedDelays: number[] = [];
+    (globalThis as { setTimeout: typeof setTimeout }).setTimeout = ((
+      fn: (...args: unknown[]) => void,
+      ms?: number,
+      ...args: unknown[]
+    ) => {
+      if (typeof ms === "number" && ms >= 80 && ms <= 500) {
+        recordedDelays.push(ms);
+        return origSetTimeout(fn, 1, ...args);
+      }
+      return origSetTimeout(fn, ms, ...args);
+    }) as typeof setTimeout;
+
+    try {
+      const definition: WebProviderDefinition = {
+        id: "gemini",
+        assistantName: "Gemini",
+        logPrefix: "test-gemini-backoff",
+        policies: {
+          manageLauncherLeaseInEngine: false,
+          reloadConversationOnCannedRefusal: true,
+          cannedRefusalReloadDelayMs: [100, 100],
+        },
+        conversation: {
+          resolveConversationKey: () => "gem-backoff-key",
+          resolveState: () => ({
+            existingConversationId: "conv12345678",
+            isNewConversation: false,
+          }),
+        },
+        browser: {
+          launcherProviderId: "gemini",
+          connectorIdentity: "gemini",
+          executeTurn: async () => {
+            attemptCount += 1;
+            if (attemptCount <= 2) {
+              return {
+                rawResponse: realVietnameseRefusals[attemptCount - 1]!,
+                conversationId: "conv12345678",
+              };
+            }
+            return {
+              rawResponse:
+                "````markdown\n<webResponse>\nĐã vượt qua.\n</webResponse>\n````",
+              conversationId: "conv12345678",
+            };
+          },
+        },
+      };
+
+      const parsed: CodexParsedRequest = {
+        modelId: "gemini/4-neon",
+        stream: true,
+        options: { reasoning: "medium" } as any,
+        context: {
+          systemPrompt: [],
+          messages: [{ role: "user", content: "Kiểm tra backoff", timestamp: Date.now() }] as any,
+          tools: [],
+        },
+        _rawBody: { model: "gemini/4-neon", input: [] },
+      };
+
+      const engine = new WebTurnEngine(definition);
+      await engine.runTurn(parsed, { headers: new Headers() }, (ev) => events.push(ev));
+
+      expect(attemptCount).toBe(3);
+      expect(recordedDelays).toEqual([100, 150]);
+    } finally {
+      (globalThis as { setTimeout: typeof setTimeout }).setTimeout = origSetTimeout;
+    }
   });
 });
 

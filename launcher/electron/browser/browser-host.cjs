@@ -277,6 +277,10 @@ async function trySilentRefreshExternalProfileForHost(host, providerId, profileI
   }
   host._persistProviderProfiles?.(providerObj);
   host.onProfileAuthenticated?.(providerObj.id, cleanProfileId);
+  if (host.provider === providerObj.id
+    && (!providerObj.isProfileSupported?.() || activeProfileId === cleanProfileId)) {
+    host.turnTabManager?.scheduleActiveProviderPrewarm?.(providerObj.id, cleanProfileId, 2_000);
+  }
   host.writeDescriptor?.();
   host.publishState?.(host.snapshot?.());
   return {
@@ -683,6 +687,13 @@ class BrowserHost {
     );
 
     await syncPrimaryViewAfterSwitch(this, providerObj, cachedAuth, "browser.switch_provider_load_failed");
+    if (this.authenticatedByProvider?.[providerObj.id] === true || providerObj.requiresAuthentication?.() === false) {
+      this.turnTabManager?.scheduleActiveProviderPrewarm?.(
+        providerObj.id,
+        providerObj.getActiveProfileId?.() || "default",
+        2_000,
+      );
+    }
     this.writeDescriptor();
     const snap = this.snapshot();
     this.publishState?.(snap);
@@ -750,6 +761,10 @@ class BrowserHost {
     }
 
     this._persistProviderProfiles(providerObj);
+    if (this.provider === providerObj.id
+      && (cachedAuth || providerObj.requiresAuthentication?.() === false)) {
+      this.turnTabManager?.scheduleActiveProviderPrewarm?.(providerObj.id, nextProfileId, 2_000);
+    }
     this.writeDescriptor();
     const snap = this.snapshot();
     this.publishState?.(snap);
@@ -760,6 +775,10 @@ class BrowserHost {
     const providerObj = this._assertProfileMutationAllowed(providerId);
     const profile = providerObj.createProfile(name);
     this._persistProviderProfiles(providerObj);
+    if (this.provider === providerObj.id
+      && (cachedAuth || providerObj.requiresAuthentication?.() === false)) {
+      this.turnTabManager?.scheduleActiveProviderPrewarm?.(providerObj.id, nextProfileId, 2_000);
+    }
     this.writeDescriptor();
     const snap = this.snapshot();
     this.publishState?.(snap);
@@ -773,6 +792,10 @@ class BrowserHost {
     const providerObj = resolveProviderFromHost(this, providerId);
     const profile = providerObj.renameProfile(profileId, name);
     this._persistProviderProfiles(providerObj);
+    if (this.provider === providerObj.id
+      && (cachedAuth || providerObj.requiresAuthentication?.() === false)) {
+      this.turnTabManager?.scheduleActiveProviderPrewarm?.(providerObj.id, nextProfileId, 2_000);
+    }
     this.writeDescriptor();
     const snap = this.snapshot();
     this.publishState?.(snap);

@@ -75,10 +75,53 @@ export class ClaudeClipboardSalvage {
             }
           }
           if (!latestMsg) {
-            return { marked: false, singleTransportBlock: false };
+            return {
+              marked: false,
+              singleTransportBlock: false,
+              hasActionCopy: false,
+            };
           }
 
           latestMsg.setAttribute("data-codex-claude-target", token);
+
+          const findActionBarCopy = (msgEl: HTMLElement): HTMLElement | null => {
+            const direct = msgEl.querySelector<HTMLElement>(
+              selectors.actionBarCopy,
+            );
+            if (direct) return direct;
+
+            const sibling = msgEl.nextElementSibling as HTMLElement | null;
+            if (
+              sibling &&
+              !sibling.matches(selectors.assistantMessage) &&
+              !sibling.querySelector(selectors.assistantMessage)
+            ) {
+              const sibMatch = sibling.matches(selectors.actionBarCopy)
+                ? sibling
+                : sibling.querySelector<HTMLElement>(selectors.actionBarCopy);
+              if (sibMatch) return sibMatch;
+            }
+
+            let cur: HTMLElement | null = msgEl.parentElement;
+            for (let depth = 0; depth < 5 && cur; depth += 1) {
+              if (
+                cur.querySelectorAll(selectors.assistantMessage).length !== 1
+              ) {
+                break;
+              }
+              const found = cur.querySelector<HTMLElement>(
+                selectors.actionBarCopy,
+              );
+              if (found) return found;
+              cur = cur.parentElement;
+            }
+            return null;
+          };
+
+          const actionCopyEl = findActionBarCopy(latestMsg);
+          if (actionCopyEl) {
+            actionCopyEl.setAttribute("data-codex-claude-action-copy", token);
+          }
 
           const clone = latestMsg.cloneNode(true) as HTMLElement;
           for (const noise of clone.querySelectorAll(
@@ -104,7 +147,11 @@ export class ClaudeClipboardSalvage {
               /^(?:markdown\s+)?<webResponse\b[\s\S]*<\/webResponse>$/i.test(codeText);
           }
 
-          return { marked: true, singleTransportBlock };
+          return {
+            marked: true,
+            singleTransportBlock,
+            hasActionCopy: Boolean(actionCopyEl),
+          };
         },
         {
           selectors: CLAUDE_SELECTORS,
@@ -119,7 +166,9 @@ export class ClaudeClipboardSalvage {
       const targetSelector = `[data-codex-claude-target="${targetToken}"]`;
       const targetLocator = page.locator(targetSelector);
       const codeCopyBtn = targetLocator.locator(CLAUDE_SELECTORS.codeBlockCopy).last();
-      const actionCopyBtn = targetLocator.locator(CLAUDE_SELECTORS.actionBarCopy).last();
+      const actionCopyBtn = markInfo.hasActionCopy
+        ? page.locator(`[data-codex-claude-action-copy="${targetToken}"]`).first()
+        : targetLocator.locator(CLAUDE_SELECTORS.actionBarCopy).last();
 
       let usedCodeCopy = false;
       let copyButton: Locator | null = null;
@@ -164,6 +213,9 @@ export class ClaudeClipboardSalvage {
           document
             .querySelector(`[data-codex-claude-target="${token}"]`)
             ?.removeAttribute("data-codex-claude-target");
+          document
+            .querySelector(`[data-codex-claude-action-copy="${token}"]`)
+            ?.removeAttribute("data-codex-claude-action-copy");
         }, targetToken)
         .catch(() => {});
     }

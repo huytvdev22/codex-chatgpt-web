@@ -566,6 +566,64 @@ export class ProfileFailoverCoordinator {
     };
   }
 
+  public peekNextPrewarmProfile(params: {
+    providerId: string;
+    modelId: string;
+    currentProfileId?: string;
+    descriptorPath?: string;
+    nowMs?: number;
+  }): string | undefined {
+    const cleanCurrent = params.currentProfileId?.trim().toLowerCase() || undefined;
+    if (!this.settingsStore.isLoadBalanceEnabled(params.providerId)) {
+      return cleanCurrent;
+    }
+    const group = this.profilesResolver(
+      params.providerId,
+      params.descriptorPath,
+    );
+    if (!group || !Array.isArray(group.profiles) || group.profiles.length === 0) {
+      return cleanCurrent;
+    }
+    const profileAuthById = new Map<string, boolean>();
+    for (const entry of group.profiles) {
+      profileAuthById.set(entry.id, entry.authenticated === true);
+    }
+    const eligibleProfileIds = group.profiles
+      .filter((entry) => entry.authenticated === true)
+      .map((entry) => entry.id);
+    if (eligibleProfileIds.length <= 1) {
+      return cleanCurrent ?? eligibleProfileIds[0];
+    }
+
+    const nowMs = params.nowMs ?? Date.now();
+    const modelSlug = normalizeFailoverModelSlug(
+      params.providerId,
+      params.modelId,
+    );
+    const rrKey = `${params.providerId.trim().toLowerCase()}:${modelSlug}`;
+    const anchorProfileId =
+      cleanCurrent ??
+      this.lastLoadBalancedProfileByModel.get(rrKey) ??
+      group.activeProfileId ??
+      eligibleProfileIds[0];
+    const nextProfileId = this.pickNextAvailableProfile(
+      params.providerId,
+      modelSlug,
+      eligibleProfileIds,
+      new Set(),
+      anchorProfileId,
+      nowMs,
+      {
+        checkQuota: true,
+        checkAuth: true,
+        descriptorCreatedAt: group.descriptorCreatedAt,
+        profileAuthById,
+        decrementInFlightForProfile: cleanCurrent,
+      },
+    );
+    return nextProfileId ?? cleanCurrent;
+  }
+
   public recordTurnSuccess(params: {
     providerId: string;
     modelId: string;
@@ -767,6 +825,7 @@ export class ProfileFailoverCoordinator {
       checkAuth?: boolean;
       descriptorCreatedAt?: string;
       profileAuthById?: ReadonlyMap<string, boolean>;
+      decrementInFlightForProfile?: string;
     },
   ): string | undefined {
     if (eligibleProfileIds.length === 0) return undefined;
@@ -789,7 +848,11 @@ export class ProfileFailoverCoordinator {
       ) {
         continue;
       }
-      const inFlight = this.getInFlightCount(providerId, candidate, modelSlug);
+      const rawInFlight = this.getInFlightCount(providerId, candidate, modelSlug);
+      const inFlight =
+        options?.decrementInFlightForProfile && candidate === options.decrementInFlightForProfile
+          ? Math.max(0, rawInFlight - 1)
+          : rawInFlight;
       const usage = this.cycleStore.getUsageInCurrentCycle(
         providerId,
         candidate,

@@ -1094,7 +1094,7 @@ export class WebTurnEngine {
                 `[${this.definition.logPrefix}] [Format Error] Lỗi giao thức (${result.code}): ${result.message}`,
               );
             },
-            beforeRetry: async result => {
+            beforeRetry: async (result, context) => {
               if (
                 result.code === "CANNED_REFUSAL" &&
                 this.definition.policies?.reloadConversationOnCannedRefusal === true
@@ -1102,8 +1102,9 @@ export class WebTurnEngine {
                 const [minMs, maxMs] =
                   this.definition.policies.cannedRefusalReloadDelayMs ??
                   DEFAULT_CANNED_REFUSAL_RELOAD_DELAY_MS;
-                const safeMin = Math.max(0, Math.round(minMs));
-                const safeMax = Math.max(safeMin, Math.round(maxMs));
+                const backoffFactor = context.attempt >= 1 ? 1.5 : 1;
+                const safeMin = Math.max(0, Math.round(minMs * backoffFactor));
+                const safeMax = Math.max(safeMin, Math.round(maxMs * backoffFactor));
                 if (safeMax > 0) {
                   const delayMs =
                     safeMin + Math.floor(Math.random() * (safeMax - safeMin + 1));
@@ -1540,6 +1541,17 @@ export class WebTurnEngine {
         }
       } finally {
         traceSession?.finalize(finalStatus, activeConversationId, traceError);
+        const prewarmProfileId =
+          finalStatus === "completed" &&
+          !retrySameProfileAfterRefresh &&
+          !retryNextProfileId
+            ? this.failoverCoordinator.peekNextPrewarmProfile({
+                providerId: this.definition.id,
+                modelId: parsed.modelId,
+                currentProfileId,
+                descriptorPath: resolvedDescriptorPath,
+              })
+            : undefined;
         await releaseWebTurnSurface({
           definition: this.definition,
           acquired,
@@ -1552,6 +1564,7 @@ export class WebTurnEngine {
           hasToolResults,
           ...(retrySameProfileAfterRefresh || retryNextProfileId ? { retainOverride: false } : {}),
           ...(isAuthFailure ? { authenticationRequired: true } : {}),
+          ...(prewarmProfileId ? { prewarmProfileId } : {}),
           abortSignal: turnRegistration.signal,
           ops: this.lifecycleOps,
         });
@@ -1902,6 +1915,17 @@ export class WebTurnEngine {
           }
         } finally {
           traceSession?.finalize(finalStatus, activeConversationId, traceError);
+          const prewarmProfileId =
+            finalStatus === "completed" &&
+            !retrySameProfileAfterRefresh &&
+            !retryNextProfileId
+              ? this.failoverCoordinator.peekNextPrewarmProfile({
+                  providerId: this.definition.id,
+                  modelId: request.modelId,
+                  currentProfileId,
+                  descriptorPath: resolvedDescriptorPath,
+                })
+              : undefined;
           await releaseWebTurnSurface({
             definition: this.definition,
             acquired,
@@ -1914,6 +1938,7 @@ export class WebTurnEngine {
             hasToolResults: false,
             ...(retrySameProfileAfterRefresh || retryNextProfileId ? { retainOverride: false } : {}),
             ...(isAuthFailure ? { authenticationRequired: true } : {}),
+            ...(prewarmProfileId ? { prewarmProfileId } : {}),
             abortSignal: turnRegistration.signal,
             ops: this.lifecycleOps,
           });
@@ -2185,6 +2210,17 @@ export class WebTurnEngine {
             }
           }
         } finally {
+          const prewarmProfileId =
+            finalStatus === "completed" &&
+            !retrySameProfileAfterRefresh &&
+            !retryNextProfileId
+              ? this.failoverCoordinator.peekNextPrewarmProfile({
+                  providerId: this.definition.id,
+                  modelId: request.modelId,
+                  currentProfileId,
+                  descriptorPath: resolvedDescriptorPath,
+                })
+              : undefined;
           await releaseWebTurnSurface({
             definition: this.definition,
             acquired,
@@ -2202,6 +2238,7 @@ export class WebTurnEngine {
                   ? undefined
                   : false,
             ...(isAuthFailure ? { authenticationRequired: true } : {}),
+            ...(prewarmProfileId ? { prewarmProfileId } : {}),
             abortSignal: turnRegistration.signal,
             ops: this.lifecycleOps,
           });

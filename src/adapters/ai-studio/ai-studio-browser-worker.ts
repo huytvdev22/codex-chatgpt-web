@@ -575,8 +575,14 @@ export class AiStudioBrowserWorker extends BaseWebBrowserWorker<
     const lastSettledAt = this.botGuardSettledAt.get(page);
     if (!this.botGuardSettledPages.has(page)) {
       this.botGuardSettledPages.add(page);
+      const botGuardStartedAt = Date.now();
       await waitForBotGuardReady(page, 1_000, 4_000).catch(() => {});
-      await humanPause(page, 200, 350);
+      const botGuardElapsedMs = Date.now() - botGuardStartedAt;
+      if (botGuardElapsedMs < 150) {
+        await humanPause(page, 60, 120);
+      } else {
+        await humanPause(page, 200, 350);
+      }
     } else if (lastSettledAt !== undefined && Date.now() - lastSettledAt >= 15_000) {
       // Đánh thức vòng paint & BotGuard sau khi tab nằm nền bị backgroundThrottling
       if (typeof page.evaluate === "function") {

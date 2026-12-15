@@ -98,6 +98,10 @@ class DuckAiBrowserProvider extends BaseBrowserProvider {
     return bindDuckAiTurnContents(contents, handlers);
   }
 
+  requiresAuthentication() {
+    return false;
+  }
+
   async hasAuthCookies(_browserSession) {
     return true;
   }

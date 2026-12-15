@@ -3,6 +3,7 @@ import { AdapterRegistry } from "../src/adapters/adapter-registry";
 import { BaseWebBrowserWorker } from "../src/adapters/web/browser";
 import { WebProviderAdapter } from "../src/adapters/web/web-provider-adapter";
 import { isTransientAiStudioWebError } from "../src/adapters/ai-studio/ai-studio-browser-worker";
+import { waitForBotGuardReady } from "../src/adapters/ai-studio/ai-studio-human-timing";
 import {
   AI_STUDIO_AUTH_REQUIRED_MESSAGE,
   AI_STUDIO_CONVERSATION_ID_WAIT_TIMEOUT_MS,
@@ -2422,5 +2423,27 @@ describe("Google AI Studio Web Adapter (Playwright CDP)", () => {
       "Google AI Studio session is signed out",
     );
     expect(gotoCalls).toBe(0);
+  });
+
+  test("waitForBotGuardReady thoát ngay ở lần probe đầu khi tab prewarm đã đủ tuổi (>= 6000ms)", async () => {
+    let evaluateCalls = 0;
+    let waitCalls = 0;
+    const prewarmedPage = {
+      evaluate: async () => {
+        evaluateCalls += 1;
+        return {
+          waaReady: false,
+          bgScriptDone: false,
+          pageAgeMs: 6_500,
+        };
+      },
+      waitForTimeout: async () => {
+        waitCalls += 1;
+      },
+    } as never;
+
+    await waitForBotGuardReady(prewarmedPage, 1_000, 4_000);
+    expect(evaluateCalls).toBe(1);
+    expect(waitCalls).toBe(0);
   });
 });

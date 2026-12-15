@@ -2,7 +2,10 @@
 
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { FreshPrewarmPolicy } = require("../electron/browser/fresh-prewarm-policy.cjs");
+const {
+  computeDefaultMemoryBudgets,
+  FreshPrewarmPolicy,
+} = require("../electron/browser/fresh-prewarm-policy.cjs");
 
 test("FreshPrewarmPolicy áp dụng exponential backoff theo từng provider/profile và reset khi thành công", () => {
   let now = 1_000;
@@ -83,4 +86,24 @@ test("FreshPrewarmPolicy.reset hỗ trợ lọc theo predicate", () => {
   assert.equal(policy.getBackoffState("gemini", "default"), null);
   assert.notEqual(policy.getBackoffState("gemini", "p2"), null);
   assert.notEqual(policy.getBackoffState("chatgpt", "default"), null);
+});
+
+test("computeDefaultMemoryBudgets tự điều chỉnh ngưỡng RAM theo dung lượng máy", () => {
+  const GiB = 1024 * 1024 * 1024;
+  assert.deepEqual(computeDefaultMemoryBudgets(4 * GiB), {
+    maxTotalWorkingSetMb: 2048,
+    maxRendererWorkingSetMb: 1536,
+  });
+  assert.deepEqual(computeDefaultMemoryBudgets(8 * GiB), {
+    maxTotalWorkingSetMb: 3072,
+    maxRendererWorkingSetMb: 2304,
+  });
+  assert.deepEqual(computeDefaultMemoryBudgets(16 * GiB), {
+    maxTotalWorkingSetMb: 4096,
+    maxRendererWorkingSetMb: 3072,
+  });
+  assert.deepEqual(computeDefaultMemoryBudgets(Number.NaN), {
+    maxTotalWorkingSetMb: 2048,
+    maxRendererWorkingSetMb: 1536,
+  });
 });

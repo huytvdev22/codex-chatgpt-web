@@ -1,9 +1,14 @@
 import { describe, expect, test } from "bun:test";
+import type { Page } from "playwright-core";
 import {
   buildClaudeConversationUrl,
   buildClaudeDiscoveredModels,
   CLAUDE_HOME_URL,
+  CLAUDE_SELECTORS,
   ClaudeAdapter,
+  ClaudeBrowserWorker,
+  ClaudeClipboardSalvage,
+  ClaudeDomObserver,
   claudeConversationKey,
   createClaudeAdapter,
   isClaudeAuthUrl,
@@ -219,5 +224,545 @@ describe("ClaudeAdapter contract, URL helpers, discovery & response selection", 
       rawResponse: `\`\`\`\`markdown\n${domFull}\n\`\`\`\``,
       source: "clipboard",
     });
+  });
+
+  test("ClaudeClipboardSalvage & ClaudeDomObserver tìm thấy action-bar-copy ở container turn cha bên ngoài assistant-message và không lấy nhầm turn khác", async () => {
+    interface FakeEl {
+      tagName: string;
+      textContent: string;
+      attributes: Record<string, string>;
+      children: FakeEl[];
+      parentElement: FakeEl | null;
+      nextElementSibling: FakeEl | null;
+      setAttribute: (k: string, v: string) => void;
+      removeAttribute: (k: string) => void;
+      getAttribute: (k: string) => string | null;
+      matches: (sel: string) => boolean;
+      querySelectorAll: (sel: string) => FakeEl[];
+      querySelector: (sel: string) => FakeEl | null;
+      cloneNode: (deep?: boolean) => FakeEl;
+      remove: () => void;
+      innerHTML: string;
+    }
+
+    const makeEl = (
+      tagName: string,
+      attrs: Record<string, string> = {},
+      textContent = "",
+    ): FakeEl => {
+      const el: FakeEl = {
+        tagName,
+        textContent,
+        attributes: { ...attrs },
+        children: [],
+        parentElement: null,
+        nextElementSibling: null,
+        innerHTML: `<p>${textContent}</p>`,
+        setAttribute(k, v) {
+          el.attributes[k] = v;
+        },
+        removeAttribute(k) {
+          delete el.attributes[k];
+        },
+        getAttribute(k) {
+          return el.attributes[k] ?? null;
+        },
+        matches(sel) {
+          return sel
+            .split(",")
+            .map((s) => s.trim())
+            .some((part) => {
+              if (part === '[data-testid="assistant-message"]') {
+                return el.attributes["data-testid"] === "assistant-message";
+              }
+              if (part === 'button[data-testid="action-bar-copy"]') {
+                return (
+                  el.tagName === "BUTTON" &&
+                  el.attributes["data-testid"] === "action-bar-copy"
+                );
+              }
+              if (part === 'button[data-action="copy"][aria-label="Copy"]') {
+                return (
+                  el.tagName === "BUTTON" &&
+                  el.attributes["data-action"] === "copy" &&
+                  el.attributes["aria-label"] === "Copy"
+                );
+              }
+              if (part.startsWith("[data-codex-claude-target=")) {
+                const token = part.match(/="([^"]+)"/)?.[1];
+                return el.attributes["data-codex-claude-target"] === token;
+              }
+              if (part.startsWith("[data-codex-claude-action-copy=")) {
+                const token = part.match(/="([^"]+)"/)?.[1];
+                return el.attributes["data-codex-claude-action-copy"] === token;
+              }
+              return false;
+            });
+        },
+        querySelectorAll(sel) {
+          const out: FakeEl[] = [];
+          const walk = (node: FakeEl) => {
+            for (const c of node.children) {
+              if (c.matches(sel)) out.push(c);
+              walk(c);
+            }
+          };
+          walk(el);
+          return out;
+        },
+        querySelector(sel) {
+          return el.querySelectorAll(sel)[0] ?? null;
+        },
+        cloneNode() {
+          const clone = makeEl(el.tagName, el.attributes, el.textContent);
+          clone.innerHTML = el.innerHTML;
+          return clone;
+        },
+        remove() {},
+      };
+      return el;
+    };
+
+    const append = (parent: FakeEl, child: FakeEl) => {
+      const prev = parent.children[parent.children.length - 1];
+      if (prev) prev.nextElementSibling = child;
+      child.parentElement = parent;
+      parent.children.push(child);
+    };
+
+    // Trường hợp 1: action-bar-copy nằm ở container turn cha của 1 assistant-message duy nhất
+    const root = makeEl("DIV");
+    const turnContainer = makeEl("DIV", { "data-testid": "turn-container" });
+    const msgEl = makeEl("DIV", { "data-testid": "assistant-message" }, "Nội dung trả lời mới");
+    const externalBar = makeEl("DIV", { "data-testid": "action-bar" });
+    const copyBtn = makeEl("BUTTON", {
+      "data-testid": "action-bar-copy",
+      "data-action": "copy",
+      "aria-label": "Copy",
+    });
+    append(externalBar, copyBtn);
+    append(turnContainer, msgEl);
+    append(turnContainer, externalBar);
+    append(root, turnContainer);
+
+    const winObj: Record<string, unknown> = {};
+    const origDocument = (globalThis as Record<string, unknown>).document;
+    const origWindow = (globalThis as Record<string, unknown>).window;
+    const origLocation = (globalThis as Record<string, unknown>).location;
+    (globalThis as Record<string, unknown>).document = root;
+    (globalThis as Record<string, unknown>).window = winObj;
+    (globalThis as Record<string, unknown>).location = { href: "https://claude.ai/chat/1" };
+
+    try {
+      let clickedToken = "";
+      const fakePage = {
+        waitForTimeout: async () => {},
+        evaluate: async <T, A>(fn: (arg: A) => T, arg: A) => fn(arg),
+        locator: (selector: string) => {
+          const makeLoc = (sel: string) => ({
+            count: async () => (root.querySelectorAll(sel).length > 0 ? 1 : 0),
+            first: () => makeLoc(sel),
+            last: () => makeLoc(sel),
+            isVisible: async () => root.querySelectorAll(sel).length > 0,
+            hover: async () => {},
+            scrollIntoViewIfNeeded: async () => {},
+            click: async () => {
+              const found = root.querySelector(sel);
+              if (found?.getAttribute("data-codex-claude-action-copy")) {
+                clickedToken = found.getAttribute("data-codex-claude-action-copy") || "";
+                winObj.__claude_last_copied_code = "<webResponse>Đã copy từ action bar ngoài</webResponse>";
+              }
+            },
+            locator: (innerSel: string) => makeLoc(innerSel),
+          });
+          return makeLoc(selector);
+        },
+      } as unknown as Page;
+
+      const observer = new ClaudeDomObserver();
+      const status = await observer.captureStatus(fakePage, {
+        assistantCount: 0,
+        userCount: 1,
+        initialLatestText: "",
+        previousLatestText: "",
+        hasSeenGenerating: false,
+        stableCount: 0,
+      });
+      expect(status.hasCopyControl).toBe(true);
+
+      const salvage = new ClaudeClipboardSalvage();
+      const copied = await salvage.extractCopiedResponse(fakePage, {
+        assistantCount: 0,
+        userCount: 1,
+        initialLatestText: "",
+        previousLatestText: "",
+        hasSeenGenerating: false,
+        stableCount: 0,
+      });
+      expect(copied).toBe("<webResponse>Đã copy từ action bar ngoài</webResponse>");
+      expect(clickedToken.length).toBeGreaterThan(0);
+      expect(msgEl.getAttribute("data-codex-claude-target")).toBeNull();
+      expect(copyBtn.getAttribute("data-codex-claude-action-copy")).toBeNull();
+
+      // Trường hợp 2: khi container cha bọc > 1 assistant-message, không được lấy nhầm action bar của turn cũ ở container cha
+      const multiRoot = makeEl("DIV");
+      const oldTurn = makeEl("DIV");
+      const msg1 = makeEl("DIV", { "data-testid": "assistant-message" }, "Cũ");
+      const oldCopy = makeEl("BUTTON", { "data-testid": "action-bar-copy" });
+      append(oldTurn, msg1);
+      append(oldTurn, oldCopy);
+      const newTurn = makeEl("DIV");
+      const msg2 = makeEl("DIV", { "data-testid": "assistant-message" }, "Mới");
+      append(newTurn, msg2);
+      append(multiRoot, oldTurn);
+      append(multiRoot, newTurn);
+      (globalThis as Record<string, unknown>).document = multiRoot;
+
+      const multiStatus = await observer.captureStatus(fakePage, {
+        assistantCount: 1,
+        userCount: 1,
+        initialLatestText: "Cũ",
+        previousLatestText: "Cũ",
+        hasSeenGenerating: false,
+        stableCount: 0,
+      });
+      expect(multiStatus.hasCopyControl).toBe(false);
+    } finally {
+      (globalThis as Record<string, unknown>).document = origDocument;
+      (globalThis as Record<string, unknown>).window = origWindow;
+      (globalThis as Record<string, unknown>).location = origLocation;
+    }
+  });
+
+  test("ClaudeBrowserWorker.submitPrompt fallback sang CDP click khi trial fail >= 2 và xác nhận gửi khi composer trống + userMessage tăng", async () => {
+    class TestableClaudeWorker extends ClaudeBrowserWorker {
+      public async callSubmitPrompt(
+        page: Page,
+        options: Parameters<ClaudeBrowserWorker["submitPrompt"]>[1],
+      ) {
+        return this.submitPrompt(page, options);
+      }
+    }
+
+    // Case 1: trial: true fail >= 2 -> CDP fallback gửi thành công
+    const worker1 = new TestableClaudeWorker();
+    let trialCount = 0;
+    let cdpDispatched = 0;
+    let generationStarted = false;
+    const timeoutErr = () => {
+      const err = new Error("click: Timeout 2000ms exceeded");
+      err.name = "TimeoutError";
+      return err;
+    };
+
+    const page1 = {
+      waitForTimeout: async () => {},
+      context: () => ({
+        newCDPSession: async () => ({
+          send: async (method: string) => {
+            if (method === "Input.dispatchMouseEvent") {
+              cdpDispatched += 1;
+              if (cdpDispatched >= 3) {
+                generationStarted = true;
+              }
+            }
+          },
+          detach: async () => {},
+        }),
+      }),
+      locator: (selector: string) => {
+        if (selector === CLAUDE_SELECTORS.stopButton) {
+          return {
+            count: async () => (generationStarted ? 1 : 0),
+            nth: () => ({ isVisible: async () => generationStarted }),
+          };
+        }
+        if (selector === CLAUDE_SELECTORS.composer) {
+          const loc = {
+            isVisible: async () => true,
+            textContent: async () => (generationStarted ? "" : "Hello Claude"),
+          };
+          return { count: async () => 1, nth: () => loc };
+        }
+        if (selector === CLAUDE_SELECTORS.sendButton) {
+          const sendLoc = {
+            isVisible: async () => true,
+            isEnabled: async () => true,
+            click: async (opts?: { trial?: boolean }) => {
+              if (opts?.trial) trialCount += 1;
+              throw timeoutErr();
+            },
+            elementHandle: async () => ({
+              evaluate: async () => ({ x: 50, y: 50 }),
+              dispose: async () => {},
+            }),
+          };
+          return { count: async () => 1, nth: () => sendLoc };
+        }
+        if (selector === CLAUDE_SELECTORS.userMessage) {
+          return { count: async () => (generationStarted ? 1 : 0) };
+        }
+        return {
+          count: async () => 0,
+          first: () => ({ isVisible: async () => false }),
+        };
+      },
+    } as unknown as Page;
+
+    await worker1.callSubmitPrompt(page1, {
+      prompt: "Hello Claude",
+      onChunk: () => {},
+    });
+    expect(trialCount).toBe(2);
+    expect(cdpDispatched).toBeGreaterThanOrEqual(3);
+
+    // Case 2: rp_3cc7bdf5 — click thành công, composer trống và userMessage tăng dù stopButton chưa kịp hiện
+    const worker2 = new TestableClaudeWorker();
+    let clicked = false;
+    const page2 = {
+      waitForTimeout: async () => {},
+      locator: (selector: string) => {
+        if (selector === CLAUDE_SELECTORS.composer) {
+          const loc = {
+            isVisible: async () => true,
+            textContent: async () => (clicked ? "" : "Prompt sent"),
+          };
+          return { count: async () => 1, nth: () => loc };
+        }
+        if (selector === CLAUDE_SELECTORS.sendButton) {
+          const sendLoc = {
+            isVisible: async () => true,
+            isEnabled: async () => true,
+            click: async (opts?: { trial?: boolean }) => {
+              if (!opts?.trial) clicked = true;
+            },
+          };
+          return { count: async () => 1, nth: () => sendLoc };
+        }
+        if (selector === CLAUDE_SELECTORS.userMessage) {
+          return { count: async () => (clicked ? 2 : 1) };
+        }
+        return {
+          count: async () => 0,
+          first: () => ({ isVisible: async () => false }),
+        };
+      },
+    } as unknown as Page;
+
+    await worker2.callSubmitPrompt(page2, {
+      prompt: "Prompt sent",
+      onChunk: () => {},
+    });
+    expect(clicked).toBe(true);
+
+    // Case 3: CDP fallback thất bại -> fallback phím Enter trong composer gửi thành công
+    const worker3 = new TestableClaudeWorker();
+    let enterPressed = false;
+    const page3 = {
+      waitForTimeout: async () => {},
+      context: () => ({}),
+      locator: (selector: string) => {
+        if (selector === CLAUDE_SELECTORS.stopButton) {
+          return {
+            count: async () => (enterPressed ? 1 : 0),
+            nth: () => ({ isVisible: async () => enterPressed }),
+          };
+        }
+        if (selector === CLAUDE_SELECTORS.composer) {
+          const loc = {
+            isVisible: async () => true,
+            textContent: async () => (enterPressed ? "" : "Prompt Enter"),
+            focus: async () => {},
+            press: async (key: string) => {
+              if (key === "Enter") enterPressed = true;
+            },
+          };
+          return { count: async () => 1, nth: () => loc };
+        }
+        if (selector === CLAUDE_SELECTORS.sendButton) {
+          const sendLoc = {
+            isVisible: async () => true,
+            isEnabled: async () => true,
+            click: async () => {
+              throw timeoutErr();
+            },
+          };
+          return { count: async () => 1, nth: () => sendLoc };
+        }
+        if (selector === CLAUDE_SELECTORS.userMessage) {
+          return { count: async () => (enterPressed ? 1 : 0) };
+        }
+        return {
+          count: async () => 0,
+          first: () => ({ isVisible: async () => false }),
+        };
+      },
+    } as unknown as Page;
+
+    await worker3.callSubmitPrompt(page3, {
+      prompt: "Prompt Enter",
+      onChunk: () => {},
+    });
+    expect(enterPressed).toBe(true);
+  });
+
+  test("ClaudeBrowserWorker.submitPrompt không bị treo bởi persistent StreamTimeline request mở sẵn hoặc phát sinh trước khi bấm Send", async () => {
+    class TestableClaudeStreamWorker extends ClaudeBrowserWorker {
+      public async callInit(
+        page: Page,
+        options: Parameters<ClaudeBrowserWorker["initializeTurnState"]>[1],
+      ) {
+        return this.initializeTurnState(page, options);
+      }
+
+      public async callCleanup(
+        page: Page,
+        options: Parameters<ClaudeBrowserWorker["cleanupTurnState"]>[1],
+      ) {
+        return this.cleanupTurnState(page, options);
+      }
+
+      public async callSubmitPrompt(
+        page: Page,
+        options: Parameters<ClaudeBrowserWorker["submitPrompt"]>[1],
+      ) {
+        return this.submitPrompt(page, options);
+      }
+    }
+
+    const worker = new TestableClaudeStreamWorker();
+    const listeners = new Map<string, Set<(req: unknown) => void>>();
+    let sentClicked = false;
+    let pollStep = 0;
+
+    const fakePage = {
+      on: (event: string, fn: (req: unknown) => void) => {
+        if (!listeners.has(event)) listeners.set(event, new Set());
+        listeners.get(event)!.add(fn);
+      },
+      off: (event: string, fn: (req: unknown) => void) => {
+        listeners.get(event)?.delete(fn);
+      },
+      waitForTimeout: async () => {
+        pollStep += 1;
+        // Giả lập thêm một background StreamTimeline bắn ngay trong lúc chuẩn bị trước khi click
+        if (pollStep === 1 && !sentClicked) {
+          emitRequest("https://claude.ai/claudeai-rpc/anthropic.bard.api.v1alpha.ConversationService/StreamTimeline?retry=1");
+        }
+      },
+      locator: (selector: string) => {
+        if (selector === CLAUDE_SELECTORS.composer) {
+          const loc = {
+            isVisible: async () => true,
+            textContent: async () => (sentClicked ? "" : "Prompt Pro"),
+          };
+          return { count: async () => 1, nth: () => loc };
+        }
+        if (selector === CLAUDE_SELECTORS.sendButton) {
+          const sendLoc = {
+            isVisible: async () => true,
+            isEnabled: async () => true,
+            click: async (opts?: { trial?: boolean }) => {
+              if (!opts?.trial) {
+                sentClicked = true;
+              }
+            },
+          };
+          return { count: async () => 1, nth: () => sendLoc };
+        }
+        if (selector === CLAUDE_SELECTORS.userMessage) {
+          return { count: async () => (sentClicked ? 1 : 0) };
+        }
+        return {
+          count: async () => 0,
+          first: () => ({ isVisible: async () => false }),
+        };
+      },
+    } as unknown as Page;
+
+    const emitRequest = (url: string) => {
+      for (const fn of listeners.get("request") ?? []) {
+        fn({ url: () => url, method: () => "POST" });
+      }
+    };
+
+    const runOptions = { prompt: "Prompt Pro", onChunk: () => {} };
+    await worker.callInit(fakePage, runOptions);
+    try {
+      // Giả lập persistent StreamTimeline mở sẵn từ trước khi submitPrompt (không bắn requestfinished)
+      emitRequest(
+        "https://claude.ai/claudeai-rpc/anthropic.bard.api.v1alpha.ConversationService/StreamTimeline",
+      );
+
+      await worker.callSubmitPrompt(fakePage, runOptions);
+      expect(sentClicked).toBe(true);
+    } finally {
+      await worker.callCleanup(fakePage, runOptions);
+    }
+  });
+
+  test("ClaudeDomObserver.applyStatus hoàn tất sau 4 chu kỳ ổn định dù persistent stream (networkInFlight=true) chưa đóng, nhưng giữ chờ nếu thiếu </webResponse>", () => {
+    const observer = new ClaudeDomObserver();
+    const state = observer.createRuntimeState();
+    const baseline = {
+      assistantCount: 0,
+      userCount: 1,
+      initialLatestText: "",
+      previousLatestText: "",
+      hasSeenGenerating: false,
+      stableCount: 0,
+    };
+
+    const makeStatus = (html: string, text: string, singleCodeBlockText: string | null = null) => ({
+      url: "https://claude.ai/chat/1",
+      isGenerating: false,
+      isStreamingAttr: false,
+      hasNewResponse: true,
+      turnStatusText: "",
+      hasCopyControl: true,
+      rawHtml: html,
+      rawText: text,
+      singleCodeBlockText,
+      lightweightLength: text.length,
+      detectedWebError: "",
+      hasCloudflareChallenge: false,
+    });
+
+    // Lần đầu nhận text mới -> stableCycles = 0; 3 chu kỳ kế tiếp -> stableCycles = 1..3 -> chưa hoàn tất
+    const completeHtml = "<pre><code>&lt;webResponse&gt;Xong rồi&lt;/webResponse&gt;</code></pre>";
+    const completeText = "<webResponse>Xong rồi</webResponse>";
+    for (let stable = 0; stable <= 3; stable += 1) {
+      const obs = observer.applyStatus(
+        state,
+        baseline,
+        makeStatus(completeHtml, completeText, completeText),
+        true,
+      );
+      expect(obs.isCompleted).toBe(false);
+    }
+
+    // Chu kỳ ổn định thứ 4 (stableCycles === 4) -> hoàn tất dù networkInFlight vẫn true
+    const settled = observer.applyStatus(
+      state,
+      baseline,
+      makeStatus(completeHtml, completeText, completeText),
+      true,
+    );
+    expect(settled.isCompleted).toBe(true);
+
+    // Nếu thiếu </webResponse> -> vẫn không hoàn tất dù stableCycles >= 4
+    const unclosedState = observer.createRuntimeState();
+    const unclosedBaseline = { ...baseline };
+    const unclosedHtml = "<pre><code>&lt;webResponse&gt;Đang viết dở</code></pre>";
+    const unclosedText = "<webResponse>Đang viết dở";
+    for (let cycle = 1; cycle <= 6; cycle += 1) {
+      const obs = observer.applyStatus(
+        unclosedState,
+        unclosedBaseline,
+        makeStatus(unclosedHtml, unclosedText, unclosedText),
+        true,
+      );
+      expect(obs.isCompleted).toBe(false);
+    }
   });
 });

@@ -477,6 +477,15 @@ class BrowserControlServer {
           }
         }
       }
+      if (body.prewarmProfileId !== undefined) {
+        if (request.url !== "/v1/turn/end") {
+          throw new Error("prewarmProfileId is only valid for a turn end");
+        }
+        if (typeof body.prewarmProfileId !== "string"
+          || !/^[a-z0-9][a-z0-9-]{0,31}$/.test(body.prewarmProfileId.trim().toLowerCase())) {
+          throw new Error("prewarmProfileId is invalid");
+        }
+      }
       if (request.url === "/v1/turn/start") {
         const performanceEntry = this.beginPerformanceTurn(body);
         const acquisition = new AbortController();
@@ -558,7 +567,15 @@ class BrowserControlServer {
         return;
       } else {
         if (!['completed', 'failed', 'aborted'].includes(body.status)) throw new Error("turn status is invalid");
-        const endOptions = body.authenticationRequired === true ? { authenticationRequired: true } : undefined;
+        const prewarmProfileId = typeof body.prewarmProfileId === "string" && body.prewarmProfileId.trim()
+          ? body.prewarmProfileId.trim().toLowerCase()
+          : undefined;
+        const endOptions = (body.authenticationRequired === true || prewarmProfileId)
+          ? {
+              ...(body.authenticationRequired === true ? { authenticationRequired: true } : {}),
+              ...(prewarmProfileId ? { prewarmProfileId } : {}),
+            }
+          : undefined;
         const endArguments = [
           body.traceId,
           body.helperPid,

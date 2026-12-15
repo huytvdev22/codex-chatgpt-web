@@ -234,6 +234,7 @@ export async function releaseWebTurnSurface(options: {
   hasToolResults?: boolean;
   retainOverride?: boolean;
   authenticationRequired?: boolean;
+  prewarmProfileId?: string;
   abortSignal?: AbortSignal;
   ops?: Partial<WebRuntimeLifecycleOps>;
 }): Promise<void> {
@@ -299,6 +300,9 @@ export async function releaseWebTurnSurface(options: {
         retain: binding.retain ?? true,
         connectorBound: binding.connectorBound,
         ...(options.authenticationRequired === true ? { authenticationRequired: true } : {}),
+        ...(finalStatus === "completed" && options.prewarmProfileId
+          ? { prewarmProfileId: options.prewarmProfileId }
+          : {}),
         ...(binding.conversationId
           ? { conversationId: binding.conversationId }
           : {}),

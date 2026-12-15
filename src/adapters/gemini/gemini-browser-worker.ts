@@ -98,6 +98,7 @@ export class GeminiBrowserWorker extends BaseWebBrowserWorker<
     GeminiObserverRuntimeState
   >();
   private readonly retainedConversationIds = new WeakMap<Page, string>();
+  private readonly extractionSources = new WeakMap<Page, "clipboard" | "dom">();
   // Lưu theo key hội thoại thay vì WeakMap<Page> vì mỗi turn CDP tạo Page wrapper mới dù tái dùng tab.
   private readonly lastTurnCompletedAt = new Map<string, number>();
 
@@ -105,6 +106,7 @@ export class GeminiBrowserWorker extends BaseWebBrowserWorker<
     page: Page,
     _options: GeminiBrowserRunOptions,
   ): Promise<void> {
+    this.extractionSources.delete(page);
     this.runtimeStates.set(page, this.domObserver.createRuntimeState());
   }
 
@@ -113,6 +115,7 @@ export class GeminiBrowserWorker extends BaseWebBrowserWorker<
     _options: GeminiBrowserRunOptions,
   ): Promise<void> {
     this.runtimeStates.delete(page);
+    this.extractionSources.delete(page);
   }
 
   private async findVisibleLocator(
@@ -470,6 +473,7 @@ export class GeminiBrowserWorker extends BaseWebBrowserWorker<
       copied,
       domMarkdown,
     );
+    this.extractionSources.set(page, source);
 
     const state = this.runtimeStates.get(page);
     console.log(
@@ -538,6 +542,21 @@ export class GeminiBrowserWorker extends BaseWebBrowserWorker<
     }
     this.recordTurnCompletedAt(this.resolveCooldownKeys(options, resolved));
     return resolved;
+  }
+
+  protected override createResult(
+    result: BaseBrowserTurnResult,
+    _options?: GeminiBrowserRunOptions,
+    page?: Page,
+  ): GeminiTurnResult {
+    const responseSource = page ? this.extractionSources.get(page) : undefined;
+    if (page) {
+      this.extractionSources.delete(page);
+    }
+    return {
+      ...result,
+      ...(responseSource ? { responseSource } : {}),
+    };
   }
 
   protected override async stopGeneration(page: Page): Promise<boolean> {

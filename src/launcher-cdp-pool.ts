@@ -26,7 +26,7 @@ interface PoolEntry {
   closed: boolean;
 }
 
-const DEFAULT_IDLE_CLOSE_MS = 15_000;
+const DEFAULT_IDLE_CLOSE_MS = 300_000;
 
 function raceWithAbort<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
   if (!signal) return promise;

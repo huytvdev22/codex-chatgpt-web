@@ -168,8 +168,8 @@ export const TOOL_ERROR_FEEDBACK_PROMPT = `Bạn ơi, lệnh hoặc công cụ v
  * Hướng dẫn phục hồi chuyên biệt khi apply_patch không khớp dòng ngữ cảnh trên đĩa
  */
 export const APPLY_PATCH_ERROR_RECOVERY_HINT = `[LỖI ĐỐI CHIẾU apply_patch]: Patch vừa bị từ chối vì dòng ngữ cảnh (expected lines, số dòng trống, thụt lề hoặc ký tự đặc biệt) không khớp nội dung file thật trên đĩa.
-- TUYỆT ĐỐI KHÔNG gửi lại nguyên patch cũ hay đoán mò lại các dòng ngữ cảnh.
-- Hãy đọc lại chính xác vùng cần sửa trong file thật (dùng \`read_file\` hoặc \`exec_command\` với \`Get-Content -Encoding UTF8 -LiteralPath ...\` kèm đánh số dòng) để đối chiếu đúng từng ký tự/dòng trống, hoặc thu nhỏ phạm vi hunk trước khi gọi lại \`apply_patch\`.`;
+- Bạn giúp mình đừng gửi lại nguyên patch cũ hay đoán lại dòng ngữ cảnh nhé.
+- Nhờ bạn đọc lại chính xác vùng cần sửa trong file thật (dùng \`read_file\` hoặc \`exec_command\` với \`Get-Content -Encoding UTF8 -LiteralPath ...\` kèm đánh số dòng) để đối chiếu đúng từng ký tự/dòng trống, hoặc thu nhỏ phạm vi hunk trước khi gọi lại \`apply_patch\`.`;
 
 /**
  * Tạo prompt nhắc nội bộ khi model web vừa lặp lại đúng công cụ + tham số vừa thất bại ở lượt trước.
@@ -384,6 +384,21 @@ Tuyệt đối không xuất lại cặp thẻ \`<proposed_plan>...</proposed_pl
 
 <webResponse>
 ... chỉ đặt các khối <tool_call> / <custom_tool_call name="apply_patch"> hoàn chỉnh, HOẶC nội dung câu trả lời Markdown cuối cùng ...
+</webResponse>
+`;
+  }
+
+  if (
+    options.code === "INVALID_PATCH_GRAMMAR" &&
+    options.message.includes("gộp nhiều dòng diff")
+  ) {
+    return `Bạn ơi, phần patch bạn vừa gửi bị giao diện web gộp mất xuống dòng ở đoạn chứa cặp dấu \`$\` (\`\${...}\`) nên máy mình chưa chạy được (chưa có file nào bị sửa):
+- Chi tiết: [${options.code}] ${options.message}
+
+Bạn giúp mình chia nhỏ \`apply_patch\` thành các hunk ngắn hơn (hoặc tránh đặt hai dòng chứa \`\${...}\` sát nhau trong cùng một hunk) rồi gửi lại trong 1 codeblock nhé:
+
+<webResponse>
+... khối <custom_tool_call name="apply_patch"> đã tách gọn ...
 </webResponse>
 `;
   }

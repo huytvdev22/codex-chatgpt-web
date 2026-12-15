@@ -324,3 +324,39 @@ test("verifyFreshTextSurfaceDetailed returns allowlisted diagnostic reasons", as
     { ready: false, reason: "aborted" },
   );
 });
+
+test("skipAuthProbe skips probeAuthentication but still enforces URL and DOM checks", async () => {
+  const f = fixture("chatgpt");
+  let authProbeCalls = 0;
+  f.provider.probeAuthentication = async () => {
+    authProbeCalls++;
+    return f.state.auth;
+  };
+  assert.equal(
+    await verifyFreshTextSurface(f.provider, f.contents, f.identity, { skipAuthProbe: true }),
+    true,
+  );
+  assert.equal(authProbeCalls, 0);
+  assert.equal(f.state.evaluations, 1);
+
+  const missing = fixture("chatgpt");
+  missing.provider.probeAuthentication = async () => {
+    throw new Error("should not call auth probe");
+  };
+  missing.state.result = { url: missing.state.url, ready: false, reason: "composer_missing" };
+  assert.deepEqual(
+    await verifyFreshTextSurfaceDetailed(missing.provider, missing.contents, missing.identity, {
+      skipAuthProbe: true,
+    }),
+    { ready: false, reason: "composer_missing" },
+  );
+
+  const drifted = fixture("chatgpt");
+  drifted.state.result = { url: "https://chatgpt.com/c/other", ready: true };
+  assert.deepEqual(
+    await verifyFreshTextSurfaceDetailed(drifted.provider, drifted.contents, drifted.identity, {
+      skipAuthProbe: true,
+    }),
+    { ready: false, reason: "url_drifted" },
+  );
+});

@@ -33,7 +33,10 @@ curl -sf http://127.0.0.1:17841/healthz
   ```sh
   CODEX_WEB_TURN_TRACE=1 npm run launcher:start
   ```
-  *(Hoặc `CODEX_WEB_TURN_TRACE=1 bun run launcher` ở chế độ dev; chạy nền rồi chờ `curl -sf http://127.0.0.1:17841/healthz` trả `status: "ok"`).*
+  *(Lưu ý: `bun run launcher` / `bun run launcher:dev` chạy `launcher/scripts/dev.cjs` kèm `--dev-profile` sang `~/.codex-chatgpt-web-dev` chứ **không** dùng session production tại `~/.codex-m365-copilot`. Khi vừa sửa code và cần chạy lại trên session đã đăng nhập thật:)*
+  1. Đọc `pid` cũ từ `~/.codex-m365-copilot/runtime/launcher-browser.json`, gửi `SIGTERM` và đợi tiến trình cũ + cổng `127.0.0.1:17841` tắt hẳn.
+  2. Build lại helper và renderer/electron: `bun run scripts/build-browser-helper.ts && bun run --cwd launcher build`, rồi khởi chạy `bun run --cwd launcher start` (thêm `CODEX_WEB_TURN_TRACE=1` nếu cần Turn Trace).
+  3. Xác nhận `launcher-browser.json` đã đổi sang `pid` mới đang sống và `curl -sf http://127.0.0.1:17841/healthz` trả `status: "ok"`.
 - Đảm bảo cửa sổ Electron Launcher đã mở và phiên đăng nhập M365 Copilot / Google AI Studio đang hoạt động.
 - **Lưu ý về `doctor`:** Khi chạy `bun run doctor -- --json` từ shell bên ngoài Launcher, mục `browser-host` có thể báo lỗi giả do không có descriptor/token nội bộ của Launcher. Luôn xác minh thực tế bằng `GET /healthz`, `GET /v1/models` và chạy `codex exec`.
 
