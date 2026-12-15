@@ -31,6 +31,7 @@ function providerDisplayName(providerId: string): string {
   if (providerId === "gemini") return "Gemini Web";
   if (providerId === "chatgpt") return "ChatGPT Web";
   if (providerId === "duck-ai") return "Duck.ai";
+  if (providerId === "claude") return "Claude Web";
   return providerId;
 }
 

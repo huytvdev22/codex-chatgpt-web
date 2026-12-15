@@ -14,6 +14,7 @@ const targets = {
   gemini: "https://gemini.google.com/app",
   "ai-studio": "https://aistudio.google.com/prompts/new_chat?model=gemini-4-hydrogen",
   "duck-ai": "https://duck.ai/",
+  claude: "https://claude.ai/new",
 };
 
 function fixture(providerId = "chatgpt") {

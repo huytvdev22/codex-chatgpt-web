@@ -65,6 +65,10 @@ export const CHROME_COOKIE_ROOT_DOMAINS_BY_PROVIDER: Record<string, readonly str
     "oaistatic.com",
     "oaiusercontent.com",
   ],
+  claude: [
+    "claude.ai",
+    "anthropic.com",
+  ],
 };
 
 export function resolveChromeCookieRootDomains(providerId?: string): readonly string[] {
@@ -183,6 +187,18 @@ export function isInteractiveExternalLoginUrl(rawUrl: string, providerId?: strin
       || parsed.hostname === "auth0.openai.com"
       || /^\/auth(?:\/|$)/i.test(parsed.pathname);
   }
+  if (normalizedProvider === "claude") {
+    if (parsed.hostname === "challenges.cloudflare.com" || parsed.hostname === "appleid.apple.com") {
+      return true;
+    }
+    if (parsed.hostname === "claude.ai" || parsed.hostname.endsWith(".claude.ai")) {
+      return /^\/(?:login|auth|oauth|magic-link)(?:\/|$)/i.test(parsed.pathname);
+    }
+    if (parsed.hostname === "accounts.google.com") {
+      return !isGoogleAuthTransitionUrl(rawUrl);
+    }
+    return false;
+  }
   const googleAuthHosts = new Set([
     "accounts.google.com",
     "accounts.youtube.com",
@@ -203,7 +219,11 @@ async function probeExtractedPageSignedInDom(
 ): Promise<boolean | null> {
   if (!page || typeof page.evaluate !== "function") return null;
   const normalizedProvider = providerId?.trim().toLowerCase() || "ai-studio";
-  if (normalizedProvider !== "gemini" && normalizedProvider !== "ai-studio") {
+  if (
+    normalizedProvider !== "gemini" &&
+    normalizedProvider !== "ai-studio" &&
+    normalizedProvider !== "claude"
+  ) {
     return null;
   }
   try {
@@ -247,6 +267,34 @@ async function probeExtractedPageSignedInDom(
         );
         if (signInButton && !composer) return false;
         if (composer) return true;
+        return null;
+      }
+
+      if (prov === "claude") {
+        const hasChallenge = Boolean(
+          document.querySelector(
+            'iframe[src*="challenges.cloudflare.com"], #challenge-running, .cf-turnstile',
+          ) || (document.title || "").toLowerCase().includes("just a moment"),
+        );
+        if (hasChallenge) return false;
+        const userMenu = Boolean(
+          document.querySelector('button[data-testid="user-menu-button"]'),
+        );
+        const composer = Boolean(
+          document.querySelector(
+            '[data-testid="chat-input"][contenteditable="true"], [data-testid="chat-input"][role="textbox"]',
+          ),
+        );
+        const loginControl = Boolean(
+          document.querySelector('a[href*="/login"], button[data-testid="login-button"]') ||
+            Array.from(document.querySelectorAll("a, button")).some((el) =>
+              /^(?:log in|sign in|sign up|continue with google|continue with email)$/i.test(
+                (el.textContent || "").trim(),
+              ),
+            ),
+        );
+        if (loginControl && !userMenu && !composer) return false;
+        if (userMenu || composer) return true;
         return null;
       }
 
@@ -480,7 +528,12 @@ export async function extractChromeProfileSession(options: {
       })();
       authenticated = onTargetOrigin && !isInteractiveExternalLoginUrl(finalUrl, options.providerId);
       const normalizedProvider = options.providerId?.trim().toLowerCase() || "ai-studio";
-      if (authenticated && (normalizedProvider === "gemini" || normalizedProvider === "ai-studio")) {
+      if (
+        authenticated &&
+        (normalizedProvider === "gemini" ||
+          normalizedProvider === "ai-studio" ||
+          normalizedProvider === "claude")
+      ) {
         const domSignedIn = await probeExtractedPageSignedInDom(activePage, options.providerId);
         if (domSignedIn === false) {
           authenticated = false;

@@ -6,7 +6,7 @@ const SIDEBAR_MAX_WIDTH = 420;
 const SESSION_REFRESH_REMINDER_INTERVAL_MS = 48 * 60 * 60 * 1000;
 const DEFAULT_PROVIDER_PROFILE_ID = "default";
 const PROFILE_ID_PATTERN = /^[a-z0-9][a-z0-9-]{0,31}$/;
-const AUTO_SWITCH_PROVIDERS = ["ai-studio", "gemini", "chatgpt"];
+const AUTO_SWITCH_PROVIDERS = ["ai-studio", "gemini", "chatgpt", "claude"];
 const AUTO_SWITCH_PROVIDER_SET = new Set(AUTO_SWITCH_PROVIDERS);
 
 function sanitizeAutoSwitchProviders(rawValue) {
@@ -67,6 +67,10 @@ function cloneDefaultProviderProfiles() {
       profiles: [{ id: DEFAULT_PROVIDER_PROFILE_ID, name: "Default", authenticated: false }],
     },
     chatgpt: {
+      activeProfileId: DEFAULT_PROVIDER_PROFILE_ID,
+      profiles: [{ id: DEFAULT_PROVIDER_PROFILE_ID, name: "Default", authenticated: false }],
+    },
+    claude: {
       activeProfileId: DEFAULT_PROVIDER_PROFILE_ID,
       profiles: [{ id: DEFAULT_PROVIDER_PROFILE_ID, name: "Default", authenticated: false }],
     },

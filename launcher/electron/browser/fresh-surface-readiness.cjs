@@ -27,6 +27,13 @@ const FRESH_TEXT_TARGETS = Object.freeze({
     composer: 'form textarea[aria-label="Ask anything privately"], form textarea',
     occupied: 'button[aria-label="Copy to clipboard"], button[aria-label*="Stop" i]',
   },
+  claude: {
+    origin: "https://claude.ai",
+    path: "/new",
+    composer: '[data-testid="chat-input"][contenteditable="true"], [data-testid="chat-input"][role="textbox"]',
+    occupied: '[data-testid="assistant-message"], [data-testid="user-message"], [data-is-streaming="true"], button[aria-label*="Stop" i]',
+    accountEvidence: "profileMenu",
+  },
 });
 
 function resolveFreshTextTarget(providerId, rawUrl) {

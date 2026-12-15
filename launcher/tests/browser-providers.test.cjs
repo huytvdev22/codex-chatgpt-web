@@ -276,7 +276,7 @@ test("AiStudioBrowserProvider & createDefaultProviderRegistry support multi-prov
   const { createDefaultProviderRegistry } = require("../electron/browser/browser-host.cjs");
 
   const registry = createDefaultProviderRegistry();
-  assert.deepEqual(registry.listIds(), ["m365", "ai-studio", "gemini", "chatgpt", "duck-ai"]);
+  assert.deepEqual(registry.listIds(), ["m365", "ai-studio", "gemini", "chatgpt", "duck-ai", "claude"]);
 
   const provider = new AiStudioBrowserProvider();
   const sampleId = "1f4VKkbKG5PxctRMKVZN4bR3TRBcc1ROb";
@@ -327,6 +327,7 @@ test("AiStudioBrowserProvider & createDefaultProviderRegistry support multi-prov
   assert.equal(devRegistry.get("gemini").partition, "persist:codex-web-gpt-dev-gemini");
   assert.equal(devRegistry.get("chatgpt").partition, "persist:codex-web-gpt-dev-chatgpt");
   assert.equal(devRegistry.get("duck-ai").partition, "persist:codex-web-gpt-dev-duck-ai");
+  assert.equal(devRegistry.get("claude").partition, "persist:codex-web-gpt-dev-claude");
   assert.equal(provider.maxSurfaces, 8);
   assert.equal(provider.supportsExternalChromeLogin(), true);
 });
@@ -976,5 +977,99 @@ test("GeminiBrowserProvider.onPrimarySessionCreated đồng bộ Sec-CH-UA và p
   assert.equal(headerListeners.length, 1);
   assert.equal(registeredPreloads.length, 1);
   assert.equal(registeredPreloads[0].id, CLIENT_HINTS_PRELOAD_ID);
+});
+
+test("ClaudeBrowserProvider hỗ trợ /chat/{uuid}, multi-profile partition, client hints và auth cookies", async () => {
+  const {
+    CLAUDE_CHAT_URL,
+    CLAUDE_ORIGIN,
+    CLAUDE_PARTITION,
+    ClaudeBrowserProvider,
+    hasClaudeAuthSessionCookies,
+  } = require("../electron/browser/providers/claude/claude-browser-provider.cjs");
+  const {
+    bindClaudeTurnContents,
+    isInteractiveClaudeAuthUrl,
+  } = require("../electron/browser/providers/claude/claude-turn-surface.cjs");
+
+  const provider = new ClaudeBrowserProvider();
+  const sampleId = "9b25a984-ac0f-43c3-b25d-474dee13e029";
+
+  assert.equal(provider.id, "claude");
+  assert.equal(provider.homeUrl, CLAUDE_CHAT_URL);
+  assert.equal(provider.origin, CLAUDE_ORIGIN);
+  assert.equal(provider.partition, CLAUDE_PARTITION);
+  assert.equal(provider.partitionForProfile("default"), CLAUDE_PARTITION);
+  assert.equal(provider.partitionForProfile("work"), `${CLAUDE_PARTITION}-work`);
+  assert.equal(provider.supportsExternalChromeLogin(), true);
+  assert.equal(provider.isProfileSupported(), true);
+
+  assert.equal(provider.normalizeConversationId(sampleId), sampleId);
+  assert.equal(provider.normalizeConversationId("new"), null);
+  assert.equal(provider.parseConversationId(`https://claude.ai/chat/${sampleId}`), sampleId);
+  assert.equal(provider.parseConversationId(`https://evil.example.com/chat/${sampleId}`), null);
+  assert.equal(provider.conversationUrl(sampleId), `https://claude.ai/chat/${sampleId}`);
+  assert.equal(provider.isAllowedNavigation(`https://claude.ai/chat/${sampleId}`), true);
+  assert.equal(provider.isAllowedNavigation("https://evil.example.com"), false);
+
+  assert.equal(isInteractiveClaudeAuthUrl("https://claude.ai/login"), true);
+  assert.equal(isInteractiveClaudeAuthUrl("https://challenges.cloudflare.com/turnstile"), true);
+  assert.equal(isInteractiveClaudeAuthUrl("https://claude.ai/new"), false);
+
+  assert.equal(hasClaudeAuthSessionCookies([{ name: "sessionKey", value: "sk-ant-sid01-test" }]), true);
+  assert.equal(hasClaudeAuthSessionCookies([{ name: "other", value: "1" }]), false);
+
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "claude-bind-"));
+  try {
+    const storeProvider = new ClaudeBrowserProvider({
+      descriptorPath: path.join(root, "launcher-browser.json"),
+    });
+    const listeners = new Map();
+    let currentUrl = CLAUDE_CHAT_URL;
+    const fakeContents = {
+      setWindowOpenHandler() {},
+      on(event, handler) {
+        listeners.set(event, handler);
+      },
+      getURL: () => currentUrl,
+      isDestroyed: () => false,
+      isLoadingMainFrame: () => false,
+      executeJavaScript: async () => undefined,
+    };
+    const conversationKey = "c".repeat(64);
+    const tab = {
+      id: "tab-claude-1",
+      traceId: "trace-claude-1",
+      provider: "claude",
+      profileId: "default",
+      conversationKey,
+      conversationId: null,
+      connectorBound: false,
+      initializingSurface: true,
+      url: currentUrl,
+      view: { webContents: fakeContents },
+    };
+    const host = {
+      providerRegistry: new Map([["claude", storeProvider]]),
+      window: { isVisible: () => false },
+      snapshot: () => ({}),
+      publishState() {},
+      syncViewVisibility() {},
+      syncPowerSaveBlocker() {},
+      removeTurnTab() {},
+      logger: { info() {}, warn() {}, error() {} },
+    };
+
+    bindClaudeTurnContents(host, tab);
+
+    currentUrl = `https://claude.ai/chat/${sampleId}`;
+    listeners.get("did-navigate-in-page")({}, currentUrl, true);
+
+    assert.equal(tab.conversationId, sampleId);
+    assert.equal(tab.connectorBound, true);
+    assert.equal(storeProvider.conversationId(conversationKey, "default"), sampleId);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
 });
 

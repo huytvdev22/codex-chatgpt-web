@@ -54,6 +54,7 @@ function formatProviderName(providerId: string): string {
   if (providerId === "ai-studio") return "Google AI Studio";
   if (providerId === "gemini") return "Gemini";
   if (providerId === "chatgpt") return "ChatGPT";
+  if (providerId === "claude") return "Claude";
   return providerId;
 }
 

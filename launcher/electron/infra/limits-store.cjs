@@ -212,7 +212,7 @@ function buildOfflineLimitsSnapshot(filePath, providersList = []) {
   }
 
   if (normalizedProviders.length === 0) {
-    for (const runtimeId of ["m365-copilot", "ai-studio", "gemini", "chatgpt"]) {
+    for (const runtimeId of ["m365-copilot", "ai-studio", "gemini", "chatgpt", "claude"]) {
       normalizedProviders.push({
         runtimeId,
         profiles: [{ id: "default", name: "Default", isActive: true, authenticated: false }],

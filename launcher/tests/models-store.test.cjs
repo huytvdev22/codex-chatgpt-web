@@ -14,7 +14,7 @@ test("launcher models store manages models.json offline and prevents disabling t
   try {
     const store = createModelsStore(file, () => null);
     const initial = await store.getSnapshot();
-    assert.equal(initial.totalEnabledCount, 19);
+    assert.equal(initial.totalEnabledCount, 23);
 
     const afterEdit = await store.updateOverride("chatgpt/gpt-6", {
       displayName: "GPT-6 Offline Custom",
@@ -35,6 +35,7 @@ test("launcher models store manages models.json offline and prevents disabling t
     await store.toggleProvider("ai-studio", false);
     await store.toggleProvider("gemini", false);
     await store.toggleProvider("duck-ai", false);
+    await store.toggleProvider("claude", false);
     await store.updateOverride("chatgpt/auto", { enabled: false });
     await store.updateOverride("chatgpt/gpt-6", { enabled: false });
     await store.updateOverride("chatgpt/gpt-5.6-sol", { enabled: false });

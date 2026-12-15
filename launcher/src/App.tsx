@@ -1826,11 +1826,12 @@ function SettingsSurface({
                 { id: "ai-studio", label: "Google AI Studio" },
                 { id: "gemini", label: "Gemini" },
                 { id: "chatgpt", label: "ChatGPT" },
+                { id: "claude", label: "Claude" },
               ] as const
             ).map((entry) => {
               const selectedProviders = Array.isArray(snapshot.state.autoSwitchProviders)
                 ? snapshot.state.autoSwitchProviders
-                : ["ai-studio", "gemini", "chatgpt"];
+                : ["ai-studio", "gemini", "chatgpt", "claude"];
               const active = selectedProviders.includes(entry.id);
               return (
                 <button
@@ -1869,11 +1870,12 @@ function SettingsSurface({
                 { id: "ai-studio", label: "Google AI Studio" },
                 { id: "gemini", label: "Gemini" },
                 { id: "chatgpt", label: "ChatGPT" },
+                { id: "claude", label: "Claude" },
               ] as const
             ).map((entry) => {
               const selectedProviders = Array.isArray(snapshot.state.loadBalanceProviders)
                 ? snapshot.state.loadBalanceProviders
-                : ["ai-studio", "gemini", "chatgpt"];
+                : ["ai-studio", "gemini", "chatgpt", "claude"];
               const active = selectedProviders.includes(entry.id);
               return (
                 <button

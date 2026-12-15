@@ -54,6 +54,7 @@ const MAX_CONVERSATION_CACHE = 256;
 
 const PROVIDER_ASSISTANT_NAMES: Record<string, string> = {
   chatgpt: "ChatGPT",
+  claude: "Claude",
   gemini: "Gemini",
   "ai-studio": "Gemini",
   "m365-copilot": "M365",

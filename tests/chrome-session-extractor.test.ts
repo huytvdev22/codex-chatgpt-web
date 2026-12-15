@@ -217,4 +217,18 @@ describe("chrome-session-extractor", () => {
     expect(isInteractiveExternalLoginUrl("https://accounts.google.com/InteractiveLogin", "ai-studio")).toBe(true);
     expect(isInteractiveExternalLoginUrl("https://accounts.google.com/ServiceLogin", "gemini")).toBe(true);
   });
+
+  test("hỗ trợ allowlist domain và phân biệt auth URL cho Claude Web", () => {
+    const claudeDomains = resolveChromeCookieRootDomains("claude");
+    expect(claudeDomains).toEqual(["claude.ai", "anthropic.com"]);
+    expect(isAllowedChromeSessionHost("claude.ai", claudeDomains)).toBe(true);
+    expect(isAllowedChromeSessionHost(".anthropic.com", claudeDomains)).toBe(true);
+    expect(isAllowedChromeSessionHost("chatgpt.com", claudeDomains)).toBe(false);
+
+    expect(isInteractiveExternalLoginUrl("https://claude.ai/login", "claude")).toBe(true);
+    expect(isInteractiveExternalLoginUrl("https://challenges.cloudflare.com/turnstile", "claude")).toBe(true);
+    expect(isInteractiveExternalLoginUrl("https://accounts.google.com/v3/signin/accountchooser", "claude")).toBe(true);
+    expect(isInteractiveExternalLoginUrl("https://accounts.google.com/ServiceLogin?passive=true", "claude")).toBe(false);
+    expect(isInteractiveExternalLoginUrl("https://claude.ai/new", "claude")).toBe(false);
+  });
 });
