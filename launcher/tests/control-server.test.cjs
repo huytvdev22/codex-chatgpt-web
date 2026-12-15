@@ -602,3 +602,51 @@ test("browser control server /v1/session/refresh kiểm tra auth, tham số và 
     await server.close();
   }
 });
+
+test("browser control server /v1/turn/end xác thực và chuyển tiếp prewarmProfileId", async () => {
+  const endCalls = [];
+  const server = await new BrowserControlServer({
+    logger: { info() {}, warn() {} },
+    getPreferences: () => ({ showBrowserDuringTurns: false }),
+    getBrowserHost: () => ({
+      provider: "chatgpt",
+      providerRegistry: {
+        defaultId: () => "m365",
+        has: (id) => id === "chatgpt",
+        get: () => ({ isAcceptableControlConversationId: () => true }),
+      },
+      endTurn: async (...args) => {
+        endCalls.push(args);
+        return { cancelledByUser: false };
+      },
+    }),
+  }).start();
+  const { endpoint, token } = server.descriptor();
+  const postEnd = (body, path = "/v1/turn/end") => fetch(`${endpoint}${path}`, {
+    method: "POST",
+    headers: {
+      authorization: `Bearer ${token}`,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify({
+      traceId: "abcdef123456",
+      helperPid: process.pid,
+      provider: "chatgpt",
+      status: "completed",
+      retain: true,
+      ...body,
+    }),
+  });
+  try {
+    assert.equal((await postEnd({ prewarmProfileId: "INVALID!" })).status, 400);
+    assert.equal((await postEnd({ prewarmProfileId: "p2" }, "/v1/turn/start")).status, 400);
+
+    const res = await postEnd({ conversationId: "conv-1", prewarmProfileId: "P2" });
+    assert.equal(res.status, 200);
+    await res.json();
+    assert.equal(endCalls.length, 1);
+    assert.deepEqual(endCalls[0].slice(7), ["conv-1", { prewarmProfileId: "p2" }]);
+  } finally {
+    await server.close();
+  }
+});

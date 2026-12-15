@@ -2247,6 +2247,32 @@ describe("Profile Failover & Passive Quota Cooldown", () => {
       });
       expect(geminiRes.profileId).toBe("g1");
       expect(geminiRes.loadBalanced).toBeFalsy();
+
+      // 5. peekNextPrewarmProfile dự đoán profile kế tiếp khi bật load balance mà không đổi trạng thái round-robin
+      // Khi p3 vượt qua 10 turns của p5, lượt tiếp theo sẽ xoay sang p5
+      for (let i = 0; i < 10; i += 1) {
+        cycleStore.recordTurnUsage({
+          providerId: "ai-studio",
+          profileId: "p3",
+          modelSlug: "gemini-4-hydrogen",
+          tokensUsed: 1000,
+          nowMs,
+        });
+      }
+      const nextPrewarmForP3 = coordinator.peekNextPrewarmProfile({
+        providerId: "ai-studio",
+        modelId: "gemini-4-hydrogen",
+        currentProfileId: "p3",
+        nowMs,
+      });
+      expect(nextPrewarmForP3).toBe("p5");
+      const nextPrewarmAgain = coordinator.peekNextPrewarmProfile({
+        providerId: "ai-studio",
+        modelId: "gemini-4-hydrogen",
+        currentProfileId: "p3",
+        nowMs,
+      });
+      expect(nextPrewarmAgain).toBe("p5");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

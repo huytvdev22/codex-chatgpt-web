@@ -171,7 +171,7 @@ export class ChatGptCapabilityPicker {
     }
 
     try {
-      await this.openPicker(page, trigger, 2_000, options?.signal);
+      await this.openPicker(page, trigger, 800, options?.signal);
 
       const modelOutcome = await this.ensureModelSelected(page, target);
       const effortAdjusted = modelOutcome.selected
@@ -640,7 +640,7 @@ export class ChatGptCapabilityPicker {
     if (actualTrigger && !(await this.isLocatorDisabled(actualTrigger))) {
       const activeMenu = page.locator(CHATGPT_SELECTORS.openPickerMenu).last();
       if (!(await activeMenu.isVisible().catch(() => false))) {
-        await this.openPicker(page, actualTrigger, 2_000);
+        await this.openPicker(page, actualTrigger, 800);
       }
       const verified = await activeMenu.evaluate(
         (element, { selector, expected }) => {
@@ -686,7 +686,7 @@ export class ChatGptCapabilityPicker {
         return true;
       }
       if (!trigger) return false;
-      await this.openPicker(page, trigger, 2_500, context.signal);
+      await this.openPicker(page, trigger, 800, context.signal);
       if (!(await menu.isVisible().catch(() => false))) {
         return false;
       }
@@ -788,7 +788,7 @@ export class ChatGptCapabilityPicker {
       const reopenedTrigger = await this.findVisibleTrigger(page);
       if (reopenedTrigger) {
         context.signal?.throwIfAborted();
-        await this.openPicker(page, reopenedTrigger, 2_500, context.signal);
+        await this.openPicker(page, reopenedTrigger, 800, context.signal);
       }
     }
 

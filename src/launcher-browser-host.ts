@@ -557,6 +557,7 @@ export type LauncherTurnActivity =
       connectorBound?: boolean;
       conversationId?: string;
       authenticationRequired?: boolean;
+      prewarmProfileId?: string;
       provider?: string;
       performance?: {
         modelId?: string;

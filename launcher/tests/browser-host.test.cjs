@@ -3938,3 +3938,413 @@ test("TurnTabManager.initializeTurnTab phát hiện Gemini Guest DOM qua probeAu
   assert.equal(tab.authenticationRequired, false);
   assert.equal(tab.initializingSurface, false);
 });
+
+test("DuckAiBrowserProvider không cần authenticatedByProvider để resolveFreshIdentity", () => {
+  const { DuckAiBrowserProvider } = require("../electron/browser/providers/duck-ai/duck-ai-browser-provider.cjs");
+  const { TurnTabManager } = require("../electron/browser/turn-tab-manager.cjs");
+  const duckProvider = new DuckAiBrowserProvider();
+  assert.equal(duckProvider.requiresAuthentication(), false);
+
+  const fakeHost = {
+    provider: "duck-ai",
+    authenticatedByProvider: { "duck-ai": false },
+    backgroundWorkerHost: { ensureReady: async () => {}, attachView() {}, detachView() {} },
+    providerRegistry: new Map([["duck-ai", duckProvider]]),
+    turnTabs: new Map(),
+    closedTurnOwners: new Map(),
+    userCancelledTurnOwners: new Map(),
+  };
+  const manager = new TurnTabManager(fakeHost, { standalone: false, freshPoolEnabled: true });
+  clearInterval(manager.turnLeaseSweep);
+  manager.turnLeaseSweep = null;
+
+  try {
+    const identity = manager.resolveFreshIdentity(duckProvider, "default", "conv-1", null);
+    assert.deepEqual(identity, {
+      providerId: "duck-ai",
+      profileId: "default",
+      partition: duckProvider.partition,
+      surfaceKind: "text-chat",
+      bootstrapTarget: "https://duck.ai/",
+    });
+  } finally {
+    manager.destroy();
+  }
+});
+
+test("reclaimIdleRetainedTabsForPrewarm giải phóng retained tab cũ khi memory_pressure nhưng giữ lại ít nhất 1 tab", () => {
+  const { TurnTabManager } = require("../electron/browser/turn-tab-manager.cjs");
+  const evicted = [];
+  const fakeHost = {
+    turnTabs: new Map(),
+    closedTurnOwners: new Map(),
+    userCancelledTurnOwners: new Map(),
+    evictOldestRetainedTurnTab() {
+      const oldest = [...this.turnTabs.values()]
+        .filter(tab => tab.status === "ready")
+        .sort((a, b) => (a.lastHeartbeatAt ?? 0) - (b.lastHeartbeatAt ?? 0))[0];
+      if (!oldest) return false;
+      this.turnTabs.delete(oldest.id);
+      evicted.push(oldest.id);
+      return true;
+    },
+  };
+  const manager = new TurnTabManager(fakeHost, { standalone: false, freshPoolEnabled: true });
+  clearInterval(manager.turnLeaseSweep);
+  manager.turnLeaseSweep = null;
+
+  try {
+    const deadView = () => ({ webContents: { isDestroyed: () => true, removeAllListeners() {}, close() {} } });
+    fakeHost.turnTabs.set("t1", { id: "t1", status: "ready", lastHeartbeatAt: 100, view: deadView() });
+    assert.equal(manager.reclaimIdleRetainedTabsForPrewarm(2), 0);
+    assert.equal(fakeHost.turnTabs.size, 1);
+
+    fakeHost.turnTabs.set("t2", { id: "t2", status: "ready", lastHeartbeatAt: 200, view: deadView() });
+    fakeHost.turnTabs.set("t3", { id: "t3", status: "ready", lastHeartbeatAt: 300, view: deadView() });
+    assert.equal(manager.reclaimIdleRetainedTabsForPrewarm(2), 2);
+    assert.deepEqual(evicted, ["t1", "t2"]);
+    assert.equal(fakeHost.turnTabs.has("t3"), true);
+  } finally {
+    manager.destroy();
+  }
+});
+
+test("scheduleActiveProviderPrewarm hủy fresh tab provider khác và dọn timer khi destroy", async () => {
+  const { TurnTabManager } = require("../electron/browser/turn-tab-manager.cjs");
+  const { FreshPrewarmPolicy } = require("../electron/browser/fresh-prewarm-policy.cjs");
+  const disposed = [];
+  const providers = new Map([
+    ["chatgpt", {
+      id: "chatgpt",
+      maxSurfaces: 8,
+      partition: "persist:chatgpt",
+      isProfileSupported: () => false,
+      getProfiles: () => [],
+      getActiveProfileId: () => "default",
+      requiresAuthentication: () => true,
+      conversationId: () => null,
+    }],
+    ["claude", {
+      id: "claude",
+      maxSurfaces: 8,
+      partition: "persist:claude",
+      isProfileSupported: () => false,
+      getProfiles: () => [],
+      getActiveProfileId: () => "default",
+      requiresAuthentication: () => true,
+      conversationId: () => null,
+    }],
+  ]);
+  const fakeHost = {
+    provider: "claude",
+    authenticatedByProvider: { chatgpt: true, claude: false },
+    backgroundWorkerHost: { ensureReady: async () => {}, attachView() {}, detachView() {} },
+    providerRegistry: providers,
+    turnTabs: new Map(),
+    closedTurnOwners: new Map(),
+    userCancelledTurnOwners: new Map(),
+    logger: { info() {}, warn() {}, error() {} },
+  };
+  const manager = new TurnTabManager(fakeHost, {
+    standalone: false,
+    freshPoolEnabled: true,
+    prewarmPolicy: new FreshPrewarmPolicy(),
+  });
+  clearInterval(manager.turnLeaseSweep);
+  manager.turnLeaseSweep = null;
+
+  try {
+    const gptIdentity = {
+      providerId: "chatgpt",
+      profileId: "default",
+      partition: "persist:chatgpt",
+      surfaceKind: "text-chat",
+      bootstrapTarget: "https://chatgpt.com/",
+    };
+    const res = manager.freshSurfacePool.reserve(gptIdentity);
+    manager.freshSurfacePool.publish(res.token, {
+      dispose: () => disposed.push("gpt"),
+    }, { verified: true, identity: gptIdentity, documentGeneration: "doc-gpt" });
+    assert.equal(manager.freshSurfacePool.count("chatgpt"), 1);
+
+    assert.equal(manager.scheduleActiveProviderPrewarm("claude", "default", 10), true);
+    assert.notEqual(manager.prewarmScheduleTimer, null);
+    await new Promise(resolve => setTimeout(resolve, 35));
+    assert.deepEqual(disposed, ["gpt"]);
+    assert.equal(manager.freshSurfacePool.count(), 0);
+
+    assert.equal(manager.scheduleActiveProviderPrewarm("claude", "default", 5_000), true);
+    assert.notEqual(manager.prewarmScheduleTimer, null);
+  } finally {
+    manager.destroy();
+  }
+  assert.equal(manager.prewarmScheduleTimer, null);
+});
+
+test("prewarmFreshSurface bật background throttling khi publish và createTurnTab tắt khi claim", async () => {
+  const { TurnTabManager } = require("../electron/browser/turn-tab-manager.cjs");
+  const { FreshPrewarmPolicy } = require("../electron/browser/fresh-prewarm-policy.cjs");
+  const throttlingCalls = [];
+  const attached = [];
+  const fakeContents = {
+    isDestroyed: () => false,
+    getURL: () => "https://chatgpt.com/",
+    setBackgroundThrottling: (enabled) => throttlingCalls.push(enabled),
+    setZoomFactor() {},
+    on() {},
+    off() {},
+    removeAllListeners() {},
+    close() {},
+  };
+  const fakeView = { webContents: fakeContents };
+  const fakeProvider = {
+    id: "chatgpt",
+    displayName: "ChatGPT",
+    homeUrl: "https://chatgpt.com/",
+    maxSurfaces: 8,
+    partition: "persist:chatgpt",
+    isProfileSupported: () => false,
+    getProfiles: () => [],
+    getActiveProfileId: () => "default",
+    requiresAuthentication: () => true,
+    conversationId: () => null,
+    isAllowedNavigation: () => true,
+    getFallbackTitle: () => "ChatGPT",
+    bindTurnContents() {},
+    markOwnedSurface: async () => {},
+    probeAuthentication: async () => {
+      throw new Error("fast-verify claim should skip probeAuthentication");
+    },
+  };
+  const fakeHost = {
+    provider: "chatgpt",
+    authenticatedByProvider: { chatgpt: true },
+    backgroundWorkerHost: {
+      ensureReady: async () => {},
+      attachView: (view, opts) => {
+        attached.push({ view, opts });
+        return true;
+      },
+      detachView() {},
+    },
+    providerRegistry: new Map([["chatgpt", fakeProvider]]),
+    resolveProvider: (id) => (id === "chatgpt" ? fakeProvider : null),
+    turnTabs: new Map(),
+    closedTurnOwners: new Map(),
+    userCancelledTurnOwners: new Map(),
+    state: { zoomFactor: 1 },
+    presentTurnView() {},
+    bindShellZoomShortcuts() {},
+    parkIdlePrimaryView() {},
+    syncViewVisibility() {},
+    publishState() {},
+    writeDescriptor() {},
+    snapshot: () => ({}),
+    logger: { info() {}, warn() {}, error() {} },
+  };
+  const manager = new TurnTabManager(fakeHost, {
+    standalone: false,
+    freshPoolEnabled: true,
+    prewarmPolicy: new FreshPrewarmPolicy(),
+  });
+  clearInterval(manager.turnLeaseSweep);
+  manager.turnLeaseSweep = null;
+
+  try {
+    const identity = manager.resolveFreshIdentity(fakeProvider, "default", "conv-fast", null);
+    const res = manager.freshSurfacePool.reserve(identity);
+    let current = true;
+    const published = manager.freshSurfacePool.publish(res.token, {
+      view: fakeView,
+      documentGeneration: "gen-fast",
+      isCurrent: () => current,
+      releaseGuards() {},
+      dispose() { current = false; },
+    }, { verified: true, identity, documentGeneration: "gen-fast" });
+    assert.equal(published, true);
+    fakeContents.setBackgroundThrottling(true);
+    fakeHost.backgroundWorkerHost.attachView(fakeView, { visible: false });
+
+    // Stub verifyFreshTextSurface behavior via contents.executeJavaScript for fast-path claim
+    fakeContents.executeJavaScript = async () => ({ url: "https://chatgpt.com/", ready: true, reason: null });
+
+    const lease = await manager.beginTurn(
+      "trace-fast-claim",
+      false,
+      process.pid,
+      "conv-fast",
+      "chatgpt:codex",
+      false,
+      "chatgpt",
+      new AbortController().signal,
+      null,
+      "default",
+      "new",
+    );
+    assert.equal(lease.acquisitionKind, "fresh_pool");
+    assert.equal(throttlingCalls[0], true);
+    assert.equal(throttlingCalls.at(-1), false);
+    assert.deepEqual(attached[0]?.opts, { visible: false });
+  } finally {
+    manager.destroy();
+  }
+});
+
+test("prewarmFreshSurface evict entry khác provider khi pool đầy và _resolvePostTurnPrewarmIdentity dùng prewarmProfileId + rememberedTarget", () => {
+  const { TurnTabManager } = require("../electron/browser/turn-tab-manager.cjs");
+  const { FreshPrewarmPolicy } = require("../electron/browser/fresh-prewarm-policy.cjs");
+  const disposed = [];
+  const providers = new Map([
+    ["claude", {
+      id: "claude",
+      maxSurfaces: 8,
+      partition: "persist:claude",
+      isProfileSupported: () => false,
+      getProfiles: () => [],
+      getActiveProfileId: () => "default",
+      requiresAuthentication: () => true,
+      conversationId: () => null,
+    }],
+    ["chatgpt", {
+      id: "chatgpt",
+      maxSurfaces: 8,
+      partition: "persist:chatgpt",
+      isProfileSupported: () => false,
+      getProfiles: () => [],
+      getActiveProfileId: () => "default",
+      requiresAuthentication: () => true,
+      conversationId: () => null,
+    }],
+    ["ai-studio", {
+      id: "ai-studio",
+      maxSurfaces: 8,
+      partition: "persist:aistudio",
+      isProfileSupported: () => true,
+      partitionForProfile: (id) => `persist:aistudio-${id}`,
+      getProfiles: () => [
+        { id: "p11", authenticated: true },
+        { id: "p12", authenticated: true },
+      ],
+      getActiveProfileId: () => "p11",
+      requiresAuthentication: () => true,
+      conversationId: () => null,
+      isAllowedNavigation: () => true,
+    }],
+  ]);
+  const fakeHost = {
+    provider: "ai-studio",
+    authenticatedByProvider: { claude: true, chatgpt: true, "ai-studio": true },
+    backgroundWorkerHost: { ensureReady: async () => {}, attachView() {}, detachView() {} },
+    providerRegistry: providers,
+    turnTabs: new Map(),
+    closedTurnOwners: new Map(),
+    userCancelledTurnOwners: new Map(),
+    logger: { info() {}, warn() {}, error() {} },
+  };
+  const manager = new TurnTabManager(fakeHost, {
+    standalone: false,
+    freshPoolEnabled: true,
+    prewarmPolicy: new FreshPrewarmPolicy(),
+  });
+  clearInterval(manager.turnLeaseSweep);
+  manager.turnLeaseSweep = null;
+
+  try {
+    const idClaude = {
+      providerId: "claude",
+      profileId: "default",
+      partition: "persist:claude",
+      surfaceKind: "text-chat",
+      bootstrapTarget: "https://claude.ai/new",
+    };
+    const idGpt = {
+      providerId: "chatgpt",
+      profileId: "default",
+      partition: "persist:chatgpt",
+      surfaceKind: "text-chat",
+      bootstrapTarget: "https://chatgpt.com/",
+    };
+    const r1 = manager.freshSurfacePool.reserve(idClaude);
+    manager.freshSurfacePool.publish(r1.token, { dispose: () => disposed.push("claude") }, { verified: true, identity: idClaude, documentGeneration: "d1" });
+    const r2 = manager.freshSurfacePool.reserve(idGpt);
+    manager.freshSurfacePool.publish(r2.token, { dispose: () => disposed.push("chatgpt") }, { verified: true, identity: idGpt, documentGeneration: "d2" });
+    assert.equal(manager.freshSurfacePool.count(), 2);
+
+    // Giả lập prewarm cho ai-studio -> phải evict claude (provider khác) ra khỏi pool trước
+    const freed = manager.freshSurfacePool.evictOldestAvailable(entry => entry.providerId !== "ai-studio", "provider-prewarm-priority");
+    assert.equal(freed, true);
+    assert.deepEqual(disposed, ["claude"]);
+    assert.equal(manager.freshSurfacePool.count(), 1);
+
+    // Ghi nhớ bootstrapTarget và dùng prewarmProfileId cho post-turn prewarm
+    manager.lastFreshBootstrapTargetByProvider.set(
+      "ai-studio",
+      "https://aistudio.google.com/prompts/new_chat?model=gemini-4-hydrogen",
+    );
+    const aiStudioProvider = providers.get("ai-studio");
+    const nextIdentity = manager._resolvePostTurnPrewarmIdentity(
+      aiStudioProvider,
+      { profileId: "p11", freshIdentity: null },
+      { prewarmProfileId: "p12" },
+    );
+    assert.deepEqual(nextIdentity, {
+      providerId: "ai-studio",
+      profileId: "p12",
+      partition: "persist:aistudio-p12",
+      surfaceKind: "text-chat",
+      bootstrapTarget: "https://aistudio.google.com/prompts/new_chat?model=gemini-4-hydrogen",
+    });
+  } finally {
+    manager.destroy();
+  }
+});
+
+test("trySilentRefreshExternalProfile không gọi scheduleActiveProviderPrewarm khi host.provider khác provider vừa refresh", async () => {
+  const prewarmCalls = [];
+  const provider = {
+    id: "ai-studio",
+    displayName: "Google AI Studio",
+    homeUrl: "https://aistudio.google.com/prompts/new_chat",
+    isProfileSupported: () => true,
+    supportsExternalChromeLogin: () => true,
+    getActiveProfileId: () => "p11",
+    getProfiles: () => [{ id: "p11", name: "P11", authenticated: true }],
+    partitionForProfile: () => "persist:aistudio-p11",
+    updateProfileAuthentication() {},
+    hasExternalAuthSessionCookies: () => true,
+  };
+  const fakeSession = {
+    cookies: { set: async () => {}, flushStore: async () => {} },
+    clearStorageData: async () => {},
+    flushStorageData() {},
+  };
+  const fakeHost = {
+    provider: "claude",
+    providerRegistry: new Map([["ai-studio", provider]]),
+    authenticatedByProvider: { claude: true, "ai-studio": true },
+    externalChromeLogin: {
+      getState: () => ({ active: false }),
+      hasPersistentProfile: () => true,
+      silentRefresh: async () => ({ ok: true, session: { cookies: [{ name: "SID", value: "1", url: "https://aistudio.google.com" }] } }),
+    },
+    turnTabManager: {
+      freshSurfacePool: { invalidate() {} },
+      freshPrewarmPolicy: { reset() {} },
+      scheduleActiveProviderPrewarm: (...args) => prewarmCalls.push(args),
+    },
+    logger: { info() {}, warn() {} },
+    _persistProviderProfiles() {},
+    writeDescriptor() {},
+    publishState() {},
+    snapshot: () => ({}),
+  };
+
+  const res = await BrowserHost.prototype.trySilentRefreshExternalProfile.call(
+    fakeHost,
+    "ai-studio",
+    "p11",
+    { targetSession: fakeSession, force: true },
+  );
+  assert.equal(res.refreshed, true);
+  assert.deepEqual(prewarmCalls, []);
+});

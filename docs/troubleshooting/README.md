@@ -5,6 +5,7 @@
 
 | ID | Vấn đề / Lỗi | Providers | Trạng thái | File chi tiết |
 | :--- | :--- | :--- | :--- | :--- |
+| **195** | Tối ưu tốc độ mở cuộc trò chuyện mới qua `FreshSurfacePool`, CDP Pool & Capability Picker | `all-providers`, `launcher`, `performance` | ⏳ Chờ User Test & Confirm | [195-fresh-surface-pool-cache-and-new-tab-latency-optimization.md](./195-fresh-surface-pool-cache-and-new-tab-latency-optimization.md) |
 | **194** | Lỗi `Unsupported external Chrome login provider: claude` khi Import đăng nhập Claude | `claude`, `launcher`, `electron` | ✅ Đã Confirm | [194-claude-external-chrome-login-unsupported-provider.md](./194-claude-external-chrome-login-unsupported-provider.md) |
 | **193** | Phiên Google AI Studio & Gemini nhanh hết hạn trên Windows (DBSC + lỗ hổng Silent Refresh) | `ai-studio`, `gemini`, `launcher`, `web`, `assistant` | ⏳ Chờ User Test & Confirm | [193-windows-google-dbsc-session-expiry-and-proactive-silent-refresh.md](./193-windows-google-dbsc-session-expiry-and-proactive-silent-refresh.md) |
 | **192** | Ghi log lỗi HTTP 400 pre-flight/validation của Image & Speech API vào màn Diagnostics | `gemini`, `ai-studio`, `images`, `speech`, `diagnostics` | ⏳ Chờ User Test & Confirm | [192-image-speech-preflight-diagnostics-logging.md](./192-image-speech-preflight-diagnostics-logging.md) |

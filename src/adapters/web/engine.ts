@@ -1540,6 +1540,17 @@ export class WebTurnEngine {
         }
       } finally {
         traceSession?.finalize(finalStatus, activeConversationId, traceError);
+        const prewarmProfileId =
+          finalStatus === "completed" &&
+          !retrySameProfileAfterRefresh &&
+          !retryNextProfileId
+            ? this.failoverCoordinator.peekNextPrewarmProfile({
+                providerId: this.definition.id,
+                modelId: parsed.modelId,
+                currentProfileId,
+                descriptorPath: resolvedDescriptorPath,
+              })
+            : undefined;
         await releaseWebTurnSurface({
           definition: this.definition,
           acquired,
@@ -1552,6 +1563,7 @@ export class WebTurnEngine {
           hasToolResults,
           ...(retrySameProfileAfterRefresh || retryNextProfileId ? { retainOverride: false } : {}),
           ...(isAuthFailure ? { authenticationRequired: true } : {}),
+          ...(prewarmProfileId ? { prewarmProfileId } : {}),
           abortSignal: turnRegistration.signal,
           ops: this.lifecycleOps,
         });
@@ -1902,6 +1914,17 @@ export class WebTurnEngine {
           }
         } finally {
           traceSession?.finalize(finalStatus, activeConversationId, traceError);
+          const prewarmProfileId =
+            finalStatus === "completed" &&
+            !retrySameProfileAfterRefresh &&
+            !retryNextProfileId
+              ? this.failoverCoordinator.peekNextPrewarmProfile({
+                  providerId: this.definition.id,
+                  modelId: request.modelId,
+                  currentProfileId,
+                  descriptorPath: resolvedDescriptorPath,
+                })
+              : undefined;
           await releaseWebTurnSurface({
             definition: this.definition,
             acquired,
@@ -1914,6 +1937,7 @@ export class WebTurnEngine {
             hasToolResults: false,
             ...(retrySameProfileAfterRefresh || retryNextProfileId ? { retainOverride: false } : {}),
             ...(isAuthFailure ? { authenticationRequired: true } : {}),
+            ...(prewarmProfileId ? { prewarmProfileId } : {}),
             abortSignal: turnRegistration.signal,
             ops: this.lifecycleOps,
           });
@@ -2185,6 +2209,17 @@ export class WebTurnEngine {
             }
           }
         } finally {
+          const prewarmProfileId =
+            finalStatus === "completed" &&
+            !retrySameProfileAfterRefresh &&
+            !retryNextProfileId
+              ? this.failoverCoordinator.peekNextPrewarmProfile({
+                  providerId: this.definition.id,
+                  modelId: request.modelId,
+                  currentProfileId,
+                  descriptorPath: resolvedDescriptorPath,
+                })
+              : undefined;
           await releaseWebTurnSurface({
             definition: this.definition,
             acquired,
@@ -2202,6 +2237,7 @@ export class WebTurnEngine {
                   ? undefined
                   : false,
             ...(isAuthFailure ? { authenticationRequired: true } : {}),
+            ...(prewarmProfileId ? { prewarmProfileId } : {}),
             abortSignal: turnRegistration.signal,
             ops: this.lifecycleOps,
           });

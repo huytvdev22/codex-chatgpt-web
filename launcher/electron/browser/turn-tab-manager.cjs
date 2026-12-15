@@ -47,6 +47,7 @@ const RETAINED_TURN_TAB_TTL_MS = 30 * 60 * 1000;
 const SECONDARY_RETAINED_TURN_TAB_TTL_MS = 5 * 60 * 1000;
 const WARM_TURN_THROTTLE_GRACE_MS = 90_000;
 const AI_STUDIO_REOPEN_COOLDOWN_MS = 3_000;
+const FRESH_CLAIM_FAST_VERIFY_AGE_MS = 120_000;
 
 const sleep = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
 
@@ -222,7 +223,7 @@ class TurnTabManager {
         : parseBoundedIntegerEnv(
           "CODEX_WEB_GPT_FRESH_POOL_TTL_MS",
           10_000,
-          300_000,
+          1_800_000,
           DEFAULT_FRESH_POOL_TTL_MS,
         );
     this.freshPrewarmPolicy = prewarmPolicy instanceof FreshPrewarmPolicy
@@ -322,6 +323,8 @@ class TurnTabManager {
         );
     this.turnLeaseSweep = null;
     this.resumeListener = null;
+    this.prewarmScheduleTimer = null;
+    this.lastFreshBootstrapTargetByProvider = new Map();
 
     if (!standalone) {
       if (host.lastTurnSweepAt === undefined) host.lastTurnSweepAt = Date.now();
@@ -525,9 +528,12 @@ class TurnTabManager {
       && freshClaim.surface.isCurrent(freshClaim.documentGeneration)
     );
     if (useFreshSurface) {
+      freshClaim.surface.view?.webContents?.setBackgroundThrottling?.(false);
+      const fastVerify = Number.isFinite(freshClaim.publishedAt)
+        && (Date.now() - freshClaim.publishedAt) < FRESH_CLAIM_FAST_VERIFY_AGE_MS;
       useFreshSurface = await verifyFreshTextSurface(
         providerObj, freshClaim.surface.view.webContents, freshIdentity,
-        { signal },
+        { signal, skipAuthProbe: fastVerify },
       );
       signal?.throwIfAborted();
       if (this.destroyed) throw new Error("Browser host destroyed");
@@ -556,6 +562,7 @@ class TurnTabManager {
         sandbox: true,
         spellcheck: true,
         backgroundThrottling: false,
+        v8CacheOptions: "bypassHeatCheck",
       },
     });
     const labelPrefix = providerObj.id.toUpperCase();
@@ -1103,10 +1110,12 @@ class TurnTabManager {
       || !this.host.backgroundWorkerHost) return null;
     const resolvedProfileId = this.resolveTargetProfileId(providerObj, profileId);
     const profile = providerObj.getProfiles?.().find(item => item.id === resolvedProfileId);
-    const authenticated = profile
-      ? profile.authenticated === true
-      : !providerObj.isProfileSupported?.()
-        && this.host.authenticatedByProvider?.[providerObj.id] === true;
+    const authenticated = providerObj.requiresAuthentication?.() === false
+      ? true
+      : profile
+        ? profile.authenticated === true
+        : !providerObj.isProfileSupported?.()
+          && this.host.authenticatedByProvider?.[providerObj.id] === true;
     if (!authenticated) return null;
     const { bootstrapUrl, conversationId } = resolveTurnTabBootstrapUrl(
       providerObj, conversationKey, resolvedProfileId, initialUrl,
@@ -1125,9 +1134,90 @@ class TurnTabManager {
     };
   }
 
+  reclaimIdleRetainedTabsForPrewarm(maxEvictions = 2) {
+    let readyCount = 0;
+    for (const tab of this.turnTabs.values()) {
+      if (tab.status === "ready") readyCount += 1;
+    }
+    let evicted = 0;
+    while (readyCount >= 2 && evicted < maxEvictions) {
+      const removed = this.host.evictOldestRetainedTurnTab
+        ? this.host.evictOldestRetainedTurnTab()
+        : this.evictOldestRetainedTurnTab();
+      if (!removed) break;
+      readyCount -= 1;
+      evicted += 1;
+    }
+    return evicted;
+  }
+
+  scheduleActiveProviderPrewarm(providerId, profileId = null, delayMs = 2_000) {
+    if (!this.freshSurfacePool.enabled || this.destroyed
+      || this.host.manualOperation || this.host.loginOperation
+      || this.host.externalChromeLogin?.getState?.()?.active
+      || !this.host.backgroundWorkerHost
+      || !providerId || !this.hasProvider(providerId)) {
+      return false;
+    }
+    if (this.prewarmScheduleTimer) {
+      clearTimeout(this.prewarmScheduleTimer);
+      this.prewarmScheduleTimer = null;
+    }
+    const triggerPrewarm = () => {
+      this.prewarmScheduleTimer = null;
+      if (!this.freshSurfacePool.enabled || this.destroyed
+        || this.host.manualOperation || this.host.loginOperation
+        || this.host.externalChromeLogin?.getState?.()?.active
+        || !this.host.backgroundWorkerHost
+        || !this.hasProvider(providerId)) {
+        return;
+      }
+      const providerObj = this.resolveProvider(providerId);
+      this.freshSurfacePool.invalidate(
+        identity => identity.providerId !== providerObj.id,
+        "provider-switched",
+      );
+      const rememberedTarget = this.lastFreshBootstrapTargetByProvider.get(providerObj.id) || null;
+      const freshIdentity = this.resolveFreshIdentity(providerObj, profileId, undefined, rememberedTarget);
+      if (freshIdentity) {
+        void this.prewarmFreshSurface(freshIdentity).catch(() => {});
+      }
+    };
+    const safeDelay = Number.isFinite(delayMs) && delayMs > 0 ? delayMs : 0;
+    const timer = setTimeout(triggerPrewarm, safeDelay);
+    timer.unref?.();
+    this.prewarmScheduleTimer = timer;
+    return true;
+  }
+
   async prewarmFreshSurface(identity) {
     if (!identity || !this.freshSurfacePool.enabled || this.destroyed) return false;
-    const policyCheck = this.freshPrewarmPolicy.canPrewarm(identity.providerId, identity.profileId);
+    if (this.freshSurfacePool.count() >= this.freshSurfacePool.maxEntries) {
+      const freedDifferentProvider = this.freshSurfacePool.evictOldestAvailable(
+        entry => entry.providerId !== identity.providerId,
+        "provider-prewarm-priority",
+      );
+      if (!freedDifferentProvider) {
+        this.freshSurfacePool.evictOldestAvailable(
+          entry => entry.profileId !== identity.profileId || entry.bootstrapTarget !== identity.bootstrapTarget,
+          "pool-lru",
+        );
+      }
+    }
+    if (this.hasProvider(identity.providerId)) {
+      const targetProvider = this.resolveProvider(identity.providerId);
+      if (this.occupiedSurfaceCount() >= MAX_BROWSER_TABS
+        || this.occupiedSurfaceCount(targetProvider.id) >= targetProvider.maxSurfaces) {
+        this.reclaimIdleRetainedTabsForPrewarm(2);
+      }
+    }
+    let policyCheck = this.freshPrewarmPolicy.canPrewarm(identity.providerId, identity.profileId);
+    if (!policyCheck.allowed && policyCheck.reason === "memory_pressure") {
+      const reclaimed = this.reclaimIdleRetainedTabsForPrewarm(2);
+      if (reclaimed > 0) {
+        policyCheck = this.freshPrewarmPolicy.canPrewarm(identity.providerId, identity.profileId);
+      }
+    }
     if (!policyCheck.allowed) {
       this.host.logger?.info?.("browser.fresh_prewarm_skipped", {
         providerId: identity.providerId,
@@ -1167,6 +1257,7 @@ class TurnTabManager {
             sandbox: true,
             spellcheck: true,
             backgroundThrottling: false,
+            v8CacheOptions: "bypassHeatCheck",
           },
         }),
         configureSession: session => {
@@ -1189,6 +1280,8 @@ class TurnTabManager {
         documentGeneration: surface.documentGeneration,
       });
       if (published) {
+        surface.view?.webContents?.setBackgroundThrottling?.(true);
+        this.host.backgroundWorkerHost?.attachView?.(surface.view, { visible: false });
         const freshPrewarmMs = performance.now() - startedAt;
         this.freshPrewarmPolicy.recordSuccess(identity.providerId, identity.profileId);
         this.recordPerformanceTab("fresh_prewarm_ready", {
@@ -1480,6 +1573,9 @@ class TurnTabManager {
       freshIdentity = conversationIntent === "new"
         ? this.resolveFreshIdentity(providerObj, activeProfileId, conversationKey, initialUrl)
         : null;
+      if (freshIdentity?.bootstrapTarget) {
+        this.lastFreshBootstrapTargetByProvider.set(providerObj.id, freshIdentity.bootstrapTarget);
+      }
       const cooldownActive = providerId === "ai-studio"
         && Date.now() - (this.lastClosedAtByProvider.get(providerId) || 0)
           < this.aiStudioReopenCooldownMs;
@@ -1651,6 +1747,35 @@ class TurnTabManager {
     };
   }
 
+  _resolvePostTurnPrewarmIdentity(providerObj, tab, options = undefined) {
+    const requestedProfileId = typeof options?.prewarmProfileId === "string" && options.prewarmProfileId.trim()
+      ? options.prewarmProfileId.trim().toLowerCase()
+      : (tab.freshIdentity?.profileId || tab.profileId);
+    const requestedBootstrapTarget = tab.freshIdentity?.bootstrapTarget
+      || this.lastFreshBootstrapTargetByProvider.get(providerObj.id)
+      || null;
+    try {
+      const resolved = this.resolveFreshIdentity(
+        providerObj,
+        requestedProfileId,
+        undefined,
+        requestedBootstrapTarget,
+      );
+      if (resolved) return resolved;
+    } catch {}
+    if (requestedProfileId !== tab.profileId) {
+      try {
+        return this.resolveFreshIdentity(
+          providerObj,
+          tab.profileId,
+          undefined,
+          requestedBootstrapTarget,
+        );
+      } catch {}
+    }
+    return null;
+  }
+
   async endTurn(
     traceId,
     helperPid,
@@ -1735,8 +1860,11 @@ class TurnTabManager {
       this.host.publishState?.(this.host.snapshot());
       this.host.writeDescriptor();
       this._notifyTabReleased(tab);
-      if (!cancelledByUser && tab.freshIdentity) {
-        void this.prewarmFreshSurface(tab.freshIdentity).catch(() => {});
+      if (!cancelledByUser) {
+        const targetIdentity = this._resolvePostTurnPrewarmIdentity(providerObj, tab, options);
+        if (targetIdentity) {
+          void this.prewarmFreshSurface(targetIdentity).catch(() => {});
+        }
         tab.freshIdentity = null;
       }
       return { cancelledByUser };
@@ -1750,14 +1878,23 @@ class TurnTabManager {
     }
     if (hideAfterTurn && !this.host.activeTraceId) this.host.hide();
     this.host.logger.info("browser.tab_released", { tabId: tab.id, traceId, status: tab.status });
-    if (status === "completed" && !cancelledByUser && tab.freshIdentity) {
-      void this.prewarmFreshSurface(tab.freshIdentity).catch(() => {});
+    if (status === "completed" && !cancelledByUser) {
+      const targetIdentity = this._resolvePostTurnPrewarmIdentity(providerObj, tab, options);
+      if (targetIdentity) {
+        void this.prewarmFreshSurface(targetIdentity).catch(() => {});
+      }
+      tab.freshIdentity = null;
     }
     return { cancelledByUser, ...(authenticationRequired ? { authenticationRequired: true } : {}) };
   }
 
   destroy() {
     this.destroyed = true;
+    this.lastFreshBootstrapTargetByProvider.clear();
+    if (this.prewarmScheduleTimer) {
+      clearTimeout(this.prewarmScheduleTimer);
+      this.prewarmScheduleTimer = null;
+    }
     this.freshSurfacePool.destroy();
     this.scheduler.destroy(new Error("Browser host destroyed"));
     if (this.turnLeaseSweep) {
@@ -1832,6 +1969,7 @@ module.exports = {
   BrowserTurnCancelledError,
   DEFAULT_SAME_KEY_WAIT_TIMEOUT_MS,
   DEFAULT_SLOT_WAIT_TIMEOUT_MS,
+  FRESH_CLAIM_FAST_VERIFY_AGE_MS,
   HIDDEN_TURN_VIEWPORT,
   IDLE_BROWSER_URL,
   MAX_ASSISTANT_RETAINED_TABS,

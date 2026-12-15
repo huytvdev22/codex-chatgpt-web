@@ -25,7 +25,7 @@ const FRESH_TEXT_TARGETS = Object.freeze({
     origin: "https://duck.ai",
     path: "/",
     composer: 'form textarea[aria-label="Ask anything privately"], form textarea',
-    occupied: 'button[aria-label="Copy to clipboard"], button[aria-label*="Stop" i]',
+    occupied: '[data-message-actions="true"], button[data-copyairesponse="true"], form button[aria-label*="Stop" i]',
   },
   claude: {
     origin: "https://claude.ai",
@@ -78,7 +78,12 @@ function matchesFreshTextTarget(providerId, expectedUrl, actualUrl) {
 
 // Read-only probe. This does not select capabilities, enter a prompt,
 // establish conversation ownership or replace the adapter's normal checks.
-async function inspectFreshTextSurfaceDetail(provider, contents, identity) {
+async function inspectFreshTextSurfaceDetail(
+  provider,
+  contents,
+  identity,
+  { skipAuthProbe = false } = {},
+) {
   const target = FRESH_TEXT_TARGETS[identity?.providerId];
   if (!target || provider?.id !== identity.providerId || identity.surfaceKind !== "text-chat") {
     return { ready: false, reason: "invalid_identity" };
@@ -90,15 +95,17 @@ async function inspectFreshTextSurfaceDetail(provider, contents, identity) {
     return { ready: false, reason: "url_mismatch" };
   }
   try {
-    const auth = await provider.probeAuthentication(contents);
-    if (auth?.authenticated !== true) return { ready: false, reason: "auth_unauthenticated" };
-    if (auth.composer !== true) return { ready: false, reason: "auth_missing_composer" };
-    if (auth.loginControl || auth.signInButton) return { ready: false, reason: "auth_login_control" };
-    if (target.accountEvidence && auth[target.accountEvidence] !== true) {
-      return { ready: false, reason: "auth_missing_account_evidence" };
-    }
-    if (!matchesFreshTextTarget(provider.id, identity.bootstrapTarget, auth.url)) {
-      return { ready: false, reason: "auth_url_mismatch" };
+    if (!skipAuthProbe) {
+      const auth = await provider.probeAuthentication(contents);
+      if (auth?.authenticated !== true) return { ready: false, reason: "auth_unauthenticated" };
+      if (auth.composer !== true) return { ready: false, reason: "auth_missing_composer" };
+      if (auth.loginControl || auth.signInButton) return { ready: false, reason: "auth_login_control" };
+      if (target.accountEvidence && auth[target.accountEvidence] !== true) {
+        return { ready: false, reason: "auth_missing_account_evidence" };
+      }
+      if (!matchesFreshTextTarget(provider.id, identity.bootstrapTarget, auth.url)) {
+        return { ready: false, reason: "auth_url_mismatch" };
+      }
     }
 
     const result = await contents.executeJavaScript(`(${function inspect(selectors) {
@@ -130,7 +137,7 @@ async function inspectFreshTextSurfaceDetail(provider, contents, identity) {
       if (String(composer.value ?? composer.innerText ?? "").trim()) {
         return { url: location.href, ready: false, reason: "composer_non_empty" };
       }
-      if (document.querySelector(selectors.occupied)) {
+      if ([...document.querySelectorAll(selectors.occupied)].some(visible)) {
         return { url: location.href, ready: false, reason: "occupied_dom" };
       }
       const hasBlockingModal = [...document.querySelectorAll('[role="dialog"], [aria-modal="true"]')].some(visible);
@@ -180,7 +187,7 @@ async function verifyFreshTextSurfaceDetailed(
   provider,
   contents,
   identity,
-  { signal, timeoutMs = 3000, pollTimeoutMs = 0, pollIntervalMs = 250 } = {},
+  { signal, timeoutMs = 3000, pollTimeoutMs = 0, pollIntervalMs = 250, skipAuthProbe = false } = {},
 ) {
   if (signal?.aborted) return { ready: false, reason: "aborted" };
   const budgetMs = Math.max(timeoutMs, Number.isFinite(pollTimeoutMs) && pollTimeoutMs > 0 ? pollTimeoutMs : 0);
@@ -197,7 +204,7 @@ async function verifyFreshTextSurfaceDetailed(
   try {
     while (!lifetime.aborted) {
       const check = await Promise.race([
-        inspectFreshTextSurfaceDetail(provider, contents, identity),
+        inspectFreshTextSurfaceDetail(provider, contents, identity, { skipAuthProbe }),
         aborted,
       ]);
       if (check.ready) return check;

@@ -1,6 +1,6 @@
 "use strict";
 
-const DEFAULT_FRESH_POOL_TTL_MS = 60_000;
+const DEFAULT_FRESH_POOL_TTL_MS = 600_000;
 const DEFAULT_FRESH_POOL_LIMIT = 2;
 
 function identityKey(identity) {
@@ -115,9 +115,11 @@ class FreshSurfacePool {
       this.discard(token, "readiness-rejected");
       return false;
     }
+    const publishedAt = this.now();
     entry.documentGeneration = readiness.documentGeneration;
+    entry.publishedAt = publishedAt;
     entry.state = "available";
-    entry.expiresAt = this.now() + this.ttlMs;
+    entry.expiresAt = publishedAt + this.ttlMs;
     return true;
   }
 
@@ -134,6 +136,7 @@ class FreshSurfacePool {
         surface: entry.surface,
         identity: entry.identity,
         documentGeneration: entry.documentGeneration,
+        publishedAt: entry.publishedAt,
       });
     }
     return null;
@@ -183,6 +186,15 @@ class FreshSurfacePool {
     for (const entry of [...this.entries.values()]) {
       if (predicate(entry.identity)) this.discard(entry.token, reason);
     }
+  }
+
+  evictOldestAvailable(predicate = () => true, reason = "pool-evicted") {
+    for (const entry of [...this.entries.values()]) {
+      if (entry.state === "available" && predicate(entry.identity)) {
+        return this.discard(entry.token, reason);
+      }
+    }
+    return false;
   }
 
   setEnabled(enabled) {

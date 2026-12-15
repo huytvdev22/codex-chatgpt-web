@@ -2,7 +2,10 @@
 
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { FreshSurfacePool } = require("../electron/browser/fresh-surface-pool.cjs");
+const {
+  DEFAULT_FRESH_POOL_TTL_MS,
+  FreshSurfacePool,
+} = require("../electron/browser/fresh-surface-pool.cjs");
 
 const identity = Object.freeze({
   providerId: "chatgpt",
@@ -227,4 +230,38 @@ test("Pool stats counts unused expired available surfaces separately from manual
   pool.publish(r3.token, { id: "s3" }, readiness());
   assert.ok(pool.claim(identity));
   assert.deepEqual(pool.stats(), { entries: 0, unusedExpired: 1 });
+});
+
+test("DEFAULT_FRESH_POOL_TTL_MS is 10 minutes and claim returns publishedAt", () => {
+  assert.equal(DEFAULT_FRESH_POOL_TTL_MS, 600_000);
+  const { pool, advance } = fixture();
+  const reservation = pool.reserve(identity);
+  advance(250);
+  assert.equal(pool.publish(reservation.token, { id: "s-pub" }, readiness()), true);
+  advance(500);
+  const claim = pool.claim(identity);
+  assert.equal(claim.publishedAt, 1250);
+  pool.destroy();
+});
+
+test("evictOldestAvailable removes matching oldest ready entry and skips prewarming", () => {
+  const { pool, disposed, released } = fixture();
+  const second = { ...identity, providerId: "gemini", partition: "persist:gemini" };
+  const third = { ...identity, providerId: "ai-studio", partition: "persist:aistudio" };
+
+  const r1 = pool.reserve(identity);
+  pool.publish(r1.token, { id: "s-gpt" }, readiness());
+  const r2 = pool.reserve(second);
+  pool.publish(r2.token, { id: "s-gem" }, readiness(second));
+
+  assert.equal(pool.reserve(third), null);
+  assert.equal(
+    pool.evictOldestAvailable(entry => entry.providerId !== "ai-studio", "provider-prewarm-priority"),
+    true,
+  );
+  assert.equal(disposed.length, 1);
+  assert.equal(disposed[0].id, "s-gpt");
+  assert.equal(released[0].reason, "provider-prewarm-priority");
+  assert.ok(pool.reserve(third));
+  pool.destroy();
 });

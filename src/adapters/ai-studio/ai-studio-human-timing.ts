@@ -251,6 +251,9 @@ export async function waitForBotGuardReady(
       })
       .catch(() => ({ waaReady: false, bgScriptDone: false, pageAgeMs: 0 }));
 
+    if (probe.pageAgeMs >= 4_000 && (probe.waaReady || probe.bgScriptDone || probe.pageAgeMs >= 6_000)) {
+      return;
+    }
     if (probe.waaReady && probe.pageAgeMs >= minPageAgeMs) {
       return;
     }

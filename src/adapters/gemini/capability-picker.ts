@@ -25,7 +25,7 @@ const DEFAULT_SELECTOR_READY_TIMEOUT_MS = 10_000;
 const SELECTOR_READY_POLL_MS = 150;
 const MAX_INSTANT_MOCK_POLLS = 5;
 const PICKER_READ_TIMEOUT_MS = 1_500;
-const THINKING_HOVER_TIMEOUT_MS = 1_000;
+const THINKING_HOVER_TIMEOUT_MS = 450;
 
 export interface GeminiCapabilityResult {
   readonly modelSelected: boolean;
@@ -188,7 +188,7 @@ export class GeminiCapabilityPicker {
     }
 
     try {
-      await this.openPicker(page, readiness.trigger, 2_500, options?.signal);
+      await this.openPicker(page, readiness.trigger, 900, options?.signal);
 
       const modelOutcome = await this.ensureModelOrModeSelected(
         page,
@@ -361,7 +361,8 @@ export class GeminiCapabilityPicker {
                 rect.width > 0 &&
                 rect.height > 0 &&
                 style.display !== "none" &&
-                style.visibility === "visible"
+                style.visibility === "visible" &&
+                style.opacity !== "0"
               );
             };
             const triggers = Array.from(document.querySelectorAll(selectors.trigger)).filter(visible);
@@ -468,7 +469,8 @@ export class GeminiCapabilityPicker {
                 rect.width > 0 &&
                 rect.height > 0 &&
                 style.display !== "none" &&
-                style.visibility === "visible"
+                style.visibility === "visible" &&
+                style.opacity !== "0"
               );
             };
             const menus = Array.from(document.querySelectorAll(selectors.menu)).filter(visible);
@@ -666,7 +668,7 @@ export class GeminiCapabilityPicker {
             menuSelector: GEMINI_SELECTORS.modeMenu,
             signal,
           });
-          await this.waitBriefly(page, 250);
+          await this.waitBriefly(page, 120);
           await this.reopenMenuIfClosed(page, signal);
         }
         return { selected: true, verifiedModel: true };
@@ -703,7 +705,7 @@ export class GeminiCapabilityPicker {
               menuSelector: GEMINI_SELECTORS.modeMenu,
               signal,
             });
-            await this.waitBriefly(page, 250);
+            await this.waitBriefly(page, 120);
             await this.reopenMenuIfClosed(page, signal);
           }
           return { selected: true, verifiedModel: true };
@@ -756,7 +758,7 @@ export class GeminiCapabilityPicker {
               menuSelector: GEMINI_SELECTORS.modeMenu,
               signal,
             });
-            await this.waitBriefly(page, 250);
+            await this.waitBriefly(page, 120);
           }
           return { selected: true, verifiedModel: true };
         }
@@ -789,17 +791,21 @@ export class GeminiCapabilityPicker {
     const submenuId = await thinkingTrigger
       .getAttribute("aria-controls", { timeout: PICKER_READ_TIMEOUT_MS })
       .catch(() => null);
-    if (await menu.isVisible().catch(() => false)) {
-      await thinkingTrigger.hover({ timeout: THINKING_HOVER_TIMEOUT_MS }).catch(() => {});
-      await this.waitBriefly(page, 220);
-    }
-
     const submenuSelector = submenuId
       ? `#${submenuId}`
       : ".submenu-container gem-menu";
     const submenu = submenuId
       ? page.locator(`#${submenuId}`)
       : page.locator(".submenu-container gem-menu").last();
+
+    if (await menu.isVisible().catch(() => false)) {
+      await thinkingTrigger.hover({ timeout: THINKING_HOVER_TIMEOUT_MS }).catch(() => {});
+      if (typeof submenu.waitFor === "function") {
+        await submenu.waitFor({ state: "visible", timeout: 250 }).catch(() => {});
+      } else {
+        await this.waitBriefly(page, 120);
+      }
+    }
 
     if (!(await submenu.isVisible().catch(() => false))) {
       const { position: triggerPos } = await geminiHumanDriver.moveMouseToLocator(
@@ -844,7 +850,7 @@ export class GeminiCapabilityPicker {
             { timeout: 1_000 },
           ),
       }).catch(() => {});
-      await this.waitBriefly(page, 180);
+      await this.waitBriefly(page, 100);
     }
 
     if (!(await submenu.isVisible().catch(() => false))) {
@@ -872,7 +878,7 @@ export class GeminiCapabilityPicker {
           menuSelector: submenuSelector,
           signal,
         });
-        await this.waitBriefly(page, 200);
+        await this.waitBriefly(page, 100);
       }
       return true;
     }
@@ -885,7 +891,7 @@ export class GeminiCapabilityPicker {
     if (await menu.isVisible().catch(() => false)) return;
     const trigger = await this.findVisibleTrigger(page);
     if (trigger && !(await this.isItemDisabled(trigger))) {
-      await this.openPicker(page, trigger, 2_000, signal).catch(() => {});
+      await this.openPicker(page, trigger, 900, signal).catch(() => {});
     }
   }
 
@@ -893,7 +899,7 @@ export class GeminiCapabilityPicker {
     const menu = page.locator(GEMINI_SELECTORS.modeMenu).first();
     if (await menu.isVisible().catch(() => false)) {
       await page.keyboard.press("Escape").catch(() => {});
-      await this.waitBriefly(page, 120);
+      await this.waitBriefly(page, 60);
     }
   }
 }

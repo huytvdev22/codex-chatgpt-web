@@ -1,9 +1,25 @@
 "use strict";
 
+const os = require("node:os");
+
 const DEFAULT_PREWARM_BACKOFF_BASE_MS = 30_000;
 const DEFAULT_PREWARM_BACKOFF_MAX_MS = 300_000;
 const DEFAULT_MAX_TOTAL_WORKING_SET_MB = 2048;
 const DEFAULT_MAX_RENDERER_WORKING_SET_MB = 1536;
+const GIB = 1024 * 1024 * 1024;
+
+function computeDefaultMemoryBudgets(totalMemBytes = os.totalmem()) {
+  if (Number.isFinite(totalMemBytes) && totalMemBytes >= 16 * GIB) {
+    return { maxTotalWorkingSetMb: 4096, maxRendererWorkingSetMb: 3072 };
+  }
+  if (Number.isFinite(totalMemBytes) && totalMemBytes >= 8 * GIB) {
+    return { maxTotalWorkingSetMb: 3072, maxRendererWorkingSetMb: 2304 };
+  }
+  return {
+    maxTotalWorkingSetMb: DEFAULT_MAX_TOTAL_WORKING_SET_MB,
+    maxRendererWorkingSetMb: DEFAULT_MAX_RENDERER_WORKING_SET_MB,
+  };
+}
 
 function parseMemoryBudgetEnv(name, fallbackMb) {
   const raw = process.env[name];
@@ -27,11 +43,11 @@ class FreshPrewarmPolicy {
     maxBackoffMs = DEFAULT_PREWARM_BACKOFF_MAX_MS,
     maxTotalWorkingSetMb = parseMemoryBudgetEnv(
       "CODEX_WEB_GPT_FRESH_POOL_MAX_MEMORY_MB",
-      DEFAULT_MAX_TOTAL_WORKING_SET_MB,
+      computeDefaultMemoryBudgets().maxTotalWorkingSetMb,
     ),
     maxRendererWorkingSetMb = parseMemoryBudgetEnv(
       "CODEX_WEB_GPT_FRESH_POOL_MAX_RENDERER_MEMORY_MB",
-      DEFAULT_MAX_RENDERER_WORKING_SET_MB,
+      computeDefaultMemoryBudgets().maxRendererWorkingSetMb,
     ),
     readMemorySnapshot = null,
     now = Date.now,
@@ -164,6 +180,7 @@ class FreshPrewarmPolicy {
 }
 
 module.exports = {
+  computeDefaultMemoryBudgets,
   DEFAULT_MAX_RENDERER_WORKING_SET_MB,
   DEFAULT_MAX_TOTAL_WORKING_SET_MB,
   DEFAULT_PREWARM_BACKOFF_BASE_MS,
