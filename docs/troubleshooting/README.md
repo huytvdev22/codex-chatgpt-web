@@ -5,6 +5,8 @@
 
 | ID | Vấn đề / Lỗi | Providers | Trạng thái | File chi tiết |
 | :--- | :--- | :--- | :--- | :--- |
+| **197** | Vá `submitPrompt` fallback trên Windows & mở rộng tìm `action-bar-copy` ngoài `assistant-message` cho Claude Adapter | `claude`, `web`, `windows`, `cdp` | ⏳ Chờ User Test & Confirm | [197-claude-windows-submit-cdp-fallback-and-external-action-bar-copy.md](./197-claude-windows-submit-cdp-fallback-and-external-action-bar-copy.md) |
+| **196** | Chặn sớm `apply_patch` bị gộp dòng do `$...$`, truyền `responseSource`, vá timeout `readState` Mode Picker & làm mềm `CANNED_REFUSAL` trên Gemini Web | `gemini`, `web`, `protocol`, `diagnostics` | ⏳ Chờ User Test & Confirm | [196-gemini-patch-dollar-line-merge-picker-readstate-and-source-logging.md](./196-gemini-patch-dollar-line-merge-picker-readstate-and-source-logging.md) |
 | **195** | Tối ưu tốc độ mở cuộc trò chuyện mới qua `FreshSurfacePool`, CDP Pool & Capability Picker | `all-providers`, `launcher`, `performance` | ⏳ Chờ User Test & Confirm | [195-fresh-surface-pool-cache-and-new-tab-latency-optimization.md](./195-fresh-surface-pool-cache-and-new-tab-latency-optimization.md) |
 | **194** | Lỗi `Unsupported external Chrome login provider: claude` khi Import đăng nhập Claude | `claude`, `launcher`, `electron` | ✅ Đã Confirm | [194-claude-external-chrome-login-unsupported-provider.md](./194-claude-external-chrome-login-unsupported-provider.md) |
 | **193** | Phiên Google AI Studio & Gemini nhanh hết hạn trên Windows (DBSC + lỗ hổng Silent Refresh) | `ai-studio`, `gemini`, `launcher`, `web`, `assistant` | ⏳ Chờ User Test & Confirm | [193-windows-google-dbsc-session-expiry-and-proactive-silent-refresh.md](./193-windows-google-dbsc-session-expiry-and-proactive-silent-refresh.md) |

@@ -195,8 +195,35 @@ export class ClaudeDomObserver {
           .trim()
           .slice(0, 200);
 
+        const hasExternalActionCopy = (() => {
+          if (latestMessage.querySelector(selectors.actionBarCopy)) return true;
+          const sibling = latestMessage.nextElementSibling;
+          if (
+            sibling &&
+            !sibling.matches(selectors.assistantMessage) &&
+            !sibling.querySelector(selectors.assistantMessage) &&
+            (sibling.matches(selectors.actionBarCopy) ||
+              Boolean(sibling.querySelector(selectors.actionBarCopy)))
+          ) {
+            return true;
+          }
+          let cur = latestMessage.parentElement;
+          for (let depth = 0; depth < 5 && cur; depth += 1) {
+            if (
+              cur.querySelectorAll(selectors.assistantMessage).length !== 1
+            ) {
+              break;
+            }
+            if (cur.querySelector(selectors.actionBarCopy)) {
+              return true;
+            }
+            cur = cur.parentElement;
+          }
+          return false;
+        })();
+
         const hasCopyControl = Boolean(
-          latestMessage.querySelector(selectors.actionBarCopy) ||
+          hasExternalActionCopy ||
             latestMessage.querySelector(selectors.codeBlockCopy),
         );
 

@@ -1516,4 +1516,145 @@ describe("GeminiBrowserWorker, DomObserver & ClipboardSalvage", () => {
       }),
     ).rejects.toThrow("Phiên đăng nhập đã hết hạn");
   });
+
+  test("GeminiBrowserWorker truyền responseSource ('clipboard' hoặc 'dom') vào GeminiTurnResult", async () => {
+    const worker = new TestableGeminiWorker();
+    const fakePage = {} as Page;
+
+    const extract = (worker as unknown as {
+      extractCompletedResponse: (
+        page: Page,
+        ctx: { baseline: GeminiResponseBaseline; observation: { text: string; isGenerating: boolean; isCompleted: boolean; hasCopyControl: boolean; timedOut: boolean } },
+        options: { prompt: string; onChunk: () => void },
+      ) => Promise<string>;
+      createResult: (
+        result: { rawResponse: string; conversationId?: string },
+        options?: unknown,
+        page?: Page,
+      ) => { rawResponse: string; responseSource?: "clipboard" | "dom" };
+      clipboardSalvage: {
+        extractCopiedResponse: () => Promise<string | null>;
+      };
+    });
+
+    const baseline: GeminiResponseBaseline = {
+      responseIds: [],
+      responseCount: 0,
+      initialLatestText: "",
+      previousLatestText: "",
+      hasSeenGenerating: false,
+      stableCount: 1,
+    };
+
+    extract.clipboardSalvage.extractCopiedResponse = async () =>
+      "<webResponse>Từ clipboard</webResponse>";
+    const clipRaw = await extract.extractCompletedResponse(
+      fakePage,
+      {
+        baseline,
+        observation: {
+          text: "<webResponse>Từ DOM</webResponse>",
+          isGenerating: false,
+          isCompleted: true,
+          hasCopyControl: true,
+          timedOut: false,
+        },
+      },
+      { prompt: "hi", onChunk: () => {} },
+    );
+    expect(extract.createResult({ rawResponse: clipRaw }, undefined, fakePage).responseSource).toBe("clipboard");
+
+    extract.clipboardSalvage.extractCopiedResponse = async () => null;
+    const domRaw = await extract.extractCompletedResponse(
+      fakePage,
+      {
+        baseline,
+        observation: {
+          text: "<webResponse>Từ DOM</webResponse>",
+          isGenerating: false,
+          isCompleted: true,
+          hasCopyControl: true,
+          timedOut: false,
+        },
+      },
+      { prompt: "hi", onChunk: () => {} },
+    );
+    expect(extract.createResult({ rawResponse: domRaw }, undefined, fakePage).responseSource).toBe("dom");
+  });
+
+  test("GeminiCapabilityPicker.clickMenuItemWithFallback hồi phục sạch khi click timeout nhưng menu vừa đóng (tránh evaluate Timeout 1000ms)", async () => {
+    const picker = new GeminiCapabilityPicker();
+    let menuVisible = true;
+    const timeoutErr = () => {
+      const err = new Error("click: Timeout 2000ms exceeded");
+      err.name = "TimeoutError";
+      return err;
+    };
+
+    const fakePage = {
+      waitForTimeout: async () => {},
+      keyboard: { press: async () => {} },
+      mouse: { move: async () => {} },
+      context: () => ({
+        newCDPSession: async () => ({
+          send: async () => {},
+          detach: async () => {},
+        }),
+      }),
+      locator: (selector: string) => {
+        if (selector.includes("bard-mode-menu-button")) {
+          return {
+            first: () => ({
+              isVisible: async () => true,
+              isDisabled: async () => false,
+              getAttribute: async () => null,
+              click: async () => {},
+            }),
+          };
+        }
+        if (selector.includes("gem-mode-menu")) {
+          return {
+            first: () => ({
+              isVisible: async () => menuVisible,
+              waitFor: async () => {},
+              locator: (inner: string) => {
+                if (inner.includes("thinking_level")) {
+                  return { first: () => ({ isVisible: async () => false }) };
+                }
+                return {
+                  count: async () => 1,
+                  nth: () => ({
+                    isVisible: async () => true,
+                    innerText: async () => "4 Neon",
+                    getAttribute: async () => "false",
+                    boundingBox: async () => ({ x: 50, y: 50, width: 120, height: 32 }),
+                    click: async () => {
+                      menuVisible = false;
+                      throw timeoutErr();
+                    },
+                    evaluate: async () => {
+                      throw new Error("evaluate: Timeout 1000ms exceeded.");
+                    },
+                    elementHandle: async () => {
+                      throw new Error("detached");
+                    },
+                  }),
+                };
+              },
+            }),
+          };
+        }
+        return { first: () => ({ isVisible: async () => false }) };
+      },
+    } as unknown as Page;
+
+    const result = await picker.ensureCapabilityDetailed(fakePage, {
+      modelSlug: "gemini/4-neon",
+      modelLabel: "4 Neon",
+      thinkingEffort: "medium",
+    });
+
+    expect(result.modelSelected).toBe(true);
+    expect(result.reason).toBeUndefined();
+  });
 });

@@ -73,6 +73,24 @@ interface PatchGrammarError {
   message: string;
 }
 
+const COLLAPSED_DIFF_MARKER_REGEX = /\s[+-]\s{2,}\S/g;
+const STATEMENT_END_DIFF_MARKER_REGEX = /[;)}\]]\s+[+-]\s{2,}\S/;
+
+function hasCollapsedDiffNewlines(line: string): boolean {
+  if (line.startsWith("@@") || line.startsWith("*** ")) return false;
+  const body = line.slice(1);
+  const markerMatches = body.match(COLLAPSED_DIFF_MARKER_REGEX);
+  if ((markerMatches?.length ?? 0) >= 2) {
+    return true;
+  }
+  const dollarMatches = body.match(/\$/g);
+  return (
+    line.length >= 100 &&
+    (dollarMatches?.length ?? 0) >= 2 &&
+    STATEMENT_END_DIFF_MARKER_REGEX.test(body)
+  );
+}
+
 /**
  * Kiểm tra grammar tối thiểu của patch trước khi forward sang IDE.
  *
@@ -114,6 +132,15 @@ function validatePatchGrammar(patch: string): PatchGrammarError | null {
         message:
           `Dòng ${index + 1} trong phần Add File phải bắt đầu bằng dấu +. ` +
           `Nội dung nhận được: ${JSON.stringify(line)}`,
+      };
+    }
+
+    if (mode === "update" && hasCollapsedDiffNewlines(line)) {
+      return {
+        line: index + 1,
+        message:
+          `Dòng ${index + 1} bị gộp nhiều dòng diff thành 1 dòng (thường xảy ra khi nội dung chứa cặp dấu $...$ / \${...}). ` +
+          "Hãy tách thành các hunk nhỏ hơn hoặc tránh đặt nhiều dòng chứa ${...} liền nhau trong cùng 1 khối patch.",
       };
     }
 

@@ -22,11 +22,14 @@ export const CLAUDE_SELECTORS = {
   codeBlock: "pre",
   messageActions: '[data-testid="message-actions"]',
   actionBarCopy:
-    'button[data-testid="action-bar-copy"], [data-testid="message-actions"] button[aria-label="Copy"]',
+    'button[data-testid="action-bar-copy"], button[data-action="copy"][aria-label="Copy"], [data-testid="message-actions"] button[aria-label="Copy"]',
   codeBlockCopy: 'button[data-testid="code-block-copy"]',
   modelSelectorTrigger: 'button[data-testid="model-selector-dropdown"]',
   openMenu: '[role="menu"]',
   userMenuButton: 'button[data-testid="user-menu-button"]',
+  blockingDialog: '[role="dialog"], [role="alertdialog"], [aria-modal="true"]',
+  blockingDialogDismissButton:
+    'button[aria-label="Close" i], button[aria-label="Dismiss" i], button[data-testid*="close" i]',
   notices:
     '[data-testid="hub-composer-notices"], [data-testid="hub-turn-failure-announcer"], [role="alert"]',
   cloudflareChallenge:

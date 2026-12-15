@@ -1211,4 +1211,53 @@ describe("real-world commentary and split-envelope cases", () => {
       expect(actionRes.code).toBe("MISSING_RESPONSE_ENVELOPE");
     }
   });
+
+  test("từ chối INVALID_PATCH_GRAMMAR khi Update File có dòng bị gộp nhiều dòng diff chứa ${...}", () => {
+    const mergedLine437 =
+      '       const targetSelector = `[data-codex-claude-target="${targetToken}"]`; const targetLocator = page.locator(targetSelector); const codeCopyBtn = targetLocator.locator(CLAUDE_SELECTORS.codeBlockCopy).last(); -      const actionCopyBtn = targetLocator.locator(CLAUDE_SELECTORS.actionBarCopy).last(); +      const actionCopyBtn = markInfo.hasActionCopy +        ? page.locator(`[data-codex-claude-action-copy="${targetToken}"]`).first()';
+    const mergedLine209 =
+      '             .querySelector(`[data-codex-claude-target="${token}"]`) ?.removeAttribute("data-codex-claude-target"); +          document +            .querySelector(`[data-codex-claude-action-copy="${token}"]`)';
+
+    for (const mergedLine of [mergedLine437, mergedLine209]) {
+      const raw = [
+        "<webResponse>",
+        '<custom_tool_call name="apply_patch">',
+        "*** Begin Patch",
+        "*** Update File: src/adapters/claude/claude-clipboard-salvage.ts",
+        "@@",
+        "       if (!markInfo.marked) return null;",
+        mergedLine,
+        "*** End Patch",
+        "</custom_tool_call>",
+        "</webResponse>",
+      ].join("\n");
+
+      const res = parseStrictWebResponse(raw);
+      expect(res.kind).toBe("protocol_error");
+      if (res.kind === "protocol_error") {
+        expect(res.code).toBe("INVALID_PATCH_GRAMMAR");
+        expect(res.message).toContain("gộp nhiều dòng diff");
+      }
+    }
+  });
+
+  test("không chặn nhầm Update File hợp lệ có template literal ${...} và phép toán + / -", () => {
+    const validRaw = [
+      "<webResponse>",
+      '<custom_tool_call name="apply_patch">',
+      "*** Begin Patch",
+      "*** Update File: src/adapters/claude/claude-clipboard-salvage.ts",
+      "@@",
+      "       const targetSelector = `[data-codex-claude-target=\"${targetToken}\"]`;",
+      "-      const total = left - right + offset;",
+      "+      const total = left + right - offset;",
+      "+      const msg = `a - b + c (${token}) and (${otherToken})`;",
+      "*** End Patch",
+      "</custom_tool_call>",
+      "</webResponse>",
+    ].join("\n");
+
+    const res = parseStrictWebResponse(validRaw);
+    expect(res.kind).toBe("tool_calls");
+  });
 });
