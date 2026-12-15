@@ -165,7 +165,7 @@ describe("M365 Conversation Scenario Builder & Human-Companion Tone Tests", () =
     });
 
     expect(res.finalPrompt).toContain(TOOL_REMINDER_PROMPT);
-    expect(res.finalPrompt).toContain("<tool_result id=\"c_read\">");
+    expect(res.finalPrompt).toContain("Kết quả lệnh vừa chạy (read_file):");
     expect(res.finalPrompt).not.toContain("[MCP TOOL CATALOG]");
   });
 
@@ -258,7 +258,7 @@ describe("M365 Conversation Scenario Builder & Human-Companion Tone Tests", () =
       isNewConversation: false,
     });
 
-    expect(res.finalPrompt).toContain("[MÌNH ĐÃ CHỌN XONG CÁC PHƯƠNG ÁN - BẮT ĐẦU XUẤT BẢN KẾ HOẠCH]");
+    expect(res.finalPrompt).toContain("MÌNH ĐÃ CHỌN XONG CÁC PHƯƠNG ÁN - BẮT ĐẦU XUẤT BẢN KẾ HOẠCH");
     expect(res.finalPrompt).toContain("- **features**: Todo đầy đủ (Recommended)");
     expect(res.finalPrompt).toContain("- **design**: Modern Minimal (Recommended)");
     expect(res.finalPrompt).toContain("- **storage**: LocalStorage (Recommended)");
@@ -311,7 +311,7 @@ describe("M365 Conversation Scenario Builder & Human-Companion Tone Tests", () =
       isNewConversation: false,
     });
 
-    expect(res.finalPrompt).toContain("[CÂU TRẢ LỜI CỦA MÌNH CHO CÂU HỎI CỦA BẠN]");
+    expect(res.finalPrompt).toContain("CÂU TRẢ LỜI CỦA MÌNH CHO CÂU HỎI CỦA BẠN");
     expect(res.finalPrompt).toContain("- **confirm**: Đồng ý triển khai");
   });
 

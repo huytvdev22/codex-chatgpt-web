@@ -355,7 +355,13 @@ export class WebTurnEngine {
     conversationId?: string;
     attempt?: number;
   }): Promise<boolean> {
-    if (params.aborted || params.hasEmittedOutput || !params.descriptorPath) {
+    if (
+      params.aborted ||
+      params.hasEmittedOutput ||
+      !params.descriptorPath ||
+      (this.definition.policies?.manageLauncherLeaseInEngine === false &&
+        !this.lifecycleOps?.refreshExternalSession)
+    ) {
       return false;
     }
     if (this.definition.id !== "ai-studio" && this.definition.id !== "gemini") {

@@ -24,7 +24,7 @@ describe("M365 Prompt Simplification & Parallel Tool Calls Tests", () => {
 
     // Không khuyến khích <commentary> ở Action Turn; chỉ cho phép xuất báo cáo ở Final Answer
     expect(UNIFIED_TOOL_PROTOCOL).not.toContain("<commentary>");
-    expect(UNIFIED_TOOL_PROTOCOL).toContain("không viết lời dẫn, báo cáo từng phần");
+    expect(UNIFIED_TOOL_PROTOCOL).toContain("Không viết lời dẫn, báo cáo từng phần");
 
     // Hỗ trợ gọi nhiều tool đồng thời
     expect(UNIFIED_TOOL_PROTOCOL).toContain("nhiều `<tool_call>` song song");
@@ -34,14 +34,13 @@ describe("M365 Prompt Simplification & Parallel Tool Calls Tests", () => {
     expect(UNIFIED_TOOL_PROTOCOL).toContain("`cat`/`echo`/heredoc");
     expect(UNIFIED_TOOL_PROTOCOL).toContain("node_modules");
 
-    // Giải thích trực diện cơ chế Zero-Execution Framing của script cầu nối, không kích hoạt negative priming
-    expect(UNIFIED_TOOL_PROTOCOL).toContain("script cầu nối đang chạy sẵn trên máy cá nhân của mình");
-    expect(UNIFIED_TOOL_PROTOCOL).toContain("Bạn không cần truy cập máy mình và cũng không tự thực thi bất cứ lệnh nào");
-    expect(UNIFIED_TOOL_PROTOCOL).not.toContain("đừng nói rằng bạn không truy cập được máy");
-    expect(SHORT_OUTPUT_FORMAT_ANCHOR).toContain("bạn không cần truy cập máy mình");
+    // Giải thích trực diện cơ chế script cầu nối cục bộ trong template hiện tại
+    expect(UNIFIED_TOOL_PROTOCOL).toContain("Mình dùng một script cầu nối cục bộ để thực thi các khối lệnh bạn gửi.");
+    expect(UNIFIED_TOOL_PROTOCOL).toContain("hãy dùng cầu nối theo giao thức này");
+    expect(SHORT_OUTPUT_FORMAT_ANCHOR).toContain("không viết lời dẫn");
     expect(SHORT_OUTPUT_FORMAT_ANCHOR).toContain('<tool_call>{"name":"exec_command","arguments":{"cmd":"..."}}</tool_call>');
     expect(PURE_CONVERSATION_ANCHOR).not.toBe(SHORT_OUTPUT_FORMAT_ANCHOR);
-    expect(PURE_CONVERSATION_ANCHOR).toContain("tụi mình vẫn đang phối hợp qua script cầu nối trên máy mình");
+    expect(PURE_CONVERSATION_ANCHOR).toContain("script sẽ chạy hộ và gửi lại kết quả");
     expect(PURE_CONVERSATION_ANCHOR).toContain('<tool_call>{"name":"exec_command","arguments":{"cmd":"..."}}</tool_call>');
   });
 
@@ -291,7 +290,7 @@ describe("M365 Prompt Simplification & Parallel Tool Calls Tests", () => {
     expect(resTurn2.finalPrompt).not.toContain("core_tools");
     expect(resTurn2.finalPrompt).not.toContain('{"name": "git_status"');
     expect(resTurn2.finalPrompt).not.toContain('{"name": "grep_code"');
-    expect(resTurn2.finalPrompt).toContain("<tool_result id=\"c_1\">");
+    expect(resTurn2.finalPrompt).toContain("Kết quả lệnh vừa chạy (apply_patch):");
     expect(resTurn2.finalPrompt).toContain("tiếp tục sửa js/app.js");
   });
 
