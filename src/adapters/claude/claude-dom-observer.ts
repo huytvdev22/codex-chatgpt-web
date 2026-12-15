@@ -381,12 +381,23 @@ export class ClaudeDomObserver {
       !hasUnclosedWebEnvelope &&
       baseline.stableCount >= (baseline.hasSeenGenerating ? 4 : 8);
 
+    const completedWithCopyDespitePersistentStream =
+      status.hasNewResponse &&
+      !status.isGenerating &&
+      status.hasCopyControl &&
+      normalizedText.length > 0 &&
+      !hasUnclosedWebEnvelope &&
+      state.stableCycles >= 4;
+
     const observedLen = normalizedText.length || status.lightweightLength || 0;
 
     return {
       text: normalizedText,
       isGenerating: effectiveGenerating,
-      isCompleted: completedWithCopy || completedByStability,
+      isCompleted:
+        completedWithCopy ||
+        completedByStability ||
+        completedWithCopyDespitePersistentStream,
       hasCopyControl: status.hasCopyControl,
       networkInFlight,
       timedOut: false,

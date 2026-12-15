@@ -605,4 +605,164 @@ describe("ClaudeAdapter contract, URL helpers, discovery & response selection", 
     });
     expect(enterPressed).toBe(true);
   });
+
+  test("ClaudeBrowserWorker.submitPrompt không bị treo bởi persistent StreamTimeline request mở sẵn hoặc phát sinh trước khi bấm Send", async () => {
+    class TestableClaudeStreamWorker extends ClaudeBrowserWorker {
+      public async callInit(
+        page: Page,
+        options: Parameters<ClaudeBrowserWorker["initializeTurnState"]>[1],
+      ) {
+        return this.initializeTurnState(page, options);
+      }
+
+      public async callCleanup(
+        page: Page,
+        options: Parameters<ClaudeBrowserWorker["cleanupTurnState"]>[1],
+      ) {
+        return this.cleanupTurnState(page, options);
+      }
+
+      public async callSubmitPrompt(
+        page: Page,
+        options: Parameters<ClaudeBrowserWorker["submitPrompt"]>[1],
+      ) {
+        return this.submitPrompt(page, options);
+      }
+    }
+
+    const worker = new TestableClaudeStreamWorker();
+    const listeners = new Map<string, Set<(req: unknown) => void>>();
+    let sentClicked = false;
+    let pollStep = 0;
+
+    const fakePage = {
+      on: (event: string, fn: (req: unknown) => void) => {
+        if (!listeners.has(event)) listeners.set(event, new Set());
+        listeners.get(event)!.add(fn);
+      },
+      off: (event: string, fn: (req: unknown) => void) => {
+        listeners.get(event)?.delete(fn);
+      },
+      waitForTimeout: async () => {
+        pollStep += 1;
+        // Giả lập thêm một background StreamTimeline bắn ngay trong lúc chuẩn bị trước khi click
+        if (pollStep === 1 && !sentClicked) {
+          emitRequest("https://claude.ai/claudeai-rpc/anthropic.bard.api.v1alpha.ConversationService/StreamTimeline?retry=1");
+        }
+      },
+      locator: (selector: string) => {
+        if (selector === CLAUDE_SELECTORS.composer) {
+          const loc = {
+            isVisible: async () => true,
+            textContent: async () => (sentClicked ? "" : "Prompt Pro"),
+          };
+          return { count: async () => 1, nth: () => loc };
+        }
+        if (selector === CLAUDE_SELECTORS.sendButton) {
+          const sendLoc = {
+            isVisible: async () => true,
+            isEnabled: async () => true,
+            click: async (opts?: { trial?: boolean }) => {
+              if (!opts?.trial) {
+                sentClicked = true;
+              }
+            },
+          };
+          return { count: async () => 1, nth: () => sendLoc };
+        }
+        if (selector === CLAUDE_SELECTORS.userMessage) {
+          return { count: async () => (sentClicked ? 1 : 0) };
+        }
+        return {
+          count: async () => 0,
+          first: () => ({ isVisible: async () => false }),
+        };
+      },
+    } as unknown as Page;
+
+    const emitRequest = (url: string) => {
+      for (const fn of listeners.get("request") ?? []) {
+        fn({ url: () => url, method: () => "POST" });
+      }
+    };
+
+    const runOptions = { prompt: "Prompt Pro", onChunk: () => {} };
+    await worker.callInit(fakePage, runOptions);
+    try {
+      // Giả lập persistent StreamTimeline mở sẵn từ trước khi submitPrompt (không bắn requestfinished)
+      emitRequest(
+        "https://claude.ai/claudeai-rpc/anthropic.bard.api.v1alpha.ConversationService/StreamTimeline",
+      );
+
+      await worker.callSubmitPrompt(fakePage, runOptions);
+      expect(sentClicked).toBe(true);
+    } finally {
+      await worker.callCleanup(fakePage, runOptions);
+    }
+  });
+
+  test("ClaudeDomObserver.applyStatus hoàn tất sau 4 chu kỳ ổn định dù persistent stream (networkInFlight=true) chưa đóng, nhưng giữ chờ nếu thiếu </webResponse>", () => {
+    const observer = new ClaudeDomObserver();
+    const state = observer.createRuntimeState();
+    const baseline = {
+      assistantCount: 0,
+      userCount: 1,
+      initialLatestText: "",
+      previousLatestText: "",
+      hasSeenGenerating: false,
+      stableCount: 0,
+    };
+
+    const makeStatus = (html: string, text: string, singleCodeBlockText: string | null = null) => ({
+      url: "https://claude.ai/chat/1",
+      isGenerating: false,
+      isStreamingAttr: false,
+      hasNewResponse: true,
+      turnStatusText: "",
+      hasCopyControl: true,
+      rawHtml: html,
+      rawText: text,
+      singleCodeBlockText,
+      lightweightLength: text.length,
+      detectedWebError: "",
+      hasCloudflareChallenge: false,
+    });
+
+    // Lần đầu nhận text mới -> stableCycles = 0; 3 chu kỳ kế tiếp -> stableCycles = 1..3 -> chưa hoàn tất
+    const completeHtml = "<pre><code>&lt;webResponse&gt;Xong rồi&lt;/webResponse&gt;</code></pre>";
+    const completeText = "<webResponse>Xong rồi</webResponse>";
+    for (let stable = 0; stable <= 3; stable += 1) {
+      const obs = observer.applyStatus(
+        state,
+        baseline,
+        makeStatus(completeHtml, completeText, completeText),
+        true,
+      );
+      expect(obs.isCompleted).toBe(false);
+    }
+
+    // Chu kỳ ổn định thứ 4 (stableCycles === 4) -> hoàn tất dù networkInFlight vẫn true
+    const settled = observer.applyStatus(
+      state,
+      baseline,
+      makeStatus(completeHtml, completeText, completeText),
+      true,
+    );
+    expect(settled.isCompleted).toBe(true);
+
+    // Nếu thiếu </webResponse> -> vẫn không hoàn tất dù stableCycles >= 4
+    const unclosedState = observer.createRuntimeState();
+    const unclosedBaseline = { ...baseline };
+    const unclosedHtml = "<pre><code>&lt;webResponse&gt;Đang viết dở</code></pre>";
+    const unclosedText = "<webResponse>Đang viết dở";
+    for (let cycle = 1; cycle <= 6; cycle += 1) {
+      const obs = observer.applyStatus(
+        unclosedState,
+        unclosedBaseline,
+        makeStatus(unclosedHtml, unclosedText, unclosedText),
+        true,
+      );
+      expect(obs.isCompleted).toBe(false);
+    }
+  });
 });

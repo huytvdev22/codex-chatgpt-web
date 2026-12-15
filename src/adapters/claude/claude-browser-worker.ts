@@ -486,6 +486,7 @@ export class ClaudeBrowserWorker extends BaseWebBrowserWorker<
   ): Promise<void> {
     const tracker = this.networkTrackers.get(page);
     if (tracker) {
+      tracker.inFlight.clear();
       tracker.seenGenerationRequest = false;
     }
 
@@ -503,6 +504,7 @@ export class ClaudeBrowserWorker extends BaseWebBrowserWorker<
     let trialFailures = 0;
     let clickOutcome = "not-attempted";
     let lastComposerLength: number | null = null;
+    let lastDomBusy = false;
     let lastErrorDetail = "";
 
     const readComposerState = async () => {
@@ -584,17 +586,18 @@ export class ClaudeBrowserWorker extends BaseWebBrowserWorker<
         page,
         CLAUDE_SELECTORS.assistantStreaming,
       );
-      const hasSignal =
-        Boolean(stopVisible) ||
-        Boolean(streamingEl) ||
+      const domBusy = Boolean(stopVisible) || Boolean(streamingEl);
+      lastDomBusy = domBusy;
+      const hasSubmissionSignal =
+        domBusy ||
         this.hasInFlightGeneration(page) ||
         Boolean(tracker?.seenGenerationRequest);
 
-      if (clickAttempted && hasSignal) {
+      if (clickAttempted && hasSubmissionSignal) {
         return;
       }
 
-      if (hasSignal) {
+      if (!clickAttempted && domBusy) {
         await page.waitForTimeout(150);
         continue;
       }
@@ -654,6 +657,10 @@ export class ClaudeBrowserWorker extends BaseWebBrowserWorker<
           options.signal?.throwIfAborted();
           if (Date.now() >= submitDeadline) break;
 
+          if (tracker) {
+            tracker.inFlight.clear();
+            tracker.seenGenerationRequest = false;
+          }
           clickAttempted = true;
           firstClickAt = Date.now();
           try {
@@ -686,6 +693,10 @@ export class ClaudeBrowserWorker extends BaseWebBrowserWorker<
           };
 
           try {
+            if (tracker) {
+              tracker.inFlight.clear();
+              tracker.seenGenerationRequest = false;
+            }
             const cdpOutcome = await clickWithVerifiedCdpFallback(
               page,
               sendLocator,
@@ -723,7 +734,7 @@ export class ClaudeBrowserWorker extends BaseWebBrowserWorker<
     }
 
     throw new Error(
-      `[claude-worker] Không thể xác nhận prompt đã được gửi trong 15 giây (clickAttempted=${clickAttempted}, clickOutcome=${clickOutcome}, trialFailures=${trialFailures}, composerLength=${lastComposerLength ?? "unreadable"}${lastErrorDetail ? `, detail=${lastErrorDetail}` : ""}).`,
+      `[claude-worker] Không thể xác nhận prompt đã được gửi trong 15 giây (clickAttempted=${clickAttempted}, clickOutcome=${clickOutcome}, trialFailures=${trialFailures}, composerLength=${lastComposerLength ?? "unreadable"}, domBusy=${lastDomBusy}, inFlight=${this.hasInFlightGeneration(page)}${lastErrorDetail ? `, detail=${lastErrorDetail}` : ""}).`,
     );
   }
 
