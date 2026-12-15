@@ -21,6 +21,9 @@
     - Chỉ ghi 1 dòng trạng thái `pending` vào `.agents/skills/IMPROVEMENTS.md` khi gặp **ma sát thực tế có khả năng lặp lại** lúc dùng skill (thiếu nhánh hướng dẫn phổ biến, script thiếu dữ liệu phải tự viết lệnh tay, selector lỗi thời, hoặc quy trình nhiều bước mới lặp lại chưa có skill).
     - **Không ghi** khi skill chạy mượt và **không ghi** bug đặc thù đơn lẻ (đã có `docs/troubleshooting/`).
     - Khi cùng 1 skill có `>= 2` dòng `pending` hoặc tổng bảng `>= 5` dòng `pending`, chủ động nhắc user ở cuối phản hồi để gom lại nâng cấp `SKILL.md`/script (chỉ sửa skill sau khi user đồng ý, trừ khi user yêu cầu sửa ngay).
+13. **Tối ưu hiệu năng dựa trên số đo (Measure-First Performance):**
+    - Trước khi tối ưu tốc độ hoặc cơ chế cache/pool/prewarm, đọc và thực hiện theo [.agents/skills/performance-benchmark/SKILL.md](.agents/skills/performance-benchmark/SKILL.md) để ghi **Baseline** bằng `PerformanceStore` của Launcher và đo lại **After** trên bản Launcher đã build lại với mã nguồn mới.
+    - Không kết luận tối ưu thành công chỉ từ unit test hay 1 mốc thời gian ngắn; phải kiểm chứng cả `acquisitionKind`, breakdown timing (`acquireMs`, `cdpConnectionMs`, `modelSelectionMs`, `timeToSubmitMs`) và log `launcher.jsonl`.
 
 
 # release note
