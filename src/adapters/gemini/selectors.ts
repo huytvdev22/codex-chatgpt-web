@@ -1,4 +1,18 @@
 /**
+ * Loại bỏ các chuỗi icon Material Symbols lẫn trong `innerText` của nút/menu Base UI
+ * (vd `check_small`, `keyboard_arrow_down`, `aspect_ratio`).
+ */
+export function stripGeminiUiIconTokens(rawText: string): string {
+  return rawText
+    .replace(
+      /\b(?:check_small|keyboard_arrow_down|keyboard_arrow_right|expand_more|aspect_ratio|image_create|gif_box|attach_file)\b/gi,
+      " ",
+    )
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/**
  * Bộ chọn DOM chuẩn hóa cho giao diện Gemini Web (`gemini.google.com`),
  * hỗ trợ song song giao diện Angular Material cũ và giao diện React/Base UI mới.
  */
@@ -95,9 +109,20 @@ export const GEMINI_SELECTORS = {
   ].join(", "),
   imageFileInput:
     'input[type="file"][accept*="image/"], input[type="file"][accept*="image"]',
-  attachmentPreview: "uploader-file-preview, gem-media-attachment",
-  attachmentLoading:
-    "span.gem-attachment-content.loading, .gem-attachment-loading-container",
+  attachmentPreview: [
+    "uploader-file-preview",
+    "gem-media-attachment",
+    'ul[aria-label="Attached files"] li',
+    'ul[aria-label="Tệp đính kèm"] li',
+    'ul[aria-label] li img[src^="blob:"]',
+  ].join(", "),
+  attachmentLoading: [
+    "span.gem-attachment-content.loading",
+    ".gem-attachment-loading-container",
+    'ul[aria-label="Attached files"] [role="progressbar"]',
+    'ul[aria-label="Tệp đính kèm"] [role="progressbar"]',
+    'ul[aria-label] li [role="progressbar"]',
+  ].join(", "),
 
   /** Vùng turn & nội dung Markdown của Assistant */
   assistantResponse:
@@ -174,16 +199,40 @@ export const GEMINI_SELECTORS = {
   /** Điều khiển chế độ tạo ảnh (Upload & tools -> Create image, Aspect ratio, Format) */
   createImageMenuItem:
     'gem-menu-item[role="menuitemcheckbox"], [role="menuitemcheckbox"]',
-  deselectImagesChip: 'button[aria-label="Deselect Images"]',
-  companionChipButtons: "input-companion-chip button, input-companion button",
-  aspectRatioChipButton: 'button[aria-label^="Aspect ratio,"]',
-  formatChipButton: 'button[aria-label^="Format,"]',
+  deselectImagesChip: [
+    'button[aria-label="Deselect Images"]',
+    'button[aria-label="Deselect Create images"]',
+    'button[aria-label="Bỏ chọn Hình ảnh"]',
+    'button[aria-label="Bỏ chọn Tạo hình ảnh"]',
+    'button[aria-label^="Deselect " i][aria-label*="image" i]',
+    'button[aria-label^="Bỏ chọn " i][aria-label*="hình ảnh" i]',
+  ].join(", "),
+  companionChipButtons: [
+    "input-companion-chip button",
+    "input-companion button",
+    'span > button:not([data-testid]):not([data-test-id="bard-mode-menu-button"])',
+  ].join(", "),
+  aspectRatioChipButton: [
+    'button[aria-label^="Aspect ratio,"]',
+    'button[aria-label^="Tỷ lệ khung hình," i]',
+    'button[aria-label^="Tỉ lệ khung hình," i]',
+  ].join(", "),
+  formatChipButton: [
+    'button[aria-label^="Format,"]',
+    'button[aria-label^="Định dạng," i]',
+  ].join(", "),
   companionMenuRadioItem:
     'input-companion-item[role="menuitemradio"], [role="menuitemradio"]',
 
   /** Kết quả ảnh sinh ra trong model-response (scoped tách biệt khỏi Download code) */
-  generatedImageElement:
-    "model-response generated-image img, model-response single-image img, model-response img.image",
+  generatedImageElement: [
+    "model-response generated-image img",
+    "model-response single-image img",
+    "model-response img.image",
+    'section[data-test-id="model-response"] [data-testid="image-media-container"] img',
+    '[data-test-id="model-response"] [data-testid="image-media-container"] img',
+    '[data-testid="image-media-container"] img',
+  ].join(", "),
   generatedImageDownloadButton: [
     "download-generated-image-button button",
     'generated-image button:has(mat-icon[data-mat-icon-name="download"])',
@@ -192,6 +241,7 @@ export const GEMINI_SELECTORS = {
     'single-image button:has(mat-icon[fonticon="download"])',
     'button[aria-label*="Download full" i]',
     'button[aria-label*="Tải hình ảnh" i]',
+    'button[aria-label*="Tải xuống kích thước đầy đủ" i]',
   ].join(", "),
 
   /** Hộp thoại giới thiệu tính năng / discovery card trên Gemini Web (vd: "Get quick info from your email, calendar and photos") */

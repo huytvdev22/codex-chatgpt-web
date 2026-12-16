@@ -5,6 +5,7 @@
 
 | ID | Vấn đề / Lỗi | Providers | Trạng thái | File chi tiết |
 | :--- | :--- | :--- | :--- | :--- |
+| **200** | Gemini Image lỗi `evaluate: Timeout 1000ms exceeded` ở `ensureImageCreationMode` & tương thích Base UI / tiếng Việt cho tạo và sửa ảnh | `gemini`, `web`, `images` | ✅ Đã Confirm | [200-gemini-image-creation-mode-detach-timeout-and-base-ui-support.md](./200-gemini-image-creation-mode-detach-timeout-and-base-ui-support.md) |
 | **199** | Gemini Web lỗi Mode Picker `Action state is ambiguous` do Google rollout UI React Base UI / Lexical mới song song UI Angular/Quill cũ | `gemini`, `web`, `launcher`, `browser` | ✅ Đã Confirm | [199-gemini-react-base-ui-lexical-dual-selectors.md](./199-gemini-react-base-ui-lexical-dual-selectors.md) |
 | **198** | Claude Pro treo 15s tại `submitPrompt` (`composerLength=unreadable`) do persistent `StreamTimeline` mở sẵn trước khi gửi | `claude`, `web`, `windows` | ✅ Đã Confirm | [198-claude-pro-pre-submit-in-flight-stream-blocks-send.md](./198-claude-pro-pre-submit-in-flight-stream-blocks-send.md) |
 | **197** | Vá `submitPrompt` fallback trên Windows & mở rộng tìm `action-bar-copy` ngoài `assistant-message` cho Claude Adapter | `claude`, `web`, `windows`, `cdp` | ⏳ Chờ User Test & Confirm | [197-claude-windows-submit-cdp-fallback-and-external-action-bar-copy.md](./197-claude-windows-submit-cdp-fallback-and-external-action-bar-copy.md) |

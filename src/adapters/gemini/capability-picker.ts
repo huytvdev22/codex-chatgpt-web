@@ -12,7 +12,7 @@ import {
   dismissGeminiDiscoveryDialogIfVisible,
   geminiHumanDriver,
 } from "./composer-input";
-import { GEMINI_SELECTORS } from "./selectors";
+import { GEMINI_SELECTORS, stripGeminiUiIconTokens as stripUiIconTokens } from "./selectors";
 import type {
   GeminiCapabilityTarget,
   GeminiThinkingEffort,
@@ -32,13 +32,6 @@ const THINKING_HOVER_TIMEOUT_MS = 450;
 const MODE_PICKER_OPEN_TIMEOUT_MS = 1_500;
 const SUBMENU_FALLBACK_SELECTOR =
   '.submenu-container gem-menu, [role="menu"][data-nested][data-open]';
-
-function stripUiIconTokens(rawText: string): string {
-  return rawText
-    .replace(/\b(?:check_small|keyboard_arrow_down|keyboard_arrow_right|expand_more)\b/gi, " ")
-    .replace(/\s+/g, " ")
-    .trim();
-}
 
 export interface GeminiCapabilityResult {
   readonly modelSelected: boolean;

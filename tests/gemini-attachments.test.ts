@@ -128,4 +128,45 @@ describe("GeminiAttachments", () => {
       /1 ảnh, tổng 2\.00 MB; trạng thái cuối: hasPreview=true, stillLoading=true, sendDisabled=false/,
     );
   });
+
+  test("tự fallback sang input[type='file'][multiple] khi Base UI image input có multiple=false với >1 ảnh", async () => {
+    const uploadedSelectors: Array<{ selector: string; count: number }> = [];
+    const page = {
+      locator: (selector: string) => ({
+        first: () => ({
+          waitFor: async () => {},
+          isVisible: async () => true,
+          count: async () =>
+            selector.includes("file") ? 1 : 0,
+          evaluate: async () => (selector === 'input[type="file"][multiple]' ? true : false),
+          setInputFiles: async (files: unknown[]) => {
+            uploadedSelectors.push({ selector, count: files.length });
+          },
+        }),
+        count: async () => 0,
+      }),
+      keyboard: { press: async () => {} },
+      evaluate: async () => ({
+        settled: true,
+        hasPreview: true,
+        stillLoading: false,
+        sendDisabled: false,
+      }),
+      waitForTimeout: async () => {},
+    } as unknown as Page;
+
+    const attachments = new GeminiAttachments();
+    const ok = await attachments.attachImages(
+      page,
+      [sampleImages[0]!, { ...sampleImages[0]!, ref: "img-2", name: "second.png" }],
+      undefined,
+      createFastTestDriver(),
+      { settlementTimeoutMs: 5_000 },
+    );
+
+    expect(ok).toBe(true);
+    expect(uploadedSelectors).toEqual([
+      { selector: 'input[type="file"][multiple]', count: 2 },
+    ]);
+  });
 });

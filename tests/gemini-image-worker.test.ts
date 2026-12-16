@@ -6,6 +6,7 @@ import {
   GEMINI_HOME_URL,
   GEMINI_SELECTORS,
 } from "../src/adapters/gemini";
+import { stripGeminiUiIconTokens } from "../src/adapters/gemini/selectors";
 
 const PNG_1X1_DATA_URL =
   "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
@@ -887,5 +888,166 @@ describe("GeminiImageWorker", () => {
     ).rejects.toThrow(/\[Gemini Web Error\] Limit reached\. Resets at 14:36/);
 
     expect(insertedPrompt).toBe(false);
+  });
+
+  test("ensureImageCreationMode không gọi createImageItem.evaluate khi menu đã đóng (tránh Timeout 1000ms) và hỗ trợ Base UI / tiếng Việt", async () => {
+    expect(GEMINI_SELECTORS.deselectImagesChip).toContain('button[aria-label="Deselect Create images"]');
+    expect(GEMINI_SELECTORS.deselectImagesChip).toContain('button[aria-label="Bỏ chọn Hình ảnh"]');
+    expect(GEMINI_SELECTORS.deselectImagesChip).toContain('button[aria-label="Bỏ chọn Tạo hình ảnh"]');
+    expect(GEMINI_SELECTORS.generatedImageElement).toContain('[data-testid="image-media-container"] img');
+    expect(stripGeminiUiIconTokens("check_small aspect_ratio Tỷ lệ khung hình keyboard_arrow_down")).toBe(
+      "Tỷ lệ khung hình",
+    );
+
+    let itemEvaluateCalled = false;
+    let menuOpen = false;
+    let chipVisible = false;
+    let chipWaitCalls = 0;
+
+    const uploadLoc = {
+      isVisible: async () => true,
+      waitFor: async () => {},
+      click: async () => {
+        menuOpen = true;
+      },
+      evaluate: async (fn: (el: unknown, arg: unknown) => unknown, arg: unknown) => {
+        void fn;
+        void arg;
+        return menuOpen ? "satisfied" : "ready";
+      },
+    };
+    const menuItemLoc: Record<string, unknown> = {
+      first: () => menuItemLoc,
+      isVisible: async () => menuOpen,
+      waitFor: async () => {},
+      getAttribute: async () => "false",
+      click: async () => {
+        // Bấm Tạo hình ảnh đóng menu ngay lập tức và detach item
+        menuOpen = false;
+      },
+      evaluate: async () => {
+        itemEvaluateCalled = true;
+        throw new Error("evaluate: Timeout 1000ms exceeded");
+      },
+    };
+    const fakePage = {
+      url: () => "https://gemini.google.com/app",
+      goto: async () => {},
+      waitForTimeout: async () => {},
+      keyboard: { press: async () => {} },
+      locator: (sel: string) => {
+        if (sel === GEMINI_SELECTORS.uploadAndToolsButton) {
+          return { first: () => uploadLoc };
+        }
+        if (sel === GEMINI_SELECTORS.createImageMenuItem) {
+          return {
+            filter: () => menuItemLoc,
+          };
+        }
+        if (sel === GEMINI_SELECTORS.deselectImagesChip) {
+          return {
+            first: () => ({
+              isVisible: async () => chipVisible,
+              waitFor: async () => {
+                chipWaitCalls += 1;
+                if (chipWaitCalls === 1) {
+                  // Giả lập chip vừa mount trễ ngay lúc verifyPlaywright hết hạn để ép qua readState()
+                  chipVisible = true;
+                  const err = new Error("Timeout 3000ms exceeded");
+                  err.name = "TimeoutError";
+                  throw err;
+                }
+              },
+            }),
+          };
+        }
+        return {
+          count: async () => 0,
+          first: () => ({ isVisible: async () => false }),
+        };
+      },
+      evaluate: async (_fn: unknown, arg?: { chipSel?: string }) => {
+        if (arg?.chipSel === GEMINI_SELECTORS.deselectImagesChip) {
+          return chipVisible ? "satisfied" : menuOpen ? "ready" : "unsafe";
+        }
+        return undefined;
+      },
+    } as unknown as Page;
+
+    const worker = new GeminiImageWorker() as unknown as {
+      ensureImageCreationMode: (page: Page) => Promise<void>;
+    };
+    await worker.ensureImageCreationMode(fakePage);
+
+    expect(itemEvaluateCalled).toBe(false);
+    expect(chipVisible).toBe(true);
+  });
+
+  test("extractLatestImageAsPng tải bản lossless =s0 qua CDP cookies khi Base UI canvas bị taint và page.request.get trả 403", async () => {
+    const requestedUrls: string[] = [];
+    const fetchedHeaders: Array<Record<string, string>> = [];
+    let cdpDetached = false;
+    const prevFetch = globalThis.fetch;
+
+    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      const target = typeof input === "string" ? input : String(input);
+      requestedUrls.push(target);
+      fetchedHeaders.push((init?.headers as Record<string, string>) ?? {});
+      if (target === "https://lh3.google.com/gg-dl/sample=s0") {
+        return new Response(Uint8Array.from([137, 80, 78, 71, 1, 2, 3, 4]), {
+          status: 200,
+          headers: { "content-type": "image/png" },
+        });
+      }
+      return new Response("Forbidden", { status: 403 });
+    }) as unknown as typeof fetch;
+
+    const fakePage = {
+      evaluate: async () => null,
+      request: {
+        get: async () => ({
+          ok: () => false,
+          status: () => 403,
+        }),
+      },
+      context: () => ({
+        newCDPSession: async () => ({
+          send: async (method: string) => {
+            if (method === "Network.getCookies") {
+              return { cookies: [{ name: "SID", value: "demo-sid" }] };
+            }
+            return {};
+          },
+          detach: async () => {
+            cdpDetached = true;
+          },
+        }),
+      }),
+    } as unknown as Page;
+
+    try {
+      const worker = new GeminiImageWorker() as unknown as {
+        extractLatestImageAsPng: (
+          page: Page,
+          baselineResponseCount: number,
+          imageSrc: string,
+        ) => Promise<{ imageBase64: string; mimeType: string } | null>;
+      };
+      const result = await worker.extractLatestImageAsPng(
+        fakePage,
+        0,
+        "https://lh3.google.com/gg-dl/sample=s2048-rw",
+      );
+
+      expect(result).toEqual({
+        imageBase64: Buffer.from([137, 80, 78, 71, 1, 2, 3, 4]).toString("base64"),
+        mimeType: "image/png",
+      });
+      expect(requestedUrls).toEqual(["https://lh3.google.com/gg-dl/sample=s0"]);
+      expect(fetchedHeaders[0]).toEqual({ Cookie: "SID=demo-sid" });
+      expect(cdpDetached).toBe(true);
+    } finally {
+      globalThis.fetch = prevFetch;
+    }
   });
 });
