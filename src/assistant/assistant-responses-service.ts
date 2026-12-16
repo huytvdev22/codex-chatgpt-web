@@ -597,7 +597,10 @@ export class AssistantResponsesService {
           const rawMsg = error instanceof Error ? error.message : String(error);
           const classified = adapterFailureFromMessage(rawMsg);
           const isQuotaFail =
-            !abortSignal.aborted && classified.error.code === "insufficient_quota";
+            !abortSignal.aborted &&
+            (classified.error.code === "insufficient_quota" ||
+              classified.httpStatus === 503 ||
+              classified.error.code === "server_is_overloaded");
           const isAuthFail =
             !abortSignal.aborted && classified.error.type === "authentication_error";
           if (isQuotaFail || isAuthFail) {
