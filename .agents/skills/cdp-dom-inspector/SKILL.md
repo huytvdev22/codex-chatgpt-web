@@ -96,3 +96,11 @@ Chỉ thực hiện trên tab test/rỗng khi cần xác nhận DOM của menu d
 4. Nếu phát hiện selector hoặc hành vi click khác biệt so với code hiện tại:
    - Sửa code ở máy Mac (`src/adapters/<provider>/...`), bổ sung unit test, và ghi `docs/troubleshooting/XXX-<tên-lỗi>.md`.
    - Pull sang VM Windows và chạy verify lại thực tế.
+
+## 5. Checklist soi giao diện hiện đại (Base UI / Lexical / Multi-Profile)
+
+- **Kiểm tra chéo nhiều profile & ngôn ngữ:** Nhà cung cấp thường rollout UI mới (vd React Base UI + Lexical) từng phần theo tài khoản. Luôn đối chiếu `providerProfiles` trong descriptor và kiểm tra cả profile EN lẫn VI trước khi kết luận selector.
+- **Popover Base UI:** Tránh match `[role="menu"]` đơn thuần vì popover đang đóng (`[data-closed][data-ending-style]`) vẫn còn kích thước trong lúc animation; lọc bằng `[role="menu"][data-open]:not([data-closed])`, tách submenu `[data-nested]`, và kiểm tra `aria-controls` / `aria-labelledby`.
+- **Chuỗi icon dính `innerText`:** Trên Base UI/Material Symbols, `innerText` của nút/item thường kèm tên icon (vd `check_small`, `keyboard_arrow_down`, `aspect_ratio`). Luôn kiểm tra cả `innerText` lẫn `aria-label` / `data-test-id` và chuẩn hóa bằng helper strip icon.
+- **Editor (`Quill` vs `Lexical`):** Khi soi composer, kiểm tra thuộc tính `data-lexical-editor` hoặc `.ql-editor`; với prompt dài (`> 1500` ký tự), luôn kiểm chứng `.fill()` không bị Lexical state hoàn tác về rỗng trước khi đổi chiến lược chèn text.
+- **File input & ảnh kết quả:** Kiểm tra `<input type="file">` có `multiple=false` hay không (nếu `false` phải tìm `<input type="file" multiple>` cho lượt nhiều ảnh), kiểm tra kích thước `naturalWidth` khi `<img>` bọc trong `<button>`, và tránh gọi `locator.hover()`/`locator.evaluate()` trên tab `WebContentsView` chưa focus/ẩn nếu chưa kiểm tra `isVisible()` trước (tránh treo timeout `30s`).

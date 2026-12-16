@@ -34,9 +34,9 @@ curl -sf http://127.0.0.1:17841/healthz
   CODEX_WEB_TURN_TRACE=1 npm run launcher:start
   ```
   *(Lưu ý: `bun run launcher` / `bun run launcher:dev` chạy `launcher/scripts/dev.cjs` kèm `--dev-profile` sang `~/.codex-chatgpt-web-dev` chứ **không** dùng session production tại `~/.codex-m365-copilot`. Khi vừa sửa code và cần chạy lại trên session đã đăng nhập thật:)*
-  1. Đọc `pid` cũ từ `~/.codex-m365-copilot/runtime/launcher-browser.json`, gửi `SIGTERM` và đợi tiến trình cũ + cổng `127.0.0.1:17841` tắt hẳn.
-  2. Build lại helper và renderer/electron: `bun run scripts/build-browser-helper.ts && bun run --cwd launcher build`, rồi khởi chạy `bun run --cwd launcher start` (thêm `CODEX_WEB_TURN_TRACE=1` nếu cần Turn Trace).
-  3. Xác nhận `launcher-browser.json` đã đổi sang `pid` mới đang sống và `curl -sf http://127.0.0.1:17841/healthz` trả `status: "ok"`.
+  1. **Kiểm tra trước khi tắt:** Gọi `curl -sf http://127.0.0.1:17841/healthz` xác nhận `active_http_turns === 0` và `active_browser_turns === 0` (tránh ngắt giữa chừng job của app khác đang dùng chung gateway). Sau đó đọc `pid` từ `~/.codex-m365-copilot/runtime/launcher-browser.json`, gửi `SIGTERM` (hoặc hủy background task `--hidden` cũ nếu chính agent đã bật) và đợi cổng `17841` tắt hẳn.
+  2. Build lại helper và renderer/electron: `bun run scripts/build-browser-helper.ts && bun run --cwd launcher build`, rồi khởi chạy `bun run --cwd launcher start` (thêm `CODEX_WEB_TURN_TRACE=1` nếu cần Turn Trace; nếu agent tự chạy nền thì truyền `-- --hidden` và báo rõ user sau khi xong).
+  3. **Bắt buộc đối chiếu `pid` & `uptime`:** Xác nhận `launcher-browser.json` đã đổi sang `pid` mới và `GET /healthz` có `uptime` nhỏ (mới khởi động). Vì Electron dùng `requestSingleInstanceLock()`, nếu còn process `--hidden` cũ chưa tắt thì lần mở Launcher mới sẽ tự thoát mà không nạp bản build mới.
 - Đảm bảo cửa sổ Electron Launcher đã mở và phiên đăng nhập M365 Copilot / Google AI Studio đang hoạt động.
 - **Lưu ý về `doctor`:** Khi chạy `bun run doctor -- --json` từ shell bên ngoài Launcher, mục `browser-host` có thể báo lỗi giả do không có descriptor/token nội bộ của Launcher. Luôn xác minh thực tế bằng `GET /healthz`, `GET /v1/models` và chạy `codex exec`.
 
@@ -71,6 +71,11 @@ Chạy với `--sandbox read-only` cho các bài test không cần ghi file:
 
 5. **Test ghi/sửa file (chỉ chạy khi cần kiểm chứng `apply_patch` / edit):**
    - Dùng `--sandbox workspace-write` trên một file tạm trong `/tmp` hoặc xóa/revert sạch file test ngay sau khi hoàn tất.
+6. **Test nhanh đa UI / đa profile qua HTTP API (`X-Gateway-Profile-Id`):**
+   - Khi cần kiểm tra tách bạch từng profile đang A/B rollout giao diện hoặc đa ngôn ngữ (EN/VI) mà không qua vòng `codex exec`:
+     - Text / Reasoning: `POST http://127.0.0.1:17841/v2/responses` với header `X-Gateway-Profile-Id: <profileId>` và body `{ "model": "<provider>/<model>", "reasoning": "high", "conversation_key": "...", "prompt": "..." }`.
+     - Ảnh (tạo/sửa): `POST /v1/images/generations` hoặc `POST /v1/images/edits` (multipart form `model`, `prompt`, `image`) kèm `X-Gateway-Profile-Id`.
+   - Kiểm tra thêm `~/Library/Application Support/Codex M365 Copilot/logs/launcher.jsonl` để xác nhận không có `fresh_prewarm_failed` và đã ghi `browser.fresh_prewarm_ready` cho các profile vừa test.
 
 > **Lưu ý log bình thường của Codex CLI (`v0.171.0`):**
 > - Dòng `ERROR codex_api::endpoint::responses_websocket: failed to connect to Responses WebSocket` là bình thường vì bridge trả HTTP `426` cho WebSocket để Codex CLI tự fallback sang HTTP SSE.
