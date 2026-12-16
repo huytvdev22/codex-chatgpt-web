@@ -5,6 +5,7 @@
 
 | ID | Vấn đề / Lỗi | Providers | Trạng thái | File chi tiết |
 | :--- | :--- | :--- | :--- | :--- |
+| **203** | Lỗi `Browser is busy with <Provider> Chrome sign-in` (self-deadlock) khi `completeExternalLogin` gọi `switchProviderProfile` bên trong `withManualOperation` | `all-providers`, `launcher`, `electron` | ✅ Đã Confirm | [203-complete-external-login-self-deadlock-browser-busy.md](./203-complete-external-login-self-deadlock-browser-busy.md) |
 | **202** | Tái thiết kế màn `Setup` mở rộng `is-wide` (Master–Detail + Grid Profile), thêm xác nhận xóa & gỡ khóa toàn cục khi Browser đang chạy (hỗ trợ Chrome sign-in nền) | `all-providers`, `launcher`, `ui`, `electron` | ⏳ Chờ User Test & Confirm | [202-setup-multi-profile-wide-layout-and-granular-running-lock.md](./202-setup-multi-profile-wide-layout-and-granular-running-lock.md) |
 | **201** | Gemini Image không load-balance ảnh đầu tiên khi request có `threadId` (`conversationKey`) | `gemini`, `images`, `limits`, `web` | ⏳ Chờ User Test & Confirm | [201-gemini-image-thread-load-balance-blocked.md](./201-gemini-image-thread-load-balance-blocked.md) |
 | **200** | Gemini Image lỗi `evaluate: Timeout 1000ms exceeded` ở `ensureImageCreationMode` & tương thích Base UI / tiếng Việt cho tạo và sửa ảnh | `gemini`, `web`, `images` | ✅ Đã Confirm | [200-gemini-image-creation-mode-detach-timeout-and-base-ui-support.md](./200-gemini-image-creation-mode-detach-timeout-and-base-ui-support.md) |

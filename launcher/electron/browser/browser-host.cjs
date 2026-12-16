@@ -2016,6 +2016,7 @@ class BrowserHost {
 
     const hasRunningTurn = hasAnyRunningTurnOnHost(this);
     if (hasRunningTurn) {
+      this.externalLoginBackgroundMode = true;
       this.turnTabManager?.freshSurfacePool?.invalidate(
         identity => identity.providerId === targetProviderObj.id
           && (identity.profileId || "default") === targetProfileId,
@@ -2035,6 +2036,8 @@ class BrowserHost {
       this.publishState?.(snap);
       return snap;
     }
+
+    this.externalLoginBackgroundMode = false;
 
     if (providerId && providerId !== this.provider && typeof this.switchProvider === "function") {
       await this.switchProvider(providerId);
@@ -2078,6 +2081,8 @@ class BrowserHost {
       return await this.externalLoginCompletion;
     }
     const operation = (async () => {
+      const startedInBackground = this.externalLoginBackgroundMode === true;
+      this.externalLoginBackgroundMode = false;
       const sessionData = await this.externalChromeLogin.complete();
       const targetProviderId = sessionData.providerId || this.provider;
       const targetProviderObj = resolveProviderFromHost(this, targetProviderId);
@@ -2085,7 +2090,7 @@ class BrowserHost {
         ? sessionData.profileId.trim().toLowerCase()
         : (targetProviderObj.getActiveProfileId?.() || "default");
 
-      if (hasAnyRunningTurnOnHost(this)) {
+      if (startedInBackground || hasAnyRunningTurnOnHost(this)) {
         if (isProfileTurnRunningOnHost(this, targetProviderObj.id, importedProfileId)) {
           throw new Error(
             `Cannot import Chrome session for ${targetProviderObj.displayName} (${importedProfileId}) while a Codex turn is running on this profile`,
@@ -2144,17 +2149,22 @@ class BrowserHost {
         return snap;
       }
 
+      // Switch provider/profile BEFORE entering withManualOperation so
+      // switchProviderProfile -> _assertProfileMutationAllowed never collides
+      // with this.manualOperation ("Browser is busy with <Provider> Chrome sign-in").
+      if (this.provider !== targetProviderId && typeof this.switchProvider === "function") {
+        await this.switchProvider(targetProviderId);
+      }
+      const targetActiveProviderObj = resolveProviderFromHost(this);
+      if (sessionData.profileId
+        && targetActiveProviderObj.isProfileSupported?.()
+        && sessionData.profileId !== targetActiveProviderObj.getActiveProfileId()
+        && typeof this.switchProviderProfile === "function") {
+        await this.switchProviderProfile(targetActiveProviderObj.id, sessionData.profileId);
+      }
+
       return await this.withManualOperation(`${targetProviderObj.displayName} Chrome sign-in`, async () => {
-        if (this.provider !== targetProviderId && typeof this.switchProvider === "function") {
-          await this.switchProvider(targetProviderId);
-        }
         const providerObj = resolveProviderFromHost(this);
-        if (sessionData.profileId
-          && providerObj.isProfileSupported?.()
-          && sessionData.profileId !== providerObj.getActiveProfileId()
-          && typeof this.switchProviderProfile === "function") {
-          await this.switchProviderProfile(providerObj.id, sessionData.profileId);
-        }
         if (this.authView) this.closeAuthView(this.authView, true, false);
         const contents = this.view?.webContents;
         if (!contents || contents.isDestroyed()) {
@@ -2216,6 +2226,7 @@ class BrowserHost {
   }
 
   async cancelExternalLogin() {
+    this.externalLoginBackgroundMode = false;
     if (!this.externalChromeLogin) return this.snapshot();
     await this.externalChromeLogin.cancel();
     const snap = this.snapshot();
