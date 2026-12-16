@@ -4516,3 +4516,145 @@ test("startExternalLogin và completeExternalLogin hỗ trợ đăng nhập Chro
   assert.equal(aiStudio.getProfiles().find((p) => p.id === "p2").authenticated, true);
   assert.equal(completeSnap.externalLogin, null);
 });
+
+test("completeExternalLogin không tự deadlock 'Browser is busy with Gemini Chrome sign-in' khi đổi profile trước withManualOperation hoặc khi turn kết thúc giữa chừng", async () => {
+  const { GeminiBrowserProvider } = require("../electron/browser/providers/gemini/gemini-browser-provider.cjs");
+  const { BrowserProviderRegistry } = require("../electron/browser/providers/browser-provider-registry.cjs");
+
+  // Case 1: Foreground completeExternalLogin với profile khác activeProfileId dùng withManualOperation + _assertProfileMutationAllowed thật
+  const gemini1 = new GeminiBrowserProvider();
+  gemini1.configureProfiles({
+    activeProfileId: "default",
+    profiles: [
+      { id: "default", name: "Main", authenticated: true },
+      { id: "p2", name: "Backup", authenticated: false },
+    ],
+  });
+  const registry1 = new BrowserProviderRegistry();
+  registry1.register(gemini1);
+
+  const callOrder = [];
+  const contents = {
+    isDestroyed: () => false,
+    getURL: () => "https://gemini.google.com/app",
+    loadURL: async () => {},
+    executeJavaScript: async () => true,
+    setBackgroundThrottling() {},
+    session: {
+      clearStorageData: async () => {},
+      cookies: { set: async () => {}, flushStore: async () => {} },
+      flushStorageData: () => {},
+    },
+  };
+  gemini1.probeAuthentication = async () => ({ authenticated: true, url: "https://gemini.google.com/app" });
+
+  const fgHost = {
+    provider: "gemini",
+    providerRegistry: registry1,
+    turnTabs: new Map(),
+    activeTraceId: null,
+    manualOperation: null,
+    loginOperation: null,
+    authenticatedByProvider: { gemini: false },
+    view: { webContents: contents },
+    externalChromeLogin: {
+      getState: () => null,
+      complete: async () => ({
+        providerId: "gemini",
+        profileId: "p2",
+        profileName: "Backup",
+        origin: "https://gemini.google.com",
+        cookies: [{ url: "https://google.com/", name: "SID", value: "ok", path: "/" }],
+        localStorage: [],
+      }),
+    },
+    ready: async () => {},
+    currentOperation: BrowserHost.prototype.currentOperation,
+    _assertProfileMutationAllowed: BrowserHost.prototype._assertProfileMutationAllowed,
+    switchProviderProfile: async (providerId, profileId) => {
+      BrowserHost.prototype._assertProfileMutationAllowed.call(fgHost, providerId);
+      callOrder.push(`switch:${profileId}:${fgHost.manualOperation || "none"}`);
+      gemini1.setActiveProfile(profileId);
+    },
+    withManualOperation: async (name, fn) => {
+      callOrder.push(`manualStart:${name}`);
+      return await BrowserHost.prototype.withManualOperation.call(fgHost, name, fn);
+    },
+    probeAuthentication: async () => {
+      fgHost.authenticatedByProvider.gemini = true;
+      gemini1.updateProfileAuthentication("p2", true);
+    },
+    persistSession: async () => {},
+    activateHomeSurface() {},
+    show() {},
+    setState() {},
+    publishState() {},
+    snapshot: () => ({ provider: "gemini", authenticated: true }),
+  };
+
+  await BrowserHost.prototype.completeExternalLogin.call(fgHost);
+  assert.deepEqual(callOrder, ["switch:p2:none", "manualStart:Gemini Chrome sign-in"]);
+  assert.equal(gemini1.getActiveProfileId(), "p2");
+
+  // Case 2: Bắt đầu Chrome sign-in khi turn đang chạy, nhưng turn kết thúc TRƯỚC khi bấm Import session
+  const gemini2 = new GeminiBrowserProvider();
+  gemini2.configureProfiles({
+    activeProfileId: "default",
+    profiles: [
+      { id: "default", name: "Main", authenticated: true },
+      { id: "p2", name: "Backup", authenticated: false },
+    ],
+  });
+  gemini2.hasAuthCookies = async () => true;
+  const registry2 = new BrowserProviderRegistry();
+  registry2.register(gemini2);
+
+  let externalState = null;
+  const setCookies = [];
+  const targetSession = {
+    clearStorageData: async () => {},
+    cookies: { set: async (c) => setCookies.push(c), flushStore: async () => {} },
+    flushStorageData: () => {},
+  };
+  const bgHost = {
+    provider: "gemini",
+    providerRegistry: registry2,
+    turnTabs: new Map([
+      ["t1", { id: "t1", provider: "gemini", profileId: "default", status: "running", traceId: "trace-1" }],
+    ]),
+    activeTraceId: "trace-1",
+    authenticatedByProvider: { gemini: true },
+    externalChromeLogin: {
+      getState: () => externalState,
+      start: (opts) => {
+        externalState = { active: true, status: "waiting", ...opts };
+      },
+      complete: async () => {
+        externalState = null;
+        return {
+          providerId: "gemini",
+          profileId: "p2",
+          profileName: "Backup",
+          origin: "https://gemini.google.com",
+          cookies: [{ url: "https://google.com/", name: "SID", value: "ok", path: "/" }],
+          localStorage: [],
+        };
+      },
+    },
+    _resolveSessionForPartition: () => targetSession,
+    _persistProviderProfiles() {},
+    writeDescriptor() {},
+    publishState() {},
+    snapshot: () => ({ provider: "gemini", externalLogin: externalState }),
+  };
+
+  await BrowserHost.prototype.startExternalLogin.call(bgHost, "gemini", "p2");
+  // Turn finishes before Import session is clicked
+  bgHost.turnTabs.clear();
+  bgHost.activeTraceId = null;
+
+  await BrowserHost.prototype.completeExternalLogin.call(bgHost);
+  assert.equal(setCookies.length, 1);
+  assert.equal(gemini2.getActiveProfileId(), "default");
+  assert.equal(gemini2.getProfiles().find((p) => p.id === "p2").authenticated, true);
+});
