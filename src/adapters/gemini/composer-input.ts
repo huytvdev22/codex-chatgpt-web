@@ -272,7 +272,7 @@ export async function insertGeminiPrompt(
 
   await focusGeminiComposer(page, composerLocator, options.signal, driver);
 
-  await page
+  const detectedEditorKind = await page
     .evaluate((selector) => {
       const candidates = Array.from(
         document.querySelectorAll<HTMLElement>(selector),
@@ -282,16 +282,39 @@ export async function insertGeminiPrompt(
           const rect = el.getBoundingClientRect();
           return rect.width > 0 && rect.height > 0;
         }) ?? candidates[0];
-      if (!editor) return;
-      editor.focus();
-      editor.replaceChildren();
-      editor.dispatchEvent(new Event("input", { bubbles: true }));
+      if (!editor) return "quill";
+      return editor.classList.contains("ql-editor") ||
+        Boolean(editor.closest("rich-textarea"))
+        ? "quill"
+        : "lexical";
     }, GEMINI_SELECTORS.composer)
-    .catch(() => {});
+    .catch(() => "quill");
+  const isQuillEditor = detectedEditorKind !== "lexical";
+
+  if (isQuillEditor) {
+    await page
+      .evaluate((selector) => {
+        const candidates = Array.from(
+          document.querySelectorAll<HTMLElement>(selector),
+        );
+        const editor =
+          candidates.find((el) => {
+            const rect = el.getBoundingClientRect();
+            return rect.width > 0 && rect.height > 0;
+          }) ?? candidates[0];
+        if (!editor) return;
+        editor.focus();
+        editor.replaceChildren();
+        editor.dispatchEvent(new Event("input", { bubbles: true }));
+      }, GEMINI_SELECTORS.composer)
+      .catch(() => {});
+  } else {
+    await composerLocator.fill("", { timeout: 3_000 }).catch(() => {});
+  }
   await driver.pause(page, 80, 150, options.signal);
 
   let fillSuccess = false;
-  if (promptText.length <= 1_500) {
+  if (!isQuillEditor || promptText.length <= 1_500) {
     if (
       promptText.length <= driver.profile.shortTypeThreshold &&
       !promptText.includes("\n")
@@ -309,7 +332,7 @@ export async function insertGeminiPrompt(
     }
     if (!fillSuccess) {
       try {
-        await composerLocator.fill(promptText, { timeout: 3_000 });
+        await composerLocator.fill(promptText, { timeout: 5_000 });
         fillSuccess = true;
       } catch {
         fillSuccess = false;
@@ -325,7 +348,7 @@ export async function insertGeminiPrompt(
     : 0;
   if (!fillSuccess || actualLength < expectedCompactLen * 0.9) {
     await page.evaluate(
-      ({ selector, text }) => {
+      ({ selector, text, useQuillFragment }) => {
         const candidates = Array.from(
           document.querySelectorAll<HTMLElement>(selector),
         );
@@ -336,17 +359,28 @@ export async function insertGeminiPrompt(
           }) ?? candidates[0];
         if (!editor) return;
         editor.focus();
-        const fragment = document.createDocumentFragment();
-        for (const line of text.split(/\r?\n/)) {
-          const p = document.createElement("p");
-          if (line.length > 0) {
-            p.textContent = line;
-          } else {
-            p.appendChild(document.createElement("br"));
+        if (useQuillFragment) {
+          const fragment = document.createDocumentFragment();
+          for (const line of text.split(/\r?\n/)) {
+            const p = document.createElement("p");
+            if (line.length > 0) {
+              p.textContent = line;
+            } else {
+              p.appendChild(document.createElement("br"));
+            }
+            fragment.appendChild(p);
           }
-          fragment.appendChild(p);
+          editor.replaceChildren(fragment);
+        } else {
+          // Lexical/React editor reverts raw replaceChildren mutations; use execCommand insertText instead.
+          const selection = window.getSelection();
+          const range = document.createRange();
+          range.selectNodeContents(editor);
+          selection?.removeAllRanges();
+          selection?.addRange(range);
+          document.execCommand("delete", false, undefined);
+          document.execCommand("insertText", false, text);
         }
-        editor.replaceChildren(fragment);
         editor.dispatchEvent(
           new InputEvent("input", {
             bubbles: true,
@@ -356,7 +390,11 @@ export async function insertGeminiPrompt(
         editor.dispatchEvent(new Event("input", { bubbles: true }));
         editor.dispatchEvent(new Event("change", { bubbles: true }));
       },
-      { selector: GEMINI_SELECTORS.composer, text: promptText },
+      {
+        selector: GEMINI_SELECTORS.composer,
+        text: promptText,
+        useQuillFragment: isQuillEditor,
+      },
     );
     await driver.pause(page, 180, 320, options.signal);
   }

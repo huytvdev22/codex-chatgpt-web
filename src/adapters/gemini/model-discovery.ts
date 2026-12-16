@@ -193,30 +193,36 @@ export class GeminiModelDiscovery {
           )
             .filter(
               (el) =>
-                !el.closest(".submenu-container") &&
-                el.closest('gem-menu[role="menu"]') === menuEl,
+                !el.closest('.submenu-container, [data-nested]') &&
+                el.closest('gem-menu[role="menu"], [role="menu"]') === menuEl,
             )
             .map((el) => {
             const labelEl = el.querySelector<HTMLElement>(".label");
             const sublabelEl = el.querySelector<HTMLElement>(".sublabel");
+            const spanLines = Array.from(el.querySelectorAll<HTMLElement>("span"))
+              .filter((span) => span.getAttribute("aria-hidden") !== "true")
+              .map((span) => (span.innerText || span.textContent || "").trim())
+              .filter((text) => text.length > 0 && !/^(?:check(?:_small)?|done)$/i.test(text));
             const fallbackLines = (el.innerText || el.textContent || "")
               .split(/\r?\n/)
               .map((line) => line.trim())
-              .filter(Boolean);
+              .filter((line) => line.length > 0 && !/^(?:check(?:_small)?|done)$/i.test(line));
+            const textLines = spanLines.length > 0 ? spanLines : fallbackLines;
             const label =
               (labelEl?.innerText || labelEl?.textContent || "").trim() ||
-              fallbackLines[0] ||
+              textLines[0] ||
               "";
             const sublabel =
               (sublabelEl?.innerText || sublabelEl?.textContent || "").trim() ||
-              fallbackLines.slice(1).join(" ") ||
+              textLines.slice(1).join(" ") ||
               undefined;
+            const testId = el.getAttribute("data-test-id") || "";
+            const testIdMatch = /^bard-mode-option-(.+)$/i.exec(testId);
+            const modeId = el.getAttribute("data-mode-id") || testIdMatch?.[1] || undefined;
             return {
               label,
               ...(sublabel ? { sublabel } : {}),
-              ...(el.getAttribute("data-mode-id")
-                ? { modeId: el.getAttribute("data-mode-id")! }
-                : {}),
+              ...(modeId ? { modeId } : {}),
               isChecked: el.getAttribute("aria-checked") === "true",
               isDisabled: el.getAttribute("aria-disabled") === "true",
             };

@@ -61,23 +61,32 @@ export class GeminiClipboardSalvage {
           win.__gemini_last_copied_code = null;
           win.__codex_suppress_os_clipboard_write = true;
 
+          const getResponseId = (resp: HTMLElement): string | undefined =>
+            resp.querySelector<HTMLElement>(".markdown-main-panel")?.id ||
+            resp
+              .querySelector<HTMLElement>("[data-model-response-turn-id]")
+              ?.getAttribute("data-model-response-turn-id") ||
+            resp.closest<HTMLElement>('[data-testid="latest-turn-exchange"]')?.id ||
+            undefined;
+          const getAnswerPanel = (resp: HTMLElement): HTMLElement =>
+            resp.querySelector<HTMLElement>("message-content .markdown-main-panel") ||
+            resp.querySelector<HTMLElement>("message-content") ||
+            resp.querySelector<HTMLElement>("[data-model-response-turn-id]") ||
+            resp;
+
           const knownIds = new Set(baselineIds);
           const responses = Array.from(
             document.querySelectorAll<HTMLElement>(selectors.assistantResponse),
           );
           const newResponses = responses.filter((resp, index) => {
-            const panel = resp.querySelector<HTMLElement>(".markdown-main-panel");
-            const respId = panel?.id;
+            const respId = getResponseId(resp);
             return respId ? !knownIds.has(respId) : index >= baselineCount;
           });
 
           let latestResp = newResponses[newResponses.length - 1];
           if (!latestResp && responses.length > 0) {
             const latestExisting = responses[responses.length - 1]!;
-            const panel =
-              latestExisting.querySelector<HTMLElement>(
-                "message-content .markdown-main-panel",
-              ) || latestExisting;
+            const panel = getAnswerPanel(latestExisting);
             const text = (panel.textContent || "").trim();
             if (text && text !== baselineLatestText) {
               latestResp = latestExisting;
@@ -88,11 +97,10 @@ export class GeminiClipboardSalvage {
           }
 
           latestResp.setAttribute("data-codex-gemini-target", token);
-          const panel =
-            latestResp.querySelector<HTMLElement>(
-              "message-content .markdown-main-panel",
-            ) || latestResp;
-          const codeBlocks = panel.querySelectorAll(selectors.codeBlock);
+          const panel = getAnswerPanel(latestResp);
+          const codeBlocks = Array.from(
+            panel.querySelectorAll<HTMLElement>(selectors.codeBlock),
+          ).filter((el) => !el.parentElement?.closest('code-block, div[data-testid="code-block"]'));
           return {
             marked: true,
             singleCodeBlock: codeBlocks.length === 1,

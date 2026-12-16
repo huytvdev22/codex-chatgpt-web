@@ -832,3 +832,19 @@ test("global audio mute preference wires Settings toggle to Electron AudioMuteCo
   assert.match(electronMain, /new AudioMuteController\(/);
   assert.match(electronMain, /audioMuteController\.attach\(\)/);
 });
+
+test("SetupSurface uses wide master-detail layout, profile grid, delete confirmation dialog, and granular running locks", () => {
+  const setupSlice = appSource.slice(
+    appSource.indexOf("function SetupSurface("),
+    appSource.indexOf("function SettingsSurface("),
+  );
+  assert.match(setupSlice, /\bwide\b/);
+  assert.match(setupSlice, /className="setup-layout"/);
+  assert.match(setupSlice, /className="setup-rail"/);
+  assert.match(setupSlice, /className="profile-manager-grid"/);
+  assert.match(setupSlice, /className="profile-search-input"/);
+  assert.match(setupSlice, /className="setup-confirm-dialog"/);
+  assert.match(setupSlice, /className="setup-banner is-external-signin"/);
+  assert.match(setupSlice, /runningProfileKeys/);
+  assert.doesNotMatch(setupSlice, /globalActionDisabled/);
+});

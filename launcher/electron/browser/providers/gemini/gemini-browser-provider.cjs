@@ -204,7 +204,7 @@ class GeminiBrowserProvider extends BaseBrowserProvider {
       const isGemini = href.includes("gemini.google.com");
       const isLogin = href.includes("accounts.google.com");
       const composer = Boolean(
-        document.querySelector('rich-textarea .ql-editor[contenteditable="true"], div.ql-editor[contenteditable="true"][role="textbox"], [role="textbox"][contenteditable="true"]')
+        document.querySelector('rich-textarea .ql-editor[contenteditable="true"], div.ql-editor[contenteditable="true"][role="textbox"], [data-test-id="prompt-input"][contenteditable="true"], [role="textbox"][contenteditable="true"]')
       );
       const accountControl = Boolean(
         document.querySelector('a[href*="accounts.google.com/SignOutOptions"], a[aria-label*="Google Account" i], img[alt*="Google Account" i], button[aria-label*="Google Account" i]')

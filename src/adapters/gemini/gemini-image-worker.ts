@@ -39,7 +39,7 @@ import {
   GEMINI_DEFAULT_MODEL_SLUG,
   GeminiModelProvider,
 } from "./model-provider";
-import { GEMINI_SELECTORS } from "./selectors";
+import { GEMINI_SELECTORS, stripGeminiUiIconTokens } from "./selectors";
 
 export interface GeminiImageRunOptions {
   modelSlug?: string;
@@ -65,6 +65,10 @@ export class GeminiImageRefusalError extends Error {
     this.name = "GeminiImageRefusalError";
   }
 }
+
+const OPEN_MENU_OVERLAY_SELECTOR =
+  '.cdk-overlay-pane [role="menu"], .cdk-overlay-pane gem-menu, [role="menu"][data-open]';
+const CREATE_IMAGE_ITEM_REGEX = /create\s+image|tạo\s+hình\s+ảnh/i;
 
 const GEMINI_WEB_ERROR_REGEX =
   /something went wrong|limit reached|limit resets|you['’]ve reached.*limit|rate limit|too many requests|try again later|network error|session has expired|couldn['’]t generate|unavailable|đạt đến giới hạn|đã đạt giới hạn|hết hạn mức/i;
@@ -300,7 +304,7 @@ export class GeminiImageWorker {
 
     const createImageItem = page
       .locator(GEMINI_SELECTORS.createImageMenuItem)
-      .filter({ hasText: /create\s+image|tạo\s+hình\s+ảnh/i })
+      .filter({ hasText: CREATE_IMAGE_ITEM_REGEX })
       .first();
 
     const canEvaluateMenu = typeof (uploadBtn as { evaluate?: unknown }).evaluate === "function";
@@ -317,7 +321,7 @@ export class GeminiImageWorker {
                 createImageItem.waitFor({ state: "visible", timeout: 2_500 }),
               readState: () =>
                 uploadBtn.evaluate(
-                  (el): VerifiedClickState => {
+                  (el, menuSel): VerifiedClickState => {
                     const visible = (node: Element) => {
                       const rect = node.getBoundingClientRect();
                       const style = getComputedStyle(node);
@@ -328,16 +332,14 @@ export class GeminiImageWorker {
                         style.visibility === "visible"
                       );
                     };
-                    const menus = Array.from(
-                      document.querySelectorAll('.cdk-overlay-pane [role="menu"], .cdk-overlay-pane gem-menu'),
-                    ).filter(visible);
+                    const menus = Array.from(document.querySelectorAll(menuSel)).filter(visible);
                     if (menus.length > 0) return "satisfied";
                     if (!el.isConnected || !visible(el) || el.closest(':disabled, [aria-disabled="true"], [inert]')) {
                       return "unsafe";
                     }
                     return "ready";
                   },
-                  undefined,
+                  OPEN_MENU_OVERLAY_SELECTOR,
                   { timeout: 1_000 },
                 ),
             },
@@ -356,49 +358,78 @@ export class GeminiImageWorker {
     const checked = await createImageItem.getAttribute("aria-checked").catch(() => "");
     if (checked !== "true") {
       const canEvalItem = typeof (createImageItem as { evaluate?: unknown }).evaluate === "function";
-      await geminiImageHumanDriver.click(page, createImageItem, {
-        timeoutMs: 3_000,
-        signal,
-        allowForceFallback: false,
-        allowDomClickFallback: false,
-        ...(canEvalItem
-          ? {
-              verifiedCdp: {
-                fallbackTimeoutMs: 4_000,
-                verifyPlaywright: () =>
-                  page
-                    .locator(GEMINI_SELECTORS.deselectImagesChip)
-                    .first()
-                    .waitFor({ state: "visible", timeout: 3_000 }),
-                readState: () =>
-                  createImageItem.evaluate(
-                    (el, chipSel): VerifiedClickState => {
-                      const visible = (node: Element) => {
-                        const rect = node.getBoundingClientRect();
-                        const style = getComputedStyle(node);
-                        return (
-                          rect.width > 0 &&
-                          rect.height > 0 &&
-                          style.display !== "none" &&
-                          style.visibility === "visible"
-                        );
-                      };
-                      const chips = Array.from(document.querySelectorAll(chipSel)).filter(visible);
-                      if (chips.length > 0 || el.getAttribute("aria-checked") === "true") {
-                        return "satisfied";
-                      }
-                      if (!el.isConnected || !visible(el) || el.closest(':disabled, [aria-disabled="true"], [inert]')) {
+      try {
+        await geminiImageHumanDriver.click(page, createImageItem, {
+          timeoutMs: 3_000,
+          signal,
+          allowForceFallback: false,
+          allowDomClickFallback: false,
+          ...(canEvalItem
+            ? {
+                verifiedCdp: {
+                  fallbackTimeoutMs: 4_000,
+                  verifyPlaywright: () =>
+                    page
+                      .locator(GEMINI_SELECTORS.deselectImagesChip)
+                      .first()
+                      .waitFor({ state: "visible", timeout: 3_000 }),
+                  // Bấm Create image đóng menu ngay và detach item khỏi DOM, nên evaluate trên page
+                  // để không bị locator.evaluate() đợi 1000ms rồi timeout trên item đã detach.
+                  readState: () =>
+                    page.evaluate(
+                      ({ chipSel, menuSel, itemSel }): VerifiedClickState => {
+                        const visible = (node: Element) => {
+                          const rect = node.getBoundingClientRect();
+                          const style = getComputedStyle(node);
+                          return (
+                            rect.width > 0 &&
+                            rect.height > 0 &&
+                            style.display !== "none" &&
+                            style.visibility === "visible"
+                          );
+                        };
+                        const chips = Array.from(document.querySelectorAll(chipSel)).filter(visible);
+                        if (chips.length > 0) {
+                          return "satisfied";
+                        }
+                        const openMenus = Array.from(document.querySelectorAll(menuSel)).filter(visible);
+                        for (const menu of openMenus) {
+                          const item = Array.from(menu.querySelectorAll(itemSel)).find(
+                            (candidate) =>
+                              visible(candidate) &&
+                              /create\s+image|tạo\s+hình\s+ảnh/i.test(candidate.textContent || ""),
+                          );
+                          if (!item) continue;
+                          if (item.getAttribute("aria-checked") === "true") {
+                            return "satisfied";
+                          }
+                          if (item.closest(':disabled, [aria-disabled="true"], [inert]')) {
+                            return "unsafe";
+                          }
+                          return "ready";
+                        }
                         return "unsafe";
-                      }
-                      return "ready";
-                    },
-                    GEMINI_SELECTORS.deselectImagesChip,
-                    { timeout: 1_000 },
-                  ),
-              },
-            }
-          : {}),
-      });
+                      },
+                      {
+                        chipSel: GEMINI_SELECTORS.deselectImagesChip,
+                        menuSel: OPEN_MENU_OVERLAY_SELECTOR,
+                        itemSel: GEMINI_SELECTORS.createImageMenuItem,
+                      },
+                    ),
+                },
+              }
+            : {}),
+        });
+      } catch (error) {
+        const chipMountedAfterTimeout = await page
+          .locator(GEMINI_SELECTORS.deselectImagesChip)
+          .first()
+          .isVisible()
+          .catch(() => false);
+        if (!chipMountedAfterTimeout) {
+          throw error;
+        }
+      }
       await geminiImageHumanDriver.pause(page, 260, 440, signal);
     } else {
       await page.keyboard.press("Escape").catch(() => {});
@@ -423,7 +454,7 @@ export class GeminiImageWorker {
 
     const textMatcher =
       kind === "aspectRatio"
-        ? /^(?:aspect\s*ratio|tỉ\s*lệ(?:\s*khung\s*hình)?|1:1|16:9|9:16|4:3|3:4)$/i
+        ? /^(?:aspect\s*ratio|t[iỷ]\s*lệ(?:\s*khung\s*hình)?|1:1|16:9|9:16|4:3|3:4)$/i
         : /^(?:format|định\s*dạng|image|gif)$/i;
 
     const candidates = page.locator(GEMINI_SELECTORS.companionChipButtons);
@@ -432,10 +463,11 @@ export class GeminiImageWorker {
       const btn = candidates.nth(index);
       if (!(await btn.isVisible().catch(() => false))) continue;
       const aria = ((await btn.getAttribute("aria-label").catch(() => "")) || "").trim();
-      const text = ((await btn.innerText().catch(() => "")) || "").replace(/\s+/g, " ").trim();
+      const rawText = (await btn.innerText().catch(() => "")) || "";
+      const text = stripGeminiUiIconTokens(rawText);
       if (
-        (kind === "aspectRatio" && /^aspect\s*ratio/i.test(aria)) ||
-        (kind === "format" && /^format/i.test(aria)) ||
+        (kind === "aspectRatio" && /^(?:aspect\s*ratio|t[iỷ]\s*lệ)/i.test(aria)) ||
+        (kind === "format" && /^(?:format|định\s*dạng)/i.test(aria)) ||
         textMatcher.test(text)
       ) {
         return btn;
@@ -452,8 +484,8 @@ export class GeminiImageWorker {
     if (!formatBtn) return;
 
     const aria = ((await formatBtn.getAttribute("aria-label").catch(() => "")) || "").trim();
-    const text = ((await formatBtn.innerText().catch(() => "")) || "").replace(/\s+/g, " ").trim();
-    if (/^format,\s*image$/i.test(aria) || /^image$/i.test(text)) {
+    const text = stripGeminiUiIconTokens((await formatBtn.innerText().catch(() => "")) || "");
+    if (/^(?:format|định\s*dạng),\s*image$/i.test(aria) || /^image$/i.test(text)) {
       return;
     }
     // Khi mới bật Create image lần đầu, button hiển thị "Format" và Gemini mặc định chọn sẵn Image;
@@ -464,7 +496,7 @@ export class GeminiImageWorker {
 
     const imageOption = page
       .locator(GEMINI_SELECTORS.companionMenuRadioItem)
-      .filter({ hasText: /^image$/i })
+      .filter({ hasText: /^\s*(?:image\s+)?(?:image|hình\s*ảnh)\s*$/i })
       .first();
 
     const canEvalFormat = typeof (formatBtn as { evaluate?: unknown }).evaluate === "function";
@@ -482,7 +514,7 @@ export class GeminiImageWorker {
                   imageOption.waitFor({ state: "visible", timeout: 2_000 }),
                 readState: () =>
                   formatBtn.evaluate(
-                    (el): VerifiedClickState => {
+                    (el, menuSel): VerifiedClickState => {
                       const visible = (node: Element) => {
                         const rect = node.getBoundingClientRect();
                         const style = getComputedStyle(node);
@@ -493,16 +525,14 @@ export class GeminiImageWorker {
                           style.visibility === "visible"
                         );
                       };
-                      const menus = Array.from(
-                        document.querySelectorAll('.cdk-overlay-pane [role="menu"], .cdk-overlay-pane gem-menu'),
-                      ).filter(visible);
+                      const menus = Array.from(document.querySelectorAll(menuSel)).filter(visible);
                       if (menus.length > 0) return "satisfied";
                       if (!el.isConnected || !visible(el) || el.closest(':disabled, [aria-disabled="true"], [inert]')) {
                         return "unsafe";
                       }
                       return "ready";
                     },
-                    undefined,
+                    OPEN_MENU_OVERLAY_SELECTOR,
                     { timeout: 1_000 },
                   ),
               },
@@ -671,13 +701,17 @@ export class GeminiImageWorker {
               "message-content .markdown-main-panel",
             ) ||
             latest.querySelector<HTMLElement>("message-content") ||
+            latest.querySelector<HTMLElement>("[data-model-response-turn-id]") ||
             latest;
-          const isBusy = panel.getAttribute("aria-busy") === "true";
+          const turnStatus = latest.getAttribute("data-turn-status");
+          const isBusy =
+            panel.getAttribute("aria-busy") === "true" ||
+            (turnStatus !== null && turnStatus !== "settled");
           const isGenerating = stopVisible || isBusy;
 
           const scopedImages = Array.from(
             latest.querySelectorAll<HTMLImageElement>(
-              "generated-image img, single-image img, img.image",
+              'generated-image img, single-image img, img.image, [data-testid="image-media-container"] img, [data-stream-block*="ImageGenerationOutput"] img',
             ),
           );
           const fallbackImages =
@@ -703,7 +737,7 @@ export class GeminiImageWorker {
             !readyImg &&
             (Boolean(
               latest.querySelector(
-                "generated-image, single-image, .generated-image-container, [data-test-id*='generated-image' i]",
+                'generated-image, single-image, .generated-image-container, [data-test-id*="generated-image" i], [data-testid="image-media-container"], [data-stream-block*="ImageGenerationOutput"]',
               ),
             ) ||
               fallbackImages.some((img) => !img.complete || img.naturalWidth === 0));
@@ -858,7 +892,7 @@ export class GeminiImageWorker {
     const url = resp.url();
     return (
       contentDisposition.includes("attachment") ||
-      /\/rd-gg\/|upsampled_img/i.test(url)
+      /\/(?:rd-gg|rd-gg-dl|gg-dl)\/|upsampled_img/i.test(url)
     );
   }
 
@@ -906,7 +940,7 @@ export class GeminiImageWorker {
         .locator("generated-image img, single-image img, img.image")
         .first();
       if (typeof previewImg.hover === "function") {
-        await previewImg.hover({ timeout: 2_000 }).catch(() => {});
+        await previewImg.hover({ force: true, timeout: 1_200 }).catch(() => {});
         await page.waitForTimeout(220);
         btnVisible = await downloadBtn.isVisible().catch(() => false);
       }
@@ -1039,7 +1073,7 @@ export class GeminiImageWorker {
           const latest = responses[responses.length - 1]!;
           const scopedImages = Array.from(
             latest.querySelectorAll<HTMLImageElement>(
-              "generated-image img, single-image img, img.image",
+              'generated-image img, single-image img, img.image, [data-testid="image-media-container"] img, [data-stream-block*="ImageGenerationOutput"] img',
             ),
           );
           const candidateImages =
@@ -1091,22 +1125,77 @@ export class GeminiImageWorker {
     }
 
     if (imageSrc && /^https?:\/\//i.test(imageSrc)) {
-      const response = await page.request.get(imageSrc).catch(() => null);
-      if (response && response.ok()) {
-        const body = await response.body();
-        if (body.length > 0) {
-          const contentType =
-            response.headers()["content-type"]?.split(";")[0]?.trim() ||
-            "image/png";
-          return {
-            imageBase64: body.toString("base64"),
-            mimeType: contentType,
-          };
+      const candidateUrls = /\/gg-dl\/.*=s\d+-rw$/i.test(imageSrc)
+        ? [imageSrc.replace(/=s\d+-rw$/i, "=s0"), imageSrc]
+        : [imageSrc];
+      for (const targetUrl of candidateUrls) {
+        if (typeof page.request?.get === "function") {
+          const response = await page.request.get(targetUrl).catch(() => null);
+          if (response && response.ok()) {
+            const body = await response.body();
+            const contentType =
+              response.headers()["content-type"]?.split(";")[0]?.trim() ||
+              "image/png";
+            if (body.length > 0 && contentType.startsWith("image/")) {
+              return {
+                imageBase64: body.toString("base64"),
+                mimeType: contentType,
+              };
+            }
+          }
+        }
+        const cdpImage = await this.fetchImageWithCdpCookies(page, targetUrl);
+        if (cdpImage) {
+          return cdpImage;
         }
       }
     }
 
     return null;
+  }
+
+  private async fetchImageWithCdpCookies(
+    page: Page,
+    targetUrl: string,
+  ): Promise<ImageTurnResult | null> {
+    if (typeof page.context !== "function") return null;
+    const ctx = page.context();
+    if (!ctx || typeof ctx.newCDPSession !== "function") return null;
+
+    let cdp: CDPSession | null = null;
+    try {
+      cdp = await ctx.newCDPSession(page).catch(() => null);
+      if (!cdp) return null;
+      const cookiePayload = (await cdp
+        .send("Network.getCookies", { urls: [targetUrl] })
+        .catch(() => null)) as { cookies?: Array<{ name: string; value: string }> } | null;
+      const cookies = cookiePayload?.cookies ?? [];
+      if (cookies.length === 0) return null;
+
+      const cookieHeader = cookies.map((c) => `${c.name}=${c.value}`).join("; ");
+      const res = await fetch(targetUrl, {
+        headers: { Cookie: cookieHeader },
+      }).catch(() => null);
+      if (!res || !res.ok) return null;
+
+      const mimeType = res.headers.get("content-type")?.split(";")[0]?.trim() || "image/png";
+      if (!mimeType.startsWith("image/")) return null;
+
+      const arrayBuffer = await res.arrayBuffer();
+      const buffer = Buffer.from(arrayBuffer);
+      if (buffer.length === 0) return null;
+
+      return {
+        imageBase64: buffer.toString("base64"),
+        mimeType,
+      };
+    } catch {
+      return null;
+    } finally {
+      if (cdp) {
+        await cdp.detach().catch(() => {});
+      }
+    }
   }
 
   private async stopGeneration(page: Page): Promise<boolean> {

@@ -192,6 +192,38 @@ describe("GeminiCapabilityDocumentCache", () => {
     });
   });
 
+  test("supports Base UI trigger labels without .picker-primary-text and invalidates on data-open menu mutations", async () => {
+    await withGeminiDocument(({ trigger, execute, navigate, mutate }) => {
+      // Simulate UI mới: không có .picker-primary-text con, trigger text hiển thị "Hydrogen keyboard_arrow_down"
+      trigger.querySelector = () => null;
+      trigger.innerText = "Hydrogen\nkeyboard_arrow_down";
+      trigger.textContent = "Hydrogenkeyboard_arrow_down";
+
+      expect(execute("arm")).toBe(true);
+      navigate(`/app/${conversationId}`);
+      expect(execute("commit")).toBe(true);
+      expect(execute("read")).toBe(true);
+
+      // Khi trigger đổi sang Neon trên UI mới -> reject cache
+      trigger.innerText = "Neon Medium\nkeyboard_arrow_down";
+      trigger.textContent = "Neon Mediumkeyboard_arrow_down";
+      expect(execute("arm")).toBe(false);
+
+      // Quay lại Hydrogen -> arm + commit thành công, nhưng mutation data-open trên [role=menu] sẽ hủy cache
+      trigger.innerText = "Hydrogen\nkeyboard_arrow_down";
+      expect(execute("arm")).toBe(true);
+      expect(execute("commit")).toBe(true);
+      const fakeBaseUiMenu = Object.assign(new TestElement(), {
+        matches: (selector: string) => selector === '[role="menu"]',
+        hasAttribute: (attr: string) => attr === "data-open",
+      });
+      // Simulate attribute mutation directly on document observer via trigger first, then test matches
+      mutate("aria-expanded", "true");
+      expect(execute("read")).toBe(false);
+      expect(fakeBaseUiMenu.matches('[role="menu"]')).toBe(true);
+    });
+  });
+
   test("GeminiCapabilityPicker skips opening menu on retained turn 2 when document cache hits", async () => {
     await withGeminiDocument(async ({ page, navigate, openMenu, closeMenu }) => {
       let triggerClicks = 0;

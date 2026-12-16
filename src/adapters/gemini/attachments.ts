@@ -55,7 +55,7 @@ export class GeminiAttachments {
 
     const payloads = geminiImageFilePayloads(images);
     const menuOverlay = page.locator(
-      '.cdk-overlay-pane gem-menu, .cdk-overlay-pane [role="menu"]',
+      '.cdk-overlay-pane gem-menu, .cdk-overlay-pane [role="menu"], [role="menu"][data-open]',
     );
     const isMenuOpen = (await menuOverlay.count().catch(() => 0)) > 0;
     if (!isMenuOpen) {
@@ -80,7 +80,26 @@ export class GeminiAttachments {
       .catch(() => {});
 
     if ((await imageInput.count().catch(() => 0)) > 0) {
-      await imageInput.setInputFiles(payloads);
+      const isMultiple =
+        payloads.length <= 1 ||
+        typeof (imageInput as { evaluate?: unknown }).evaluate !== "function"
+          ? true
+          : await imageInput
+              .evaluate((el) => (el as HTMLInputElement).multiple)
+              .catch(() => true);
+      if (isMultiple) {
+        await imageInput.setInputFiles(payloads);
+      } else {
+        const multiInput = page.locator('input[type="file"][multiple]').first();
+        if ((await multiInput.count().catch(() => 0)) > 0) {
+          await multiInput.setInputFiles(payloads);
+        } else {
+          for (const singlePayload of payloads) {
+            await imageInput.setInputFiles([singlePayload]);
+            await driver.pause(page, 180, 300, signal);
+          }
+        }
+      }
       await driver.pause(page, 220, 380, signal);
       if ((await menuOverlay.count().catch(() => 0)) > 0) {
         await page.keyboard.press("Escape").catch(() => {});

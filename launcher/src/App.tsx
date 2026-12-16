@@ -1348,9 +1348,22 @@ function SetupSurface({
   updateState: (state: LauncherState) => void;
 }) {
   const [localBusy, setLocalBusy] = useState(false);
+  const [selectedProviderId, setSelectedProviderId] = useState<string>(
+    () => browser?.provider || snapshot.state.selectedProvider || resolveProviders(browser, snapshot)[0]?.id || "m365",
+  );
+  const [profileSearch, setProfileSearch] = useState("");
+  const [profileFilter, setProfileFilter] = useState<"all" | "ready" | "limit" | "signed-out">("all");
   const [newProfileNameByProvider, setNewProfileNameByProvider] = useState<Record<string, string>>({});
   const [renamingTarget, setRenamingTarget] = useState<{ providerId: string; profileId: string } | null>(null);
   const [renamingDraft, setRenamingDraft] = useState("");
+  const [pendingDelete, setPendingDelete] = useState<{
+    providerId: string;
+    providerName: string;
+    profileId: string;
+    profileName: string;
+  } | null>(null);
+  const deleteDialogRef = useRef<HTMLDialogElement | null>(null);
+  const deleteDialogTitleId = "setup-delete-profile-title";
 
   useEffect(() => {
     void api?.listProviders?.().catch(() => {});
@@ -1361,11 +1374,55 @@ function SetupSurface({
   const authMap = browser?.authenticatedByProvider || {};
   const smokeMap = snapshot.state.smokePassedByProvider || snapshot.smokePassedByProvider || {};
   const modelSummary = providers.map((item) => item.displayName).join(", ");
-  const isRunningTurn = browser?.status === "running" || browser?.status === "testing";
-  const globalActionDisabled = localBusy || operation?.status === "running" || isRunningTurn;
+
+  useEffect(() => {
+    if (!providers.some((item) => item.id === selectedProviderId)) {
+      setSelectedProviderId(activeProviderId || providers[0]?.id || "m365");
+    }
+  }, [activeProviderId, providers, selectedProviderId]);
+
+  useEffect(() => {
+    const dialog = deleteDialogRef.current;
+    if (!dialog) return;
+    if (pendingDelete && !dialog.open) {
+      dialog.showModal();
+    } else if (!pendingDelete && dialog.open) {
+      dialog.close();
+    }
+  }, [pendingDelete]);
+
+  const runningTargets = useMemo(() => {
+    if (Array.isArray(browser?.runningTargets) && browser.runningTargets.length > 0) {
+      return browser.runningTargets;
+    }
+    return (browser?.tabs ?? [])
+      .filter((tab) => tab.status === "running")
+      .map((tab) => ({
+        providerId: tab.provider || browser?.provider || activeProviderId,
+        profileId: tab.profileId || "default",
+        traceId: tab.traceId,
+      }));
+  }, [activeProviderId, browser?.provider, browser?.runningTargets, browser?.tabs]);
+
+  const runningProviderIds = useMemo(
+    () => new Set(runningTargets.map((target) => target.providerId)),
+    [runningTargets],
+  );
+  const runningProfileKeys = useMemo(
+    () => new Set(runningTargets.map((target) => `${target.providerId}::${(target.profileId || "default").toLowerCase()}`)),
+    [runningTargets],
+  );
+
+  const hasAnyRunningTurn = runningTargets.length > 0 || browser?.status === "running";
+  const isTesting = browser?.status === "testing";
+  const manualOpRunning = Boolean(browser?.manualOperation) || isTesting;
+  const operationRunning = operation?.status === "running";
+  const externalLogin = browser?.externalLogin ?? null;
+  const isExternalLoginActive = Boolean(externalLogin?.active);
+  const coreSetupDisabled = localBusy || operationRunning || manualOpRunning || hasAnyRunningTurn;
 
   const run = async (action: () => Promise<void>) => {
-    if (globalActionDisabled) return;
+    if (localBusy) return;
     setLocalBusy(true);
     setError(null);
     try {
@@ -1378,14 +1435,158 @@ function SetupSurface({
   };
 
   const install = () => run(async () => {
+    if (coreSetupDisabled) return;
     await api!.setupCore();
     updateState((await api!.snapshot()).state);
   });
 
   const uninstall = () => run(async () => {
+    if (coreSetupDisabled) return;
     const result = await api!.uninstallIntegration();
     if (!result.cancelled) updateState(result.state);
   });
+
+  const resolveProviderProfiles = useCallback((provider: BrowserProviderInfo, fallbackAuth: boolean) => {
+    const savedGroup = snapshot.state.providerProfiles?.[provider.id];
+    const list = provider.profiles?.length
+      ? provider.profiles
+      : savedGroup?.profiles ?? [{ id: "default", name: "Default", authenticated: fallbackAuth }];
+    const currentProfileId = provider.activeProfileId || savedGroup?.activeProfileId || "default";
+    return { list, currentProfileId };
+  }, [snapshot.state.providerProfiles]);
+
+  const selectedProvider = providers.find((item) => item.id === selectedProviderId) ?? providers[0];
+  const isSelectedActiveProvider = selectedProvider.id === activeProviderId;
+  const selectedIsExternalChrome = selectedProvider.usesExternalChromeLogin === true || selectedProvider.id === "ai-studio";
+  const selectedActiveProfileAuth = selectedProvider.supportsProfiles
+    ? selectedProvider.profiles?.find((item) => item.id === (selectedProvider.activeProfileId || "default"))?.authenticated
+    : undefined;
+  const selectedIsAuthed = Boolean(
+    selectedActiveProfileAuth
+    ?? authMap[selectedProvider.id]
+    ?? selectedProvider.authenticated
+    ?? (isSelectedActiveProvider && browser?.authenticated),
+  );
+  const selectedIsSmokePassed = Boolean(smokeMap[selectedProvider.id]?.passed);
+  const isSelectedProviderRunning = runningProviderIds.has(selectedProvider.id)
+    || (runningTargets.length === 0 && browser?.status === "running" && isSelectedActiveProvider);
+
+  const { list: selectedProfiles, currentProfileId: selectedCurrentProfileId } = resolveProviderProfiles(
+    selectedProvider,
+    selectedIsAuthed,
+  );
+  const newProfileName = newProfileNameByProvider[selectedProvider.id] || "";
+
+  const duplicateNameSet = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const profile of selectedProfiles) {
+      const normalized = profile.name.trim().toLowerCase();
+      counts.set(normalized, (counts.get(normalized) ?? 0) + 1);
+    }
+    const duplicates = new Set<string>();
+    for (const [key, count] of counts) {
+      if (count > 1) duplicates.add(key);
+    }
+    return duplicates;
+  }, [selectedProfiles]);
+
+  const profileStats = useMemo(() => {
+    let ready = 0;
+    let limited = 0;
+    let signedOut = 0;
+    for (const profile of selectedProfiles) {
+      const limitEntry = limitEntryByKey.get(
+        `${runtimeProviderIdFor(selectedProvider.id)}::${profile.id}`,
+      );
+      const hasLimit = limitEntry?.status === "exhausted"
+        || limitEntry?.status === "warning"
+        || limitEntry?.status === "challenge";
+      if (!profile.authenticated) signedOut += 1;
+      else if (hasLimit) limited += 1;
+      else ready += 1;
+    }
+    return { total: selectedProfiles.length, ready, limited, signedOut };
+  }, [limitEntryByKey, selectedProfiles, selectedProvider.id]);
+
+  const sortedAndFilteredProfiles = useMemo(() => {
+    const query = profileSearch.trim().toLowerCase();
+    const withRank = selectedProfiles.map((profile, originalIndex) => {
+      const limitEntry = limitEntryByKey.get(
+        `${runtimeProviderIdFor(selectedProvider.id)}::${profile.id}`,
+      );
+      const hasLimit = limitEntry?.status === "exhausted"
+        || limitEntry?.status === "warning"
+        || limitEntry?.status === "challenge";
+      const isCurrent = profile.id === selectedCurrentProfileId;
+      const isRunning = runningProfileKeys.has(`${selectedProvider.id}::${profile.id.toLowerCase()}`);
+      const bucket = isCurrent ? 0 : isRunning ? 1 : profile.authenticated ? (hasLimit ? 3 : 2) : 4;
+      return { profile, limitEntry, hasLimit, isCurrent, isRunning, bucket, originalIndex };
+    });
+
+    return withRank
+      .filter((item) => {
+        if (profileFilter === "ready" && (!item.profile.authenticated || item.hasLimit)) return false;
+        if (profileFilter === "limit" && !item.hasLimit) return false;
+        if (profileFilter === "signed-out" && item.profile.authenticated) return false;
+        if (!query) return true;
+        return item.profile.name.toLowerCase().includes(query)
+          || item.profile.id.toLowerCase().includes(query);
+      })
+      .sort((a, b) => (a.bucket - b.bucket) || (a.originalIndex - b.originalIndex));
+  }, [
+    limitEntryByKey,
+    profileFilter,
+    profileSearch,
+    runningProfileKeys,
+    selectedCurrentProfileId,
+    selectedProfiles,
+    selectedProvider.id,
+  ]);
+
+  const runningSummaryText = useMemo(() => {
+    if (runningTargets.length === 0) return "";
+    return runningTargets
+      .map((target) => {
+        const providerItem = providers.find((item) => item.id === target.providerId);
+        const providerName = providerItem?.displayName || target.providerId;
+        const profileItem = providerItem?.profiles?.find((item) => item.id === target.profileId);
+        return profileItem ? `${providerName} (${profileItem.name})` : providerName;
+      })
+      .join(", ");
+  }, [providers, runningTargets]);
+
+  const handleAddProfile = () => {
+    if (localBusy || operationRunning) return;
+    void run(async () => {
+      const created = await api!.createProviderProfile(selectedProvider.id, newProfileName.trim());
+      setNewProfileNameByProvider((prev) => ({ ...prev, [selectedProvider.id]: "" }));
+      setProfileSearch("");
+      setProfileFilter("all");
+      if (selectedIsExternalChrome) {
+        if (!isExternalLoginActive) {
+          if (!hasAnyRunningTurn) await activateBrowser();
+          await api!.openLogin(selectedProvider.id, created.profile.id);
+        }
+      } else if (!hasAnyRunningTurn && !isExternalLoginActive && !manualOpRunning) {
+        await activateBrowser();
+        await api!.openLogin(selectedProvider.id, created.profile.id);
+      }
+    });
+  };
+
+  const smokeDisabledReason = localBusy
+    ? "Action in progress"
+    : operationRunning
+      ? "Wait for the current launcher operation to finish"
+      : manualOpRunning
+        ? "A browser verification or manual action is already running"
+        : isExternalLoginActive
+          ? "Finish or cancel the active Chrome sign-in first"
+          : hasAnyRunningTurn
+            ? "Finish active browser turns before running smoke test"
+            : !selectedIsAuthed
+              ? `Sign in to ${selectedProvider.displayName} first`
+              : undefined;
 
   return (
     <ContentSurface
@@ -1393,117 +1594,416 @@ function SetupSurface({
       subtitle={devProfile
         ? copy.devSetupSubtitle
         : providers.length > 1
-          ? "Sign in and verify web providers to work with Codex."
+          ? "Manage web providers, account profiles, and Codex integration."
           : `Configure ${providers[0].displayName} to work with Codex.`}
       title={devProfile ? copy.devSetupTitle : "Set up Codex Web Providers"}
+      wide
     >
-      {providers.map((provider, providerIndex) => {
-        const isActiveProvider = provider.id === activeProviderId;
-        const activeProfileAuth = provider.supportsProfiles
-          ? provider.profiles?.find((item) => item.id === (provider.activeProfileId || "default"))?.authenticated
-          : undefined;
-        const isAuthed = Boolean(
-          activeProfileAuth
-          ?? authMap[provider.id]
-          ?? provider.authenticated
-          ?? (isActiveProvider && browser?.authenticated),
-        );
-        const isTesting = isActiveProvider && browser?.status === "testing";
-        const isSmokePassed = Boolean(smokeMap[provider.id]?.passed);
-        const signInIndex = providerIndex * 2 + 1;
-        const smokeIndex = providerIndex * 2 + 2;
+      {isExternalLoginActive && externalLogin ? (
+        <div className="setup-banner is-external-signin" role="status">
+          <div className="setup-banner-copy">
+            <strong>
+              Chrome sign-in active: {externalLogin.providerDisplayName || externalLogin.providerId} ({externalLogin.profileName})
+            </strong>
+            <span>
+              {externalLogin.status === "importing"
+                ? "Importing signed-in session cookies into the isolated profile..."
+                : "Finish signing in inside Google Chrome, then click Import session. Running browser turns are unaffected."}
+            </span>
+          </div>
+          <div className="setup-banner-actions">
+            <PrimaryButton
+              disabled={localBusy || externalLogin.status === "importing"}
+              onClick={() => void run(async () => {
+                await api!.completeExternalLogin();
+              })}
+            >
+              {externalLogin.status === "importing" ? "Importing..." : "Import session"}
+            </PrimaryButton>
+            <SecondaryButton
+              disabled={localBusy || externalLogin.status === "importing"}
+              onClick={() => void run(async () => {
+                await api!.cancelExternalLogin();
+              })}
+            >
+              Cancel
+            </SecondaryButton>
+          </div>
+        </div>
+      ) : null}
 
-        const isExternalChromeProvider = provider.usesExternalChromeLogin === true || provider.id === "ai-studio";
-        const newProfileName = newProfileNameByProvider[provider.id] || "";
+      {hasAnyRunningTurn || manualOpRunning ? (
+        <div className="setup-banner is-running" role="status">
+          <div className="setup-banner-copy">
+            <div className="setup-banner-heading">
+              <StateDot state="busy" />
+              <strong>
+                {manualOpRunning
+                  ? `Browser busy: ${browser?.manualOperation || "running verification"}`
+                  : `Active browser turn${runningTargets.length > 1 ? "s" : ""}: ${runningSummaryText || selectedProvider.displayName}`}
+              </strong>
+            </div>
+            <span>
+              Only actions affecting running profiles are paused. You can still rename, add, delete idle profiles, or sign in to other Chrome accounts.
+            </span>
+          </div>
+          <div className="setup-banner-actions">
+            <SecondaryButton onClick={() => void activateBrowser(true)}>
+              Open Browser
+            </SecondaryButton>
+          </div>
+        </div>
+      ) : null}
 
-        return (
-          <div className="setup-provider-group" key={provider.id}>
-            <SectionHeading label={`${provider.displayName} Setup`} spaced={providerIndex > 0} />
-            <div className="setup-list">
-              <SetupRow
-                action={isAuthed
-                  ? copy.signedIn
-                  : browser?.status === "loading" && isActiveProvider
-                    ? copy.checkingSignIn
-                    : (isExternalChromeProvider ? "Sign in with Chrome" : copy.signIn)}
-                complete={isAuthed}
-                description={isExternalChromeProvider
-                  ? `Sign in through your system Google Chrome browser. Session stays isolated per ${provider.displayName} profile.`
-                  : `Sign in directly in the embedded ${provider.displayName} browser. Login stays in this launcher's private profile.`}
-                disabled={globalActionDisabled}
-                index={signInIndex}
-                onAction={() => run(async () => {
-                  await activateBrowser();
-                  if (!isActiveProvider) await api!.switchProvider(provider.id);
-                  await api!.openLogin(provider.id);
+      {!devProfile && snapshot.state.codexRestartRequired ? (
+        <NoticeRow icon="alert" tone="warning">
+          {copy.restartCodex}
+        </NoticeRow>
+      ) : null}
+
+      <div className="setup-layout">
+        <aside className="setup-rail" aria-label="Web providers">
+          <div className="setup-rail-card">
+            <div className="setup-rail-header">
+              <span>Providers</span>
+              <small>{providers.length}</small>
+            </div>
+            <div className="setup-provider-nav" role="tablist" aria-orientation="vertical">
+              {providers.map((provider) => {
+                const isSelected = provider.id === selectedProvider.id;
+                const isActive = provider.id === activeProviderId;
+                const activeAuth = provider.supportsProfiles
+                  ? provider.profiles?.find((item) => item.id === (provider.activeProfileId || "default"))?.authenticated
+                  : undefined;
+                const isAuthed = Boolean(
+                  activeAuth
+                  ?? authMap[provider.id]
+                  ?? provider.authenticated
+                  ?? (isActive && browser?.authenticated),
+                );
+                const isRunning = runningProviderIds.has(provider.id);
+                const { list: pList } = resolveProviderProfiles(provider, isAuthed);
+                const readyCount = pList.filter((item) => item.authenticated).length;
+                const limitCount = pList.filter((item) => {
+                  const entry = limitEntryByKey.get(`${runtimeProviderIdFor(provider.id)}::${item.id}`);
+                  return entry?.status === "exhausted" || entry?.status === "challenge";
+                }).length;
+                const smokePassed = Boolean(smokeMap[provider.id]?.passed);
+
+                return (
+                  <button
+                    aria-selected={isSelected}
+                    className={`setup-provider-tab${isSelected ? " is-selected" : ""}`}
+                    key={provider.id}
+                    onClick={() => {
+                      setSelectedProviderId(provider.id);
+                      setProfileSearch("");
+                      setProfileFilter("all");
+                      setRenamingTarget(null);
+                    }}
+                    role="tab"
+                    type="button"
+                  >
+                    <div className="setup-provider-tab-top">
+                      <span className="setup-provider-tab-title">
+                        <StateDot state={isRunning ? "busy" : isAuthed ? "ready" : "idle"} />
+                        <strong>{provider.displayName}</strong>
+                      </span>
+                      {isRunning ? <span className="setup-chip is-running">Running</span> : null}
+                      {!isRunning && isActive ? <span className="setup-chip is-active">Active</span> : null}
+                    </div>
+                    <div className="setup-provider-tab-meta">
+                      {provider.supportsProfiles ? (
+                        <span>{readyCount}/{pList.length} signed in</span>
+                      ) : (
+                        <span>{isAuthed ? copy.signedIn : "Not signed in"}</span>
+                      )}
+                      {limitCount > 0 ? (
+                        <span className="setup-meta-alert">{limitCount} limit</span>
+                      ) : smokePassed ? (
+                        <span className="setup-meta-ok">Verified</span>
+                      ) : null}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="setup-rail-card setup-core-card">
+            <div className="setup-rail-header">
+              <span>{devProfile ? copy.devCoreSetup : copy.coreSetup}</span>
+              <span className={`setup-chip${snapshot.state.codexCatalogVerified === true ? " is-ready" : ""}`}>
+                {snapshot.state.codexCatalogVerified === true ? "Verified" : "Pending"}
+              </span>
+            </div>
+            <SetupRow
+              action={snapshot.state.coreSetupComplete
+                ? devProfile ? copy.devReinstall : copy.reinstall
+                : devProfile ? copy.devInstall : copy.install}
+              complete={snapshot.state.codexCatalogVerified === true}
+              description={devProfile
+                ? copy.devStepInstallBody
+                : `Configure Codex to expose only installed adapter models (${modelSummary}).`}
+              disabled={coreSetupDisabled}
+              index={providers.length * 2 + 1}
+              onAction={install}
+              repeatable
+              title={devProfile ? copy.devStepInstall : copy.stepInstall}
+            />
+            {!devProfile && snapshot.state.coreSetupComplete ? (
+              <div className="setup-core-uninstall">
+                <SettingRow
+                  body={copy.uninstallIntegrationBody}
+                  label={copy.uninstallIntegration}
+                >
+                  <SecondaryButton
+                    disabled={coreSetupDisabled}
+                    onClick={() => void uninstall()}
+                    title={hasAnyRunningTurn ? "Finish active browser turns before uninstalling" : undefined}
+                  >
+                    {copy.uninstall}
+                  </SecondaryButton>
+                </SettingRow>
+              </div>
+            ) : null}
+          </div>
+        </aside>
+
+        <div className="setup-detail">
+          <section className="setup-provider-hero">
+            <div className="setup-provider-hero-copy">
+              <div className="setup-provider-hero-title">
+                <h2>{selectedProvider.displayName}</h2>
+                <span className={`setup-chip${selectedIsAuthed ? " is-ready" : ""}`}>
+                  {selectedIsAuthed ? copy.signedIn : "Not signed in"}
+                </span>
+                {selectedIsSmokePassed ? <span className="setup-chip is-ready">Verified</span> : null}
+                {isSelectedActiveProvider ? <span className="setup-chip is-active">Active provider</span> : null}
+                {isSelectedProviderRunning ? <span className="setup-chip is-running">Running turn</span> : null}
+              </div>
+              <p>
+                {selectedIsExternalChrome
+                  ? `Sign in through your system Google Chrome browser. Sessions stay isolated per ${selectedProvider.displayName} profile.`
+                  : `Sign in directly in the embedded ${selectedProvider.displayName} browser. Login stays in this launcher's private profile.`}
+              </p>
+            </div>
+            <div className="setup-provider-hero-actions">
+              {!isSelectedActiveProvider ? (
+                <SecondaryButton
+                  disabled={localBusy || operationRunning || manualOpRunning || isExternalLoginActive}
+                  onClick={() => void run(async () => {
+                    await api!.switchProvider(selectedProvider.id);
+                  })}
+                  title={isExternalLoginActive ? "Finish or cancel Chrome sign-in first" : undefined}
+                >
+                  Set active
+                </SecondaryButton>
+              ) : null}
+              <SecondaryButton
+                disabled={
+                  localBusy
+                  || operationRunning
+                  || manualOpRunning
+                  || isExternalLoginActive
+                  || (!selectedIsExternalChrome && isSelectedProviderRunning)
+                  || (selectedIsExternalChrome && !selectedIsAuthed && runningProfileKeys.has(`${selectedProvider.id}::${selectedCurrentProfileId.toLowerCase()}`))
+                }
+                onClick={() => void run(async () => {
+                  const shouldStayOnSetup = selectedIsExternalChrome && !selectedIsAuthed && hasAnyRunningTurn;
+                  if (!shouldStayOnSetup) await activateBrowser();
+                  await api!.openLogin(selectedProvider.id, selectedProvider.supportsProfiles ? selectedCurrentProfileId : undefined);
                 })}
-                title={`Sign in to ${provider.displayName}`}
-              />
-              <SetupRow
-                action={isSmokePassed ? "Verify again" : "Run verify"}
-                complete={isSmokePassed}
-                description={`Send smoke test prompt 'Reply with exactly: CODEX WEB GPT READY' to ${provider.displayName} and verify response.`}
-                disabled={globalActionDisabled || isTesting || !isAuthed}
-                index={smokeIndex}
-                onAction={() => run(async () => {
+              >
+                {selectedIsAuthed
+                  ? "Open browser"
+                  : browser?.status === "loading" && isSelectedActiveProvider
+                    ? copy.checkingSignIn
+                    : (selectedIsExternalChrome ? "Sign in with Chrome" : copy.signIn)}
+              </SecondaryButton>
+              <SecondaryButton
+                disabled={Boolean(smokeDisabledReason)}
+                onClick={() => void run(async () => {
                   await activateBrowser();
-                  if (!isActiveProvider) await api!.switchProvider(provider.id);
-                  await api!.smokeTest(provider.id);
+                  if (!isSelectedActiveProvider) await api!.switchProvider(selectedProvider.id);
+                  await api!.smokeTest(selectedProvider.id);
                   updateState((await api!.snapshot()).state);
                 })}
-                repeatable={true}
-                title={`Run browser smoke test (${provider.displayName})`}
-              />
+                title={smokeDisabledReason}
+              >
+                {selectedIsSmokePassed ? "Verify again" : "Run verify"}
+              </SecondaryButton>
             </div>
-            {provider.supportsProfiles ? (() => {
-              const savedGroup = snapshot.state.providerProfiles?.[provider.id];
-              const providerProfiles = provider.profiles?.length
-                ? provider.profiles
-                : savedGroup?.profiles ?? [{ id: "default", name: "Default", authenticated: isAuthed }];
-              const currentProfileId = provider.activeProfileId || savedGroup?.activeProfileId || "default";
-              return (
-                <div className="profile-manager">
-                  <div className="profile-manager-header">
-                    <span>Account Profiles</span>
-                    <div className="profile-manager-add">
-                      <input
-                        className="profile-name-input"
-                        disabled={globalActionDisabled}
-                        maxLength={40}
-                        onChange={(event) => setNewProfileNameByProvider((prev) => ({
-                          ...prev,
-                          [provider.id]: event.target.value,
-                        }))}
-                        placeholder="Account name (optional)"
-                        type="text"
-                        value={newProfileName}
-                      />
-                      <SecondaryButton
-                        disabled={globalActionDisabled}
-                        onClick={() => void run(async () => {
-                          const created = await api!.createProviderProfile(provider.id, newProfileName.trim());
-                          setNewProfileNameByProvider((prev) => ({ ...prev, [provider.id]: "" }));
-                          await activateBrowser();
-                          await api!.openLogin(provider.id, created.profile.id);
-                        })}
-                      >
-                        Add profile
-                      </SecondaryButton>
-                    </div>
+          </section>
+
+          {selectedProvider.supportsProfiles ? (
+            <section className="profile-manager">
+              <div className="profile-manager-header">
+                <div className="profile-manager-title">
+                  <span>Account Profiles</span>
+                  <div className="profile-manager-stats">
+                    <span>{profileStats.total} total</span>
+                    <span>·</span>
+                    <span className="is-ready">{profileStats.ready} ready</span>
+                    {profileStats.limited > 0 ? (
+                      <>
+                        <span>·</span>
+                        <span className="is-limit">{profileStats.limited} limit</span>
+                      </>
+                    ) : null}
+                    {profileStats.signedOut > 0 ? (
+                      <>
+                        <span>·</span>
+                        <span>{profileStats.signedOut} signed out</span>
+                      </>
+                    ) : null}
                   </div>
-                  <div className="profile-manager-list">
-                    {providerProfiles.map((profile) => {
-                      const isCurrentProfile = profile.id === currentProfileId;
-                      const isEditing =
-                        renamingTarget?.providerId === provider.id
-                        && renamingTarget?.profileId === profile.id;
-                      return (
-                        <div className={`profile-row${isCurrentProfile ? " is-active" : ""}`} key={profile.id}>
+                </div>
+                <form
+                  className="profile-manager-add"
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    handleAddProfile();
+                  }}
+                >
+                  <input
+                    aria-label="New account profile name"
+                    className="profile-name-input"
+                    disabled={localBusy || operationRunning}
+                    maxLength={40}
+                    onChange={(event) => setNewProfileNameByProvider((prev) => ({
+                      ...prev,
+                      [selectedProvider.id]: event.target.value,
+                    }))}
+                    placeholder="Account name (optional)"
+                    type="text"
+                    value={newProfileName}
+                  />
+                  <SecondaryButton
+                    disabled={localBusy || operationRunning}
+                    icon="plus"
+                    onClick={handleAddProfile}
+                  >
+                    Add profile
+                  </SecondaryButton>
+                </form>
+              </div>
+
+              {selectedProfiles.length >= 4 ? (
+                <div className="profile-manager-toolbar">
+                  <div className="profile-search-box">
+                    <Icon name="search" />
+                    <input
+                      aria-label="Filter account profiles"
+                      className="profile-search-input"
+                      onChange={(event) => setProfileSearch(event.target.value)}
+                      placeholder="Filter by name or id..."
+                      type="search"
+                      value={profileSearch}
+                    />
+                  </div>
+                  <div className="profile-filter-pills" role="group" aria-label="Filter profiles by status">
+                    {([
+                      ["all", `All (${profileStats.total})`],
+                      ["ready", `Ready (${profileStats.ready})`],
+                      ["limit", `Limit (${profileStats.limited})`],
+                      ["signed-out", `Signed out (${profileStats.signedOut})`],
+                    ] as const).map(([key, label]) => (
+                      <button
+                        className={`profile-filter-pill${profileFilter === key ? " is-active" : ""}`}
+                        key={key}
+                        onClick={() => setProfileFilter(key)}
+                        type="button"
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              ) : null}
+
+              {sortedAndFilteredProfiles.length === 0 ? (
+                <div className="profile-empty-filter">
+                  <span>No profiles match your filter.</span>
+                  <SecondaryButton
+                    onClick={() => {
+                      setProfileSearch("");
+                      setProfileFilter("all");
+                    }}
+                  >
+                    Reset filter
+                  </SecondaryButton>
+                </div>
+              ) : (
+                <div className="profile-manager-grid">
+                  {sortedAndFilteredProfiles.map(({ profile, limitEntry, isCurrent, isRunning }) => {
+                    const isEditing =
+                      renamingTarget?.providerId === selectedProvider.id
+                      && renamingTarget?.profileId === profile.id;
+                    const alertLabel = limitAlertBadgeText(limitEntry);
+                    const alertTone = limitAlertTone(limitEntry?.status);
+                    const limitDetail = limitEntry?.buckets
+                      ?.filter((bucket) => bucket.severity === "exhausted" || bucket.severity === "warning")
+                      .map((bucket) => (bucket.resetText ? `${bucket.label} (${bucket.resetText})` : bucket.label))
+                      .filter(Boolean)
+                      .join(", ");
+                    const isDuplicateName = duplicateNameSet.has(profile.name.trim().toLowerCase());
+                    const isExternalForThisProfile = isExternalLoginActive
+                      && externalLogin?.providerId === selectedProvider.id
+                      && (externalLogin?.profileId || "default") === profile.id;
+
+                    const useDisabledReason = localBusy
+                      ? "Action in progress"
+                      : operationRunning
+                        ? "Wait for the current launcher operation"
+                        : manualOpRunning
+                          ? "A manual browser operation is running"
+                          : isExternalLoginActive
+                            ? "Finish or cancel Chrome sign-in first"
+                            : isSelectedProviderRunning
+                              ? `Paused while a turn is running on ${selectedProvider.displayName}`
+                              : undefined;
+
+                    const openOrSignInDisabledReason = localBusy
+                      ? "Action in progress"
+                      : operationRunning
+                        ? "Wait for the current launcher operation"
+                        : manualOpRunning
+                          ? "A manual browser operation is running"
+                          : isExternalLoginActive
+                            ? "Finish or cancel the active Chrome sign-in first"
+                            : (!profile.authenticated && selectedIsExternalChrome)
+                              ? (isRunning ? `Turn is currently running on ${profile.name}` : undefined)
+                              : (!isCurrent && isSelectedProviderRunning)
+                                ? `Paused while a turn is running on ${selectedProvider.displayName}`
+                                : undefined;
+
+                    const deleteDisabledReason = localBusy
+                      ? "Action in progress"
+                      : operationRunning
+                        ? "Wait for the current launcher operation"
+                        : manualOpRunning
+                          ? "A manual browser operation is running"
+                          : isExternalForThisProfile
+                            ? "Finish or cancel Chrome sign-in for this profile first"
+                            : isRunning
+                              ? `Cannot delete "${profile.name}" while a turn is running on it`
+                              : (isCurrent && isSelectedProviderRunning)
+                                ? `Cannot delete the active profile while ${selectedProvider.displayName} is running a turn`
+                                : undefined;
+
+                    return (
+                      <article
+                        className={`profile-card${isCurrent ? " is-active" : ""}${isRunning ? " is-running" : ""}`}
+                        key={profile.id}
+                      >
+                        <div className="profile-card-top">
                           <div className="profile-row-info">
-                            <StateDot state={profile.authenticated ? "ready" : "idle"} />
+                            <StateDot state={isRunning ? "busy" : profile.authenticated ? "ready" : "idle"} />
                             {isEditing ? (
                               <input
                                 autoFocus
+                                aria-label="Rename account profile"
                                 className="profile-name-input is-inline"
                                 maxLength={40}
                                 onChange={(event) => setRenamingDraft(event.target.value)}
@@ -1511,8 +2011,9 @@ function SetupSurface({
                                   if (event.key === "Enter") {
                                     if (event.nativeEvent.isComposing) return;
                                     event.preventDefault();
+                                    if (!renamingDraft.trim()) return;
                                     void run(async () => {
-                                      await api!.renameProviderProfile(provider.id, profile.id, renamingDraft);
+                                      await api!.renameProviderProfile(selectedProvider.id, profile.id, renamingDraft);
                                       setRenamingTarget(null);
                                     });
                                   } else if (event.key === "Escape") {
@@ -1523,132 +2024,163 @@ function SetupSurface({
                                 value={renamingDraft}
                               />
                             ) : (
-                              <>
-                                <strong className="profile-row-name">{profile.name}</strong>
-                                {isCurrentProfile ? <span className="profile-active-badge">Active</span> : null}
-                                {(() => {
-                                  const limitEntry = limitEntryByKey.get(
-                                    `${runtimeProviderIdFor(provider.id)}::${profile.id}`,
-                                  );
-                                  const alertLabel = limitAlertBadgeText(limitEntry);
-                                  const tone = limitAlertTone(limitEntry?.status);
-                                  return alertLabel && tone ? (
-                                    <span className={`profile-limit-pill is-${tone}`}>
-                                      {alertLabel}
-                                    </span>
-                                  ) : null;
-                                })()}
-                              </>
+                              <div className="profile-card-identity">
+                                <strong className="profile-row-name" title={`${profile.name} (${profile.id})`}>
+                                  {profile.name}
+                                </strong>
+                                {isDuplicateName ? <code className="profile-id-tag">{profile.id}</code> : null}
+                              </div>
                             )}
                           </div>
-                          <div className="profile-row-actions">
-                            {isEditing ? (
-                              <>
-                                <SecondaryButton
-                                  disabled={globalActionDisabled || !renamingDraft.trim()}
-                                  onClick={() => void run(async () => {
-                                    await api!.renameProviderProfile(provider.id, profile.id, renamingDraft);
-                                    setRenamingTarget(null);
-                                  })}
-                                >
-                                  Save
-                                </SecondaryButton>
-                                <SecondaryButton
-                                  onClick={() => setRenamingTarget(null)}
-                                >
-                                  Cancel
-                                </SecondaryButton>
-                              </>
-                            ) : (
-                              <>
-                                {!isCurrentProfile ? (
-                                  <SecondaryButton
-                                    disabled={globalActionDisabled}
-                                    onClick={() => void run(async () => {
-                                      if (!isActiveProvider) await api!.switchProvider(provider.id);
-                                      await api!.switchProviderProfile(provider.id, profile.id);
-                                    })}
-                                  >
-                                    Use
-                                  </SecondaryButton>
-                                ) : null}
-                                <SecondaryButton
-                                  disabled={globalActionDisabled}
-                                  onClick={() => void run(async () => {
-                                    await activateBrowser();
-                                    if (!isActiveProvider) await api!.switchProvider(provider.id);
-                                    await api!.openLogin(provider.id, profile.id);
-                                  })}
-                                >
-                                  {profile.authenticated ? "Open" : (isExternalChromeProvider ? "Sign in with Chrome" : "Sign in")}
-                                </SecondaryButton>
-                                <SecondaryButton
-                                  disabled={globalActionDisabled}
-                                  onClick={() => {
-                                    setRenamingTarget({ providerId: provider.id, profileId: profile.id });
-                                    setRenamingDraft(profile.name);
-                                  }}
-                                >
-                                  Rename
-                                </SecondaryButton>
-                                {profile.id !== "default" ? (
-                                  <SecondaryButton
-                                    disabled={globalActionDisabled}
-                                    onClick={() => void run(async () => {
-                                      await api!.deleteProviderProfile(provider.id, profile.id);
-                                    })}
-                                  >
-                                    Delete
-                                  </SecondaryButton>
-                                ) : null}
-                              </>
-                            )}
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                </div>
-              );
-            })() : null}
-          </div>
-        );
-      })}
 
-      {/* ── Install Section ── */}
-      <SectionHeading label={devProfile ? copy.devCoreSetup : copy.coreSetup} spaced />
-      <div className="setup-list">
-        <SetupRow
-          action={snapshot.state.coreSetupComplete
-            ? devProfile ? copy.devReinstall : copy.reinstall
-            : devProfile ? copy.devInstall : copy.install}
-          complete={snapshot.state.codexCatalogVerified === true}
-          description={devProfile
-            ? copy.devStepInstallBody
-            : `Configure Codex to expose only installed adapter models (${modelSummary}).`}
-          disabled={globalActionDisabled}
-          index={providers.length * 2 + 1}
-          onAction={install}
-          repeatable
-          title={devProfile ? copy.devStepInstall : copy.stepInstall}
-        />
-        {!devProfile && snapshot.state.coreSetupComplete ? (
-          <SettingRow
-            body={copy.uninstallIntegrationBody}
-            label={copy.uninstallIntegration}
-          >
-            <SecondaryButton disabled={globalActionDisabled} onClick={() => void uninstall()}>
-              {copy.uninstall}
-            </SecondaryButton>
-          </SettingRow>
-        ) : null}
+                          {!isEditing ? (
+                            <div className="profile-card-icon-actions">
+                              <IconButton
+                                disabled={localBusy}
+                                icon="pencil"
+                                label={`Rename ${profile.name}`}
+                                onClick={() => {
+                                  setRenamingTarget({ providerId: selectedProvider.id, profileId: profile.id });
+                                  setRenamingDraft(profile.name);
+                                }}
+                              />
+                              {profile.id !== "default" ? (
+                                <IconButton
+                                  disabled={Boolean(deleteDisabledReason)}
+                                  icon="trash"
+                                  label={deleteDisabledReason || `Delete ${profile.name}`}
+                                  onClick={() => setPendingDelete({
+                                    providerId: selectedProvider.id,
+                                    providerName: selectedProvider.displayName,
+                                    profileId: profile.id,
+                                    profileName: profile.name,
+                                  })}
+                                />
+                              ) : null}
+                            </div>
+                          ) : null}
+                        </div>
+
+                        <div className="profile-card-badges">
+                          {isCurrent ? <span className="profile-active-badge">Active</span> : null}
+                          {isRunning ? <span className="setup-chip is-running">Running turn</span> : null}
+                          {isExternalForThisProfile ? <span className="setup-chip is-active">Chrome sign-in</span> : null}
+                          {!profile.authenticated ? <span className="profile-muted-pill">Not signed in</span> : null}
+                          {alertLabel && alertTone ? (
+                            <span
+                              className={`profile-limit-pill is-${alertTone}`}
+                              title={limitDetail || alertLabel}
+                            >
+                              {alertLabel}
+                            </span>
+                          ) : null}
+                        </div>
+
+                        <div className="profile-card-footer">
+                          {isEditing ? (
+                            <>
+                              <SecondaryButton
+                                disabled={localBusy || !renamingDraft.trim()}
+                                onClick={() => void run(async () => {
+                                  await api!.renameProviderProfile(selectedProvider.id, profile.id, renamingDraft);
+                                  setRenamingTarget(null);
+                                })}
+                              >
+                                Save
+                              </SecondaryButton>
+                              <SecondaryButton onClick={() => setRenamingTarget(null)}>
+                                Cancel
+                              </SecondaryButton>
+                            </>
+                          ) : (
+                            <>
+                              {!isCurrent ? (
+                                <SecondaryButton
+                                  disabled={Boolean(useDisabledReason)}
+                                  onClick={() => void run(async () => {
+                                    await api!.switchProviderProfile(selectedProvider.id, profile.id);
+                                  })}
+                                  title={useDisabledReason}
+                                >
+                                  Use
+                                </SecondaryButton>
+                              ) : null}
+                              <SecondaryButton
+                                disabled={Boolean(openOrSignInDisabledReason)}
+                                onClick={() => void run(async () => {
+                                  const backgroundChromeSignIn = !profile.authenticated
+                                    && selectedIsExternalChrome
+                                    && hasAnyRunningTurn;
+                                  if (!backgroundChromeSignIn) await activateBrowser();
+                                  await api!.openLogin(selectedProvider.id, profile.id);
+                                })}
+                                title={openOrSignInDisabledReason}
+                              >
+                                {profile.authenticated
+                                  ? "Open"
+                                  : (selectedIsExternalChrome ? "Sign in with Chrome" : "Sign in")}
+                              </SecondaryButton>
+                            </>
+                          )}
+                        </div>
+                      </article>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
+          ) : (
+            <section className="setup-single-profile-note">
+              <Icon name="info" />
+              <span>
+                {selectedProvider.displayName} uses a single isolated session in Codex Hub. Use the buttons above to sign in or verify the connection.
+              </span>
+            </section>
+          )}
+        </div>
       </div>
 
-      {!devProfile && snapshot.state.codexRestartRequired ? (
-        <NoticeRow icon="alert" tone="warning">
-          {copy.restartCodex}
-        </NoticeRow>
-      ) : null}
+      <dialog
+        aria-labelledby={deleteDialogTitleId}
+        className="setup-confirm-dialog"
+        {...({ closedby: "any" } as Record<string, string>)}
+        onClose={() => setPendingDelete(null)}
+        ref={deleteDialogRef}
+      >
+        {pendingDelete ? (
+          <div className="setup-confirm-dialog-body">
+            <h1 id={deleteDialogTitleId}>Delete profile &ldquo;{pendingDelete.profileName}&rdquo;?</h1>
+            <p>
+              This removes the saved session cookies, browser storage, and isolated Chrome login profile for{" "}
+              <code>{pendingDelete.profileId}</code> under <strong>{pendingDelete.providerName}</strong>. This cannot be undone.
+            </p>
+            <div className="setup-confirm-dialog-actions">
+              <button
+                autoFocus
+                className="button-secondary"
+                onClick={() => setPendingDelete(null)}
+                type="button"
+              >
+                Cancel
+              </button>
+              <button
+                className="button-danger"
+                disabled={localBusy}
+                onClick={() => {
+                  const target = pendingDelete;
+                  setPendingDelete(null);
+                  void run(async () => {
+                    await api!.deleteProviderProfile(target.providerId, target.profileId);
+                  });
+                }}
+                type="button"
+              >
+                Delete profile
+              </button>
+            </div>
+          </div>
+        ) : null}
+      </dialog>
     </ContentSurface>
   );
 }
@@ -1993,6 +2525,7 @@ function ContentSurface({
   narrow = false,
   subtitle,
   title,
+  wide = false,
 }: {
   children: ReactNode;
   eyebrow?: string;
@@ -2001,10 +2534,11 @@ function ContentSurface({
   narrow?: boolean;
   subtitle?: string;
   title: string;
+  wide?: boolean;
 }) {
   return (
     <section className="content-surface">
-      <div className={`content-scroll${full ? " is-full" : ""}${narrow ? " is-narrow" : ""}${fit ? " is-fit" : ""}`}>
+      <div className={`content-scroll${full ? " is-full" : ""}${wide ? " is-wide" : ""}${narrow ? " is-narrow" : ""}${fit ? " is-fit" : ""}`}>
         <header className="surface-header">
           {eyebrow ? <span>{eyebrow}</span> : null}
           <h1>{title}</h1>
@@ -2308,13 +2842,15 @@ function PrimaryButton({
   children,
   disabled = false,
   onClick,
+  title,
 }: {
   children: ReactNode;
   disabled?: boolean;
   onClick: () => void;
+  title?: string;
 }) {
   return (
-    <button className="button-primary" disabled={disabled} onClick={onClick} type="button">
+    <button className="button-primary" disabled={disabled} onClick={onClick} title={title} type="button">
       {children}
     </button>
   );
@@ -2327,6 +2863,7 @@ function SecondaryButton({
   icon,
   onClick,
   style,
+  title,
 }: {
   children: ReactNode;
   className?: string;
@@ -2334,9 +2871,10 @@ function SecondaryButton({
   icon?: IconName;
   onClick: () => void;
   style?: CSSProperties;
+  title?: string;
 }) {
   return (
-    <button className={`button-secondary${className ? ` ${className}` : ""}`} disabled={disabled} onClick={onClick} style={style} type="button">
+    <button className={`button-secondary${className ? ` ${className}` : ""}`} disabled={disabled} onClick={onClick} style={style} title={title} type="button">
       {icon ? <Icon name={icon} /> : null}
       <span>{children}</span>
     </button>

@@ -152,13 +152,20 @@ export function executeGeminiCapabilityCacheCommand(command: CacheCommand): bool
     if (normalizedExpected) {
       const labelEl =
         trigger.querySelector<HTMLElement>(command.primaryTextSelector) ||
-        document.querySelector<HTMLElement>(command.primaryTextSelector);
+        document.querySelector<HTMLElement>(command.primaryTextSelector) ||
+        trigger;
       if (labelEl && isVisible(labelEl)) {
         const currentLabel = (labelEl.innerText || labelEl.textContent || "")
+          .replace(/\b(?:keyboard_arrow_down|expand_more|selected\s+model:|mô\s+hình\s+đã\s+chọn:)\b/gi, " ")
           .replace(/\s+/g, " ")
           .trim()
           .toLowerCase();
-        if (currentLabel && !currentLabel.includes(normalizedExpected)) {
+        const baseModelToken = normalizedExpected.replace(/^\d+(?:\.\d+)?\s+/, "").trim();
+        const matchesLabel =
+          currentLabel.includes(normalizedExpected) ||
+          (baseModelToken.length >= 3 &&
+            (currentLabel === baseModelToken || currentLabel.startsWith(`${baseModelToken} `)));
+        if (currentLabel && !matchesLabel) {
           return false;
         }
       }
@@ -274,15 +281,24 @@ export function executeGeminiCapabilityCacheCommand(command: CacheCommand): bool
       ) {
         return invalidate();
       }
+      if (
+        element.matches('[role="menu"]') &&
+        record.attributeName === "data-open" &&
+        (record.oldValue !== null || element.hasAttribute("data-open"))
+      ) {
+        return invalidate();
+      }
     }
-    if (document.querySelector('gem-menu[data-visible="true"]')) invalidate();
+    if (document.querySelector('gem-menu[data-visible="true"], [role="menu"][data-open]')) {
+      invalidate();
+    }
   });
   observer.observe(document.documentElement, {
     subtree: true,
     childList: true,
     attributes: true,
     attributeOldValue: true,
-    attributeFilter: ["aria-expanded", "data-visible"],
+    attributeFilter: ["aria-expanded", "data-visible", "data-open"],
   });
   navigation.addEventListener("navigate", onNavigate);
   window.addEventListener("pagehide", invalidate);

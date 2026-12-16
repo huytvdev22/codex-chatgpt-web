@@ -4,6 +4,7 @@ import {
   GEMINI_SELECTORS,
   GeminiBrowserWorker,
   GeminiCapabilityPicker,
+  GeminiClipboardSalvage,
   GeminiDomObserver,
   detectGeminiLimitReachedError,
   normalizeCopiedGeminiSnippet,
@@ -1656,5 +1657,477 @@ describe("GeminiBrowserWorker, DomObserver & ClipboardSalvage", () => {
 
     expect(result.modelSelected).toBe(true);
     expect(result.reason).toBeUndefined();
+  });
+
+  test("GeminiCapabilityPicker chọn được model và Thinking level trên giao diện Base UI mới (role=menu data-open, bard-mode-option-*, check_small)", async () => {
+    const picker = new GeminiCapabilityPicker();
+    let mainMenuOpen = false;
+    let submenuOpen = false;
+    let selectedModel = "e6fa609c3fa255c0";
+    let selectedEffort = "low" as "low" | "medium" | "high";
+
+    const makeSubItem = (effort: "low" | "medium" | "high", label: string) => ({
+      isVisible: async () => submenuOpen,
+      innerText: async () =>
+        selectedEffort === effort ? `check_small\n${label}` : label,
+      getAttribute: async (attr: string) => {
+        if (attr === "aria-checked") return selectedEffort === effort ? "true" : "false";
+        return null;
+      },
+      click: async () => {
+        selectedEffort = effort;
+        submenuOpen = false;
+        mainMenuOpen = false;
+      },
+    });
+
+    const subItems = [
+      makeSubItem("low", "Thấp\nNhanh và hiệu quả"),
+      makeSubItem("medium", "Trung bình\nĐộ sâu cân bằng"),
+      makeSubItem("high", "Cao\nCực kỳ kỹ lưỡng"),
+    ];
+
+    const fakePage = {
+      waitForTimeout: async () => {},
+      keyboard: {
+        press: async () => {
+          mainMenuOpen = false;
+          submenuOpen = false;
+        },
+      },
+      locator: (selector: string) => {
+        if (selector === GEMINI_SELECTORS.modePickerTrigger) {
+          return {
+            first: () => ({
+              isVisible: async () => true,
+              isDisabled: async () => false,
+              getAttribute: async (attr: string) => {
+                if (attr === "aria-controls") return mainMenuOpen ? "_r_2u_" : null;
+                if (attr === "aria-expanded") return mainMenuOpen ? "true" : "false";
+                return null;
+              },
+              click: async () => {
+                mainMenuOpen = true;
+              },
+            }),
+            count: async () => 1,
+          };
+        }
+        if (selector === "#_r_2u_" || selector === GEMINI_SELECTORS.modeMenu) {
+          return {
+            first: () => ({
+              isVisible: async () => mainMenuOpen,
+              waitFor: async () => {},
+              locator: (inner: string) => {
+                if (inner === GEMINI_SELECTORS.thinkingLevelTrigger) {
+                  return {
+                    first: () => ({
+                      isVisible: async () => mainMenuOpen,
+                      getAttribute: async (attr: string) => {
+                        if (attr === "aria-controls") return submenuOpen ? "_r_2g_" : null;
+                        return null;
+                      },
+                      hover: async () => {
+                        submenuOpen = true;
+                      },
+                      click: async () => {
+                        submenuOpen = true;
+                      },
+                    }),
+                  };
+                }
+                if (inner.includes("bard-mode-option-56fdd199312815e2")) {
+                  return {
+                    first: () => ({
+                      isVisible: async () => mainMenuOpen,
+                      getAttribute: async (attr: string) =>
+                        attr === "aria-checked"
+                          ? selectedModel === "56fdd199312815e2"
+                            ? "true"
+                            : "false"
+                          : null,
+                      click: async () => {
+                        selectedModel = "56fdd199312815e2";
+                        mainMenuOpen = false;
+                      },
+                    }),
+                  };
+                }
+                return {
+                  count: async () => 2,
+                  nth: (i: number) => ({
+                    isVisible: async () => mainMenuOpen,
+                    innerText: async () =>
+                      i === 0 ? "Trợ giúp hằng ngày\n4 Hydrogen" : "Phân tích sâu hơn\n4 Neon",
+                    getAttribute: async (attr: string) =>
+                      attr === "aria-checked" ? "false" : null,
+                  }),
+                };
+              },
+            }),
+          };
+        }
+        if (selector === "#_r_2g_") {
+          return {
+            isVisible: async () => submenuOpen,
+            waitFor: async () => {},
+            locator: () => ({
+              count: async () => subItems.length,
+              nth: (i: number) => subItems[i]!,
+            }),
+          };
+        }
+        return { first: () => ({ isVisible: async () => false }) };
+      },
+    } as unknown as Page;
+
+    const result = await picker.ensureCapabilityDetailed(fakePage, {
+      modelSlug: "gemini/4-hydrogen",
+      modelLabel: "4 Hydrogen",
+      remoteModelId: "56fdd199312815e2",
+      thinkingEffort: "high",
+      isAccountDefault: true,
+    });
+
+    expect(result).toEqual({ modelSelected: true, thinkingSelected: true });
+    expect(selectedModel).toBe("56fdd199312815e2");
+    expect(selectedEffort).toBe("high");
+  });
+
+  test("insertGeminiPrompt dùng .fill() thay vì replaceChildren cho Lexical editor [data-test-id='prompt-input'] khi prompt > 1500 ký tự", async () => {
+    const worker = new TestableGeminiWorker();
+    const calls: string[] = [];
+    const filledTexts: string[] = [];
+    const longPrompt = "A".repeat(2_200) + "\n" + "B".repeat(500);
+    let currentContent = "";
+
+    const fakeComposer = {
+      isVisible: async () => true,
+      click: async () => {},
+      focus: async () => {},
+      fill: async (val: string) => {
+        calls.push(val === "" ? "clear-fill" : "insert-fill");
+        filledTexts.push(val);
+        currentContent = val;
+      },
+      textContent: async () => currentContent,
+    };
+    const fakeSend = {
+      isVisible: async () => true,
+      isEnabled: async () => true,
+    };
+
+    const fakePage = {
+      waitForTimeout: async () => {},
+      keyboard: { press: async () => {} },
+      evaluate: async () => "lexical",
+      locator: (selector: string) => {
+        const target = selector.includes("send") ? fakeSend : fakeComposer;
+        return {
+          count: async () => 1,
+          nth: () => target,
+        };
+      },
+    } as unknown as Page;
+
+    await worker.callInsertPrompt(fakePage, longPrompt, {
+      prompt: longPrompt,
+      onChunk: () => {},
+    });
+
+    expect(calls).toEqual(["clear-fill", "insert-fill"]);
+    expect(filledTexts[1]).toBe(longPrompt);
+  });
+
+  test("GEMINI_SELECTORS hỗ trợ đồng thời UI cũ và UI Base UI mới cho response, code block và copy button", () => {
+    expect(GEMINI_SELECTORS.modeMenu).toContain('[role="menu"][data-open][aria-labelledby]:not([data-nested])');
+    expect(GEMINI_SELECTORS.thinkingLevelTrigger).toContain('[role="menuitem"][aria-haspopup="menu"]');
+    expect(GEMINI_SELECTORS.assistantResponse).toContain('section[data-test-id="model-response"]');
+    expect(GEMINI_SELECTORS.assistantMessage).toContain("[data-model-response-turn-id]");
+    expect(GEMINI_SELECTORS.copyAssistantResponseButton).toContain('button[data-testid="response-copy-button"]');
+    expect(GEMINI_SELECTORS.copyCodeButton).toContain('button[data-testid="gem-copy-button"]');
+    expect(GEMINI_SELECTORS.codeBlock).toContain('div[data-testid="code-block"]');
+    expect(GEMINI_SELECTORS.sendButton).toContain('button[data-test-id="send-button"]');
+    expect(GEMINI_SELECTORS.thinkingContainers).toContain('[data-testid="chat-thought-card"]');
+    expect(GEMINI_SELECTORS.thinkingActivity).toContain('[data-testid="chat-turn-thinking"]');
+  });
+
+  test("GeminiDomObserver và GeminiClipboardSalvage xử lý sạch DOM Base UI mới (data-turn-status, chat-response-action-bar, div code-block)", async () => {
+    class MiniEl {
+      public readonly tagName: string;
+      public readonly attrs: Record<string, string>;
+      public readonly children: MiniEl[] = [];
+      public parentElement: MiniEl | null = null;
+      public id = "";
+      public className = "";
+      public classList = {
+        add: (...names: string[]) => {
+          const cur = new Set(this.className.split(/\s+/).filter(Boolean));
+          for (const n of names) cur.add(n);
+          this.className = Array.from(cur).join(" ");
+          this.attrs.class = this.className;
+        },
+      };
+      public style = { visibility: "visible", display: "block", opacity: "1" };
+      private ownText: string;
+
+      constructor(
+        tag: string,
+        opts: { attrs?: Record<string, string>; text?: string; children?: MiniEl[] } = {},
+      ) {
+        this.tagName = tag.toUpperCase();
+        this.attrs = { ...(opts.attrs ?? {}) };
+        this.id = this.attrs.id ?? "";
+        this.className = this.attrs.class ?? "";
+        this.ownText = opts.text ?? "";
+        for (const c of opts.children ?? []) {
+          c.parentElement = this;
+          this.children.push(c);
+        }
+      }
+
+      get textContent(): string {
+        return this.children.length === 0
+          ? this.ownText
+          : this.children.map((c) => c.textContent).join("");
+      }
+
+      get innerText(): string {
+        return this.textContent;
+      }
+
+      get innerHTML(): string {
+        return this.children.map((c) => c.outerHtml()).join("") || this.ownText;
+      }
+
+      private outerHtml(): string {
+        const cls = this.className ? ` class="${this.className}"` : "";
+        return `<${this.tagName.toLowerCase()}${cls}>${this.innerHTML}</${this.tagName.toLowerCase()}>`;
+      }
+
+      getBoundingClientRect() {
+        return { width: 120, height: 32, top: 10, left: 10, right: 130, bottom: 42 };
+      }
+      getAttribute(k: string): string | null {
+        return Object.prototype.hasOwnProperty.call(this.attrs, k) ? this.attrs[k]! : null;
+      }
+      setAttribute(k: string, v: string): void {
+        this.attrs[k] = v;
+        if (k === "id") this.id = v;
+      }
+      removeAttribute(k: string): void {
+        delete this.attrs[k];
+      }
+      contains(target: MiniEl | null): boolean {
+        for (let cur = target; cur; cur = cur.parentElement) {
+          if (cur === this) return true;
+        }
+        return false;
+      }
+      remove(): void {
+        if (!this.parentElement) return;
+        const idx = this.parentElement.children.indexOf(this);
+        if (idx >= 0) this.parentElement.children.splice(idx, 1);
+        this.parentElement = null;
+      }
+      replaceWith(next: MiniEl): void {
+        if (!this.parentElement) return;
+        const idx = this.parentElement.children.indexOf(this);
+        next.parentElement = this.parentElement;
+        if (idx >= 0) this.parentElement.children[idx] = next;
+      }
+      cloneNode(deep = false): MiniEl {
+        return new MiniEl(this.tagName, {
+          attrs: { ...this.attrs },
+          text: this.ownText,
+          children: deep ? this.children.map((c) => c.cloneNode(true)) : [],
+        });
+      }
+      matches(selector: string): boolean {
+        return selector
+          .split(",")
+          .map((s) => s.trim())
+          .filter(Boolean)
+          .some((part) => {
+            if (part.includes(" ")) return false;
+            const attrMatch = Array.from(part.matchAll(/\[([^\]=]+)(?:="([^"]*)")?\]/g));
+            const tag = part.replace(/\[[^\]]+\]/g, "").replace(/^\./, "").trim().toLowerCase();
+            if (tag && !part.startsWith(".") && this.tagName.toLowerCase() !== tag) return false;
+            if (part.startsWith(".") && !this.className.split(/\s+/).includes(tag)) return false;
+            return attrMatch.every(([, attr, val]) =>
+              val === undefined ? this.getAttribute(attr!) !== null : this.getAttribute(attr!) === val,
+            );
+          });
+      }
+      closest(selector: string): MiniEl | null {
+        for (let cur: MiniEl | null = this; cur; cur = cur.parentElement) {
+          if (cur.matches(selector)) return cur;
+        }
+        return null;
+      }
+      querySelectorAll(selector: string): MiniEl[] {
+        const out: MiniEl[] = [];
+        const visit = (node: MiniEl) => {
+          for (const ch of node.children) {
+            if (ch.matches(selector)) out.push(ch);
+            visit(ch);
+          }
+        };
+        visit(this);
+        return out;
+      }
+      querySelector(selector: string): MiniEl | null {
+        return this.querySelectorAll(selector)[0] ?? null;
+      }
+    }
+
+    const oldResp = new MiniEl("section", {
+      attrs: { "data-test-id": "model-response", "data-turn-status": "settled" },
+      children: [
+        new MiniEl("div", {
+          attrs: { "data-model-response-turn-id": "r_old" },
+          text: "Old answer",
+        }),
+      ],
+    });
+    const codeCopyBtn = new MiniEl("button", {
+      attrs: { "data-testid": "gem-copy-button" },
+      text: "Copy code",
+    });
+    const footerCopyBtn = new MiniEl("button", {
+      attrs: { "data-testid": "response-copy-button", "aria-label": "Copy response" },
+      text: "Copy",
+    });
+    const newResp = new MiniEl("section", {
+      attrs: { "data-test-id": "model-response", "data-turn-status": "streaming" },
+      children: [
+        new MiniEl("div", {
+          attrs: { "data-model-response-turn-id": "r_new" },
+          children: [
+            new MiniEl("div", {
+              attrs: { "data-testid": "code-block" },
+              children: [
+                new MiniEl("div", {
+                  children: [new MiniEl("span", { text: "Markdown" }), codeCopyBtn],
+                }),
+                new MiniEl("div", {
+                  children: [
+                    new MiniEl("pre", {
+                      children: [
+                        new MiniEl("code", { text: "<webResponse>BASE_UI_OK</webResponse>" }),
+                      ],
+                    }),
+                  ],
+                }),
+              ],
+            }),
+          ],
+        }),
+        new MiniEl("div", {
+          attrs: { "data-testid": "chat-response-action-bar" },
+          children: [footerCopyBtn],
+        }),
+      ],
+    });
+
+    const root = new MiniEl("main", { children: [oldResp] });
+    const g = globalThis as unknown as {
+      document?: unknown;
+      window?: Record<string, unknown>;
+      getComputedStyle?: unknown;
+      navigator?: unknown;
+    };
+    const prevDoc = g.document;
+    const prevWin = g.window;
+    const prevStyle = g.getComputedStyle;
+    const prevNav = g.navigator;
+    let clipboardText = "<webResponse>BASE_UI_OK</webResponse>";
+    g.document = root;
+    g.window = {
+      __codex_suppress_os_clipboard_write: false,
+      __gemini_last_copied_code: null,
+    };
+    g.getComputedStyle = () => ({ display: "block", visibility: "visible", opacity: "1" });
+    g.navigator = { clipboard: { readText: async () => clipboardText } };
+
+    const makeLocator = (node: MiniEl | null, onClick?: () => void) => ({
+      isVisible: async () => Boolean(node),
+      click: async () => {
+        onClick?.();
+      },
+      last: () => makeLocator(node, onClick),
+    });
+
+    const fakePage = {
+      evaluate: async <A, R>(fn: (arg: A) => R, arg: A) => fn(arg),
+      waitForTimeout: async () => {},
+      locator: (selector: string) => {
+        const targetMatch = /data-codex-gemini-target="([^"]+)"/.exec(selector);
+        const marked = targetMatch
+          ? root.querySelector(`[data-codex-gemini-target="${targetMatch[1]}"]`)
+          : null;
+        return {
+          locator: (inner: string) => {
+            if (!marked) return makeLocator(null);
+            const found = marked.querySelectorAll(inner);
+            const node = found[found.length - 1] ?? null;
+            return makeLocator(node, () => {
+              if (node === codeCopyBtn) {
+                g.window!.__gemini_last_copied_code = "<webResponse>BASE_UI_OK</webResponse>";
+              } else if (node === footerCopyBtn) {
+                g.window!.__gemini_last_copied_code = "````markdown\n<webResponse>FOOTER_OK</webResponse>\n````";
+              }
+            });
+          },
+        };
+      },
+    } as unknown as Page;
+
+    try {
+      const observer = new GeminiDomObserver();
+      const baseline = await observer.captureBaseline(fakePage);
+      expect(baseline.responseIds).toEqual(["r_old"]);
+
+      root.children.push(newResp);
+      newResp.parentElement = root;
+
+      const streaming = await observer.captureStatus(fakePage, baseline);
+      expect(streaming.hasNewResponse).toBe(true);
+      expect(streaming.responseId).toBe("r_new");
+      expect(streaming.isBusy).toBe(true);
+      expect(streaming.isGenerating).toBe(true);
+
+      newResp.setAttribute("data-turn-status", "settled");
+      const settled = await observer.captureStatus(fakePage, baseline);
+      expect(settled.isBusy).toBe(false);
+      expect(settled.isGenerating).toBe(false);
+      expect(settled.hasCopyControl).toBe(true);
+      expect(settled.singleCodeBlockText).toBe("<webResponse>BASE_UI_OK</webResponse>");
+      expect(settled.rawHtml).toContain('class="language-markdown"');
+      expect(settled.rawText).not.toContain("Markdown");
+      expect(settled.rawText).not.toContain("Copy code");
+      expect(settled.rawText).not.toContain("Copy");
+
+      clipboardText = "";
+      const salvage = new GeminiClipboardSalvage();
+      const copiedSingle = await salvage.extractCopiedResponse(fakePage, baseline);
+      expect(copiedSingle).toBe("````markdown\n<webResponse>BASE_UI_OK</webResponse>\n````");
+
+      // Thêm 1 code-block thứ hai -> singleCodeBlock=false -> ưu tiên footer response-copy-button
+      const turnPanel = newResp.querySelector("[data-model-response-turn-id]")!;
+      turnPanel.children.push(
+        new MiniEl("div", {
+          attrs: { "data-testid": "code-block" },
+          children: [new MiniEl("pre", { children: [new MiniEl("code", { text: "extra" })] })],
+        }),
+      );
+      const copiedFooter = await salvage.extractCopiedResponse(fakePage, baseline);
+      expect(copiedFooter).toBe("````markdown\n<webResponse>FOOTER_OK</webResponse>\n````");
+    } finally {
+      g.document = prevDoc;
+      g.window = prevWin;
+      g.getComputedStyle = prevStyle;
+      g.navigator = prevNav;
+    }
   });
 });

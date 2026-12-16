@@ -24,6 +24,9 @@
 13. **Tối ưu hiệu năng dựa trên số đo (Measure-First Performance):**
     - Trước khi tối ưu tốc độ hoặc cơ chế cache/pool/prewarm, đọc và thực hiện theo [.agents/skills/performance-benchmark/SKILL.md](.agents/skills/performance-benchmark/SKILL.md) để ghi **Baseline** bằng `PerformanceStore` của Launcher và đo lại **After** trên bản Launcher đã build lại với mã nguồn mới.
     - Không kết luận tối ưu thành công chỉ từ unit test hay 1 mốc thời gian ngắn; phải kiểm chứng cả `acquisitionKind`, breakdown timing (`acquireMs`, `cdpConnectionMs`, `modelSelectionMs`, `timeToSubmitMs`) và log `launcher.jsonl`.
+14. **An toàn Browser Click (`readState`), Dual-UI & Đồng bộ Launcher:**
+    - **Tránh `locator.evaluate()` trên phần tử dễ detach:** Khi dùng `clickWithVerifiedCdpFallback` cho menu/dropdown có thể tự đóng ngay sau click, `verifiedCdp.readState` phải dùng `page.evaluate(...)` (hoặc kiểm tra `menu.isVisible()` trước) để vừa xác minh post-condition đích vừa tránh Playwright treo `1000ms` chờ locator đã bị gỡ khỏi DOM.
+    - **Kiểm tra đa UI, đa ngôn ngữ & đồng bộ Launcher:** Web provider thường A/B rollout giao diện mới song song giao diện cũ giữa các profile/ngôn ngữ (EN/VI). Khi sửa selector DOM hoặc cơ chế nhập prompt cho bất kỳ adapter nào trong `src/adapters/<provider>/`, BẮT BUỘC kiểm tra và đồng bộ luôn các file readiness/auth/smoke bên `launcher/electron/browser/` (`fresh-surface-readiness.cjs`, `providers/<provider>/*`) và build lại `browser-helper` trước khi test.
 
 
 # release note

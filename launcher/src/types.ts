@@ -671,6 +671,12 @@ export interface ExternalLoginState {
   profileName: string;
 }
 
+export interface BrowserRunningTarget {
+  providerId: string;
+  profileId: string;
+  traceId: string | null;
+}
+
 export interface BrowserState {
   status: "idle" | "loading" | "signed-out" | "ready" | "testing" | "running" | "error";
   message: string;
@@ -680,6 +686,8 @@ export interface BrowserState {
   authenticatedByProvider?: Record<string, boolean>;
   providers?: BrowserProviderInfo[];
   externalLogin?: ExternalLoginState | null;
+  runningTargets?: BrowserRunningTarget[];
+  manualOperation?: string | null;
   visible: boolean;
   surfaceActive: boolean;
   loading: boolean;
@@ -700,6 +708,7 @@ export interface BrowserTabState {
   loading: boolean;
   active: boolean;
   closable: boolean;
+  provider?: string;
   profileId?: string;
 }
 

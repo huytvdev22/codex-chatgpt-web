@@ -143,6 +143,74 @@ function isProfileExplicitlySignedOut(host, providerObj, profileId) {
   return providerObj?.isProfileSignedOut?.(cleanProfileId) === true;
 }
 
+function resolveProfileProviderForHost(host, providerId) {
+  if (!hasProviderOnHost(host, providerId)) {
+    throw new Error(`Unknown browser provider: ${providerId}`);
+  }
+  const providerObj = resolveProviderFromHost(host, providerId);
+  if (!providerObj.isProfileSupported?.()) {
+    throw new Error(`${providerObj.displayName} does not support multiple profiles`);
+  }
+  return providerObj;
+}
+
+function isProfileTurnRunningOnHost(host, providerId, profileId = null) {
+  const cleanProfile = typeof profileId === "string" && profileId.trim()
+    ? profileId.trim().toLowerCase()
+    : null;
+  const tabs = host?.turnTabs instanceof Map ? [...host.turnTabs.values()] : [];
+  const tabRunning = tabs.some((tab) => {
+    if (!tab || tab.status !== "running") return false;
+    const tabProvider = tab.provider || host?.provider || "m365";
+    if (providerId && tabProvider !== providerId) return false;
+    if (!cleanProfile) return true;
+    return (tab.profileId || "default") === cleanProfile;
+  });
+  if (tabRunning) return true;
+  return Boolean(host?.turnTabManager?.hasPendingAllocation?.(providerId || null, cleanProfile));
+}
+
+function hasAnyRunningTurnOnHost(host) {
+  if (host?.activeTraceId) return true;
+  if (host?.turnTabManager?.hasPendingAllocation?.()) return true;
+  const tabs = host?.turnTabs instanceof Map ? [...host.turnTabs.values()] : [];
+  return tabs.some((tab) => tab && tab.status === "running");
+}
+
+function collectRunningTargetsForHost(host) {
+  const targets = [];
+  const seen = new Set();
+  const pushTarget = (providerId, profileId, traceId = null) => {
+    const cleanProvider = typeof providerId === "string" && providerId.trim()
+      ? providerId.trim()
+      : (host?.provider || "m365");
+    const cleanProfile = typeof profileId === "string" && profileId.trim()
+      ? profileId.trim().toLowerCase()
+      : "default";
+    const key = `${cleanProvider}::${cleanProfile}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    targets.push({
+      providerId: cleanProvider,
+      profileId: cleanProfile,
+      traceId: traceId || null,
+    });
+  };
+  const tabs = host?.turnTabs instanceof Map ? [...host.turnTabs.values()] : [];
+  for (const tab of tabs) {
+    if (!tab || tab.status !== "running") continue;
+    pushTarget(tab.provider || host?.provider, tab.profileId, tab.traceId);
+  }
+  const pending = host?.turnTabManager?.pendingAllocations instanceof Map
+    ? [...host.turnTabManager.pendingAllocations.values()]
+    : [];
+  for (const reservation of pending) {
+    if (!reservation) continue;
+    pushTarget(reservation.provider || host?.provider, reservation.profileId, reservation.traceId);
+  }
+  return targets;
+}
+
 async function importExternalCookiesIntoSession(
   browserSession,
   cookies,
@@ -584,17 +652,8 @@ class BrowserHost {
   }
 
   _assertProfileMutationAllowed(providerId) {
-    if (!hasProviderOnHost(this, providerId)) {
-      throw new Error(`Unknown browser provider: ${providerId}`);
-    }
-    const providerObj = resolveProviderFromHost(this, providerId);
-    if (!providerObj.isProfileSupported?.()) {
-      throw new Error(`${providerObj.displayName} does not support multiple profiles`);
-    }
-    const providerRunning = [...this.turnTabs.values()].some(
-      (tab) => tab.status === "running" && (tab.provider || this.provider) === providerObj.id,
-    );
-    if (providerRunning || this.turnTabManager?.hasPendingAllocation?.(providerObj.id)) {
+    const providerObj = resolveProfileProviderForHost(this, providerId);
+    if (isProfileTurnRunningOnHost(this, providerObj.id)) {
       throw new Error(`Cannot switch or modify profiles for ${providerObj.displayName} while a Codex turn is running`);
     }
     if (this.manualOperation || this.loginOperation) {
@@ -772,13 +831,9 @@ class BrowserHost {
   }
 
   createProviderProfile(providerId, name = "") {
-    const providerObj = this._assertProfileMutationAllowed(providerId);
+    const providerObj = resolveProfileProviderForHost(this, providerId);
     const profile = providerObj.createProfile(name);
     this._persistProviderProfiles(providerObj);
-    if (this.provider === providerObj.id
-      && (cachedAuth || providerObj.requiresAuthentication?.() === false)) {
-      this.turnTabManager?.scheduleActiveProviderPrewarm?.(providerObj.id, nextProfileId, 2_000);
-    }
     this.writeDescriptor();
     const snap = this.snapshot();
     this.publishState?.(snap);
@@ -792,10 +847,6 @@ class BrowserHost {
     const providerObj = resolveProviderFromHost(this, providerId);
     const profile = providerObj.renameProfile(profileId, name);
     this._persistProviderProfiles(providerObj);
-    if (this.provider === providerObj.id
-      && (cachedAuth || providerObj.requiresAuthentication?.() === false)) {
-      this.turnTabManager?.scheduleActiveProviderPrewarm?.(providerObj.id, nextProfileId, 2_000);
-    }
     this.writeDescriptor();
     const snap = this.snapshot();
     this.publishState?.(snap);
@@ -803,8 +854,25 @@ class BrowserHost {
   }
 
   async deleteProviderProfile(providerId, profileId) {
-    const providerObj = this._assertProfileMutationAllowed(providerId);
+    const providerObj = resolveProfileProviderForHost(this, providerId);
     const normalizedId = typeof profileId === "string" ? profileId.trim().toLowerCase() : "";
+    if (this.manualOperation || this.loginOperation) {
+      throw new Error(`Browser is busy with ${this.currentOperation()}`);
+    }
+    const activeExternal = this.externalChromeLogin?.getState?.();
+    if (activeExternal?.active
+      && activeExternal.providerId === providerObj.id
+      && (activeExternal.profileId || "default") === normalizedId) {
+      throw new Error("Finish or cancel the active Chrome sign-in session for this profile first");
+    }
+    if (isProfileTurnRunningOnHost(this, providerObj.id, normalizedId)) {
+      throw new Error(`Cannot delete profile "${normalizedId}" for ${providerObj.displayName} while a Codex turn is running on it`);
+    }
+    if (normalizedId === providerObj.getActiveProfileId()
+      && normalizedId !== "default"
+      && isProfileTurnRunningOnHost(this, providerObj.id)) {
+      throw new Error(`Cannot delete the active profile for ${providerObj.displayName} while a Codex turn is running`);
+    }
     this.turnTabManager?.freshSurfacePool?.invalidate(
       identity => identity.providerId === providerObj.id && identity.profileId === normalizedId,
       "profile-deleted",
@@ -1244,6 +1312,8 @@ class BrowserHost {
       providers: typeof this.listProviders === "function" ? this.listProviders() : [],
       authenticatedByProvider: { ...(this.authenticatedByProvider || {}) },
       externalLogin: this.externalChromeLogin?.getState?.() ?? null,
+      runningTargets: collectRunningTargetsForHost(this),
+      manualOperation: this.manualOperation || null,
       tabs: includeHomeTab
         ? (this.turnTabs.size > 0
             ? [
@@ -1819,6 +1889,57 @@ class BrowserHost {
   }
 
   async openLogin(providerId, profileId = null) {
+    const requestedProviderId = providerId || this.provider;
+    const requestedProviderObj = resolveProviderFromHost(this, requestedProviderId);
+    const requestedProfileId = typeof profileId === "string" && profileId.trim()
+      ? profileId.trim().toLowerCase()
+      : (requestedProviderObj.getActiveProfileId?.() || "default");
+
+    if (usesExternalChromeLogin(this, requestedProviderObj) && hasAnyRunningTurnOnHost(this)) {
+      const targetProfile = requestedProviderObj.isProfileSupported?.()
+        ? requestedProviderObj.getProfiles?.().find((item) => item.id === requestedProfileId)
+        : null;
+      let targetAuthed = Boolean(
+        targetProfile ? targetProfile.authenticated : this.authenticatedByProvider?.[requestedProviderObj.id],
+      );
+      const explicitlySignedOut = isProfileExplicitlySignedOut(this, requestedProviderObj, requestedProfileId);
+      if (!targetAuthed && !explicitlySignedOut && typeof requestedProviderObj.hasAuthCookies === "function") {
+        const targetPartition = requestedProviderObj.isProfileSupported?.()
+          ? requestedProviderObj.partitionForProfile(requestedProfileId)
+          : requestedProviderObj.partition;
+        const targetSession = session && typeof session.fromPartition === "function"
+          ? session.fromPartition(targetPartition)
+          : null;
+        if (targetSession) {
+          const hasCookies = await requestedProviderObj.hasAuthCookies(targetSession);
+          if (hasCookies === true) {
+            targetAuthed = true;
+            requestedProviderObj.updateProfileAuthentication?.(requestedProfileId, true);
+            if (!requestedProviderObj.isProfileSupported?.()
+              || requestedProviderObj.getActiveProfileId?.() === requestedProfileId) {
+              this.authenticatedByProvider ||= {};
+              this.authenticatedByProvider[requestedProviderObj.id] = true;
+            }
+            this._persistProviderProfiles?.(requestedProviderObj);
+            this.onProfileAuthenticated?.(requestedProviderObj.id, requestedProfileId);
+          }
+        }
+      }
+      if (!targetAuthed) {
+        const silentResult = await trySilentRefreshExternalProfileForHost(
+          this,
+          requestedProviderObj.id,
+          requestedProfileId,
+        );
+        if (silentResult?.refreshed) {
+          targetAuthed = true;
+        }
+      }
+      if (!targetAuthed) {
+        return await this.startExternalLogin(requestedProviderObj.id, requestedProfileId);
+      }
+    }
+
     if (providerId && providerId !== this.provider && typeof this.switchProvider === "function") {
       await this.switchProvider(providerId);
     }
@@ -1880,10 +2001,41 @@ class BrowserHost {
     if (this.externalChromeLogin.getState()?.active) {
       return this.snapshot();
     }
-    if (this.activeTraceId || this.turnTabManager?.hasPendingAllocation?.()
-      || [...this.turnTabs.values()].some((tab) => tab.status === "running")) {
-      throw new Error("Cannot start Chrome sign-in while a Codex turn is running");
+    const targetProviderObj = resolveProviderFromHost(this, providerId || this.provider);
+    const targetProfileId = typeof profileId === "string" && profileId.trim()
+      ? profileId.trim().toLowerCase()
+      : (targetProviderObj.getActiveProfileId?.() || "default");
+    const targetProfile = targetProviderObj.getProfiles?.().find((item) => item.id === targetProfileId);
+    const targetProfileName = targetProfile?.name || targetProviderObj.displayName;
+
+    if (isProfileTurnRunningOnHost(this, targetProviderObj.id, targetProfileId)) {
+      throw new Error(
+        `Cannot start Chrome sign-in for ${targetProviderObj.displayName} (${targetProfileName}) while a Codex turn is running on this profile`,
+      );
     }
+
+    const hasRunningTurn = hasAnyRunningTurnOnHost(this);
+    if (hasRunningTurn) {
+      this.turnTabManager?.freshSurfacePool?.invalidate(
+        identity => identity.providerId === targetProviderObj.id
+          && (identity.profileId || "default") === targetProfileId,
+        "external-login",
+      );
+      this.externalChromeLogin.start({
+        providerId: targetProviderObj.id,
+        providerDisplayName: targetProviderObj.displayName,
+        profileId: targetProfileId,
+        profileName: targetProfileName,
+        targetUrl: targetProviderObj.homeUrl,
+        validateCookies: typeof targetProviderObj.hasExternalAuthSessionCookies === "function"
+          ? (cookies) => targetProviderObj.hasExternalAuthSessionCookies(cookies)
+          : undefined,
+      });
+      const snap = this.snapshot();
+      this.publishState?.(snap);
+      return snap;
+    }
+
     if (providerId && providerId !== this.provider && typeof this.switchProvider === "function") {
       await this.switchProvider(providerId);
     }
@@ -1929,6 +2081,69 @@ class BrowserHost {
       const sessionData = await this.externalChromeLogin.complete();
       const targetProviderId = sessionData.providerId || this.provider;
       const targetProviderObj = resolveProviderFromHost(this, targetProviderId);
+      const importedProfileId = typeof sessionData.profileId === "string" && sessionData.profileId.trim()
+        ? sessionData.profileId.trim().toLowerCase()
+        : (targetProviderObj.getActiveProfileId?.() || "default");
+
+      if (hasAnyRunningTurnOnHost(this)) {
+        if (isProfileTurnRunningOnHost(this, targetProviderObj.id, importedProfileId)) {
+          throw new Error(
+            `Cannot import Chrome session for ${targetProviderObj.displayName} (${importedProfileId}) while a Codex turn is running on this profile`,
+          );
+        }
+        const partition = targetProviderObj.isProfileSupported?.()
+          ? targetProviderObj.partitionForProfile(importedProfileId)
+          : targetProviderObj.partition;
+        const targetSession = typeof this._resolveSessionForPartition === "function"
+          ? this._resolveSessionForPartition(partition)
+          : (session && typeof session.fromPartition === "function"
+            ? session.fromPartition(partition)
+            : null);
+        if (!targetSession?.cookies || typeof targetSession.cookies.set !== "function") {
+          throw new Error("Embedded browser session is unavailable for background import");
+        }
+        const importedCount = await importExternalCookiesIntoSession(
+          targetSession,
+          sessionData.cookies,
+          this.logger,
+        );
+        const hasAuth = typeof targetProviderObj.hasAuthCookies === "function"
+          ? await targetProviderObj.hasAuthCookies(targetSession)
+          : (typeof targetProviderObj.hasExternalAuthSessionCookies === "function"
+            ? targetProviderObj.hasExternalAuthSessionCookies(sessionData.cookies)
+            : importedCount > 0);
+        if (!hasAuth || importedCount === 0) {
+          throw new Error(
+            `${targetProviderObj.displayName} did not recognize a signed-in session after importing Chrome cookies. Please complete sign-in in Chrome and try again.`,
+          );
+        }
+        const profileKey = `${targetProviderObj.id}::${importedProfileId}`;
+        this.externalProfileLastRefreshedAt ||= new Map();
+        this.externalProfileLastRefreshedAt.set(profileKey, Date.now());
+        this.explicitlySignedOutProfiles?.delete(profileKey);
+        targetProviderObj.updateProfileAuthentication?.(importedProfileId, true);
+        this.turnTabManager?.freshSurfacePool?.invalidate(
+          identity => identity.providerId === targetProviderObj.id
+            && (identity.profileId || "default") === importedProfileId,
+          "external-login",
+        );
+        this.turnTabManager?.freshPrewarmPolicy?.reset(
+          identity => identity.providerId === targetProviderObj.id
+            && (identity.profileId || "default") === importedProfileId,
+        );
+        this.authenticatedByProvider ||= {};
+        const activeProfileId = targetProviderObj.getActiveProfileId?.() || "default";
+        if (!targetProviderObj.isProfileSupported?.() || activeProfileId === importedProfileId) {
+          this.authenticatedByProvider[targetProviderObj.id] = true;
+        }
+        this._persistProviderProfiles?.(targetProviderObj);
+        this.onProfileAuthenticated?.(targetProviderObj.id, importedProfileId);
+        this.writeDescriptor?.();
+        const snap = this.snapshot();
+        this.publishState?.(snap);
+        return snap;
+      }
+
       return await this.withManualOperation(`${targetProviderObj.displayName} Chrome sign-in`, async () => {
         if (this.provider !== targetProviderId && typeof this.switchProvider === "function") {
           await this.switchProvider(targetProviderId);
@@ -1949,10 +2164,9 @@ class BrowserHost {
         this.homeSurfaceOpen = true;
         await contents.loadURL(IDLE_BROWSER_URL);
         await importExternalCookiesIntoSession(browserSession, sessionData.cookies, this.logger);
-        const importedProfileId = sessionData.profileId || providerObj.getActiveProfileId?.() || "default";
         this.externalProfileLastRefreshedAt ||= new Map();
         this.externalProfileLastRefreshedAt.set(
-          `${providerObj.id}::${String(importedProfileId).trim().toLowerCase() || "default"}`,
+          `${providerObj.id}::${importedProfileId}`,
           Date.now(),
         );
         await contents.loadURL(providerObj.homeUrl);
