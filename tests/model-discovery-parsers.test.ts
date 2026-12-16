@@ -4,7 +4,7 @@ import {
   buildChatGptDiscoveredModels,
   normalizeChatGptSlugFromLabel,
 } from "../src/adapters/chatgpt";
-import { buildGeminiDiscoveredModels } from "../src/adapters/gemini";
+import { buildGeminiDiscoveredModels, GEMINI_SELECTORS, GeminiModelDiscovery } from "../src/adapters/gemini";
 import {
   buildDuckAiDiscoveredModels,
   normalizeDuckAiSlugFromLabel,
@@ -196,6 +196,69 @@ describe("Adapter Model Discovery Parsers", () => {
       "gemini/auto",
       "gemini/4-hydrogen",
       "gemini/4-neon",
+    ]);
+  });
+
+  test("GeminiModelDiscovery trích xuất được modeId từ data-test-id='bard-mode-option-*' và lọc check_small trên Base UI", async () => {
+    const fakeMenu = {
+      waitFor: async () => {},
+      evaluate: async (fn: (menuEl: unknown, selectors: unknown) => unknown, selectors: unknown) => {
+        const makeItem = (attrs: Record<string, string>, spans: Array<{ text: string; hidden?: boolean }>) => ({
+          getAttribute: (k: string) => attrs[k] ?? null,
+          closest: (sel: string) => (sel.includes("role=\"menu\"") ? fakeMenuEl : null),
+          querySelector: () => null,
+          querySelectorAll: (sel: string) =>
+            sel === "span"
+              ? spans.map(s => ({
+                  getAttribute: (k: string) => (k === "aria-hidden" && s.hidden ? "true" : null),
+                  innerText: s.text,
+                  textContent: s.text,
+                }))
+              : [],
+          innerText: spans.map(s => s.text).join("\n"),
+        });
+        const items = [
+          makeItem(
+            { "data-test-id": "bard-mode-option-8c46e95b1a07cecc", "aria-checked": "false" },
+            [{ text: "Auto" }, { text: "Adapts to your needs" }],
+          ),
+          makeItem(
+            { "data-test-id": "bard-mode-option-56fdd199312815e2", "aria-checked": "true" },
+            [{ text: "check_small", hidden: true }, { text: "Everyday help" }, { text: "4 Hydrogen" }],
+          ),
+          makeItem(
+            { "data-test-id": "bard-mode-option-e6fa609c3fa255c0", "aria-checked": "false" },
+            [{ text: "Deeper analysis" }, { text: "4 Neon" }],
+          ),
+        ];
+        const fakeMenuEl = {
+          querySelector: (sel: string) => (sel.includes("aria-haspopup") ? {} : null),
+          querySelectorAll: () => items,
+        };
+        return fn(fakeMenuEl, selectors);
+      },
+    };
+    const fakePage = {
+      url: () => "https://gemini.google.com/app",
+      waitForTimeout: async () => {},
+      keyboard: { press: async () => {} },
+      locator: (sel: string) => {
+        if (sel === GEMINI_SELECTORS.modeMenu) return { first: () => fakeMenu };
+        return {
+          first: () => ({
+            waitFor: async () => {},
+            isVisible: async () => true,
+            click: async () => {},
+          }),
+        };
+      },
+    } as unknown as import("playwright-core").Page;
+
+    const discovered = await new GeminiModelDiscovery().discoverModels(fakePage);
+    expect(discovered.map(m => ({ slug: m.slug, remoteModelId: m.remoteModelId, isAccountDefault: m.isAccountDefault }))).toEqual([
+      { slug: "gemini/auto", remoteModelId: "8c46e95b1a07cecc", isAccountDefault: false },
+      { slug: "gemini/4-hydrogen", remoteModelId: "56fdd199312815e2", isAccountDefault: true },
+      { slug: "gemini/4-neon", remoteModelId: "e6fa609c3fa255c0", isAccountDefault: false },
     ]);
   });
 

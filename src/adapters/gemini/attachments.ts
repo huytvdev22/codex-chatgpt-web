@@ -55,7 +55,7 @@ export class GeminiAttachments {
 
     const payloads = geminiImageFilePayloads(images);
     const menuOverlay = page.locator(
-      '.cdk-overlay-pane gem-menu, .cdk-overlay-pane [role="menu"]',
+      '.cdk-overlay-pane gem-menu, .cdk-overlay-pane [role="menu"], [role="menu"][data-open]',
     );
     const isMenuOpen = (await menuOverlay.count().catch(() => 0)) > 0;
     if (!isMenuOpen) {

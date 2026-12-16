@@ -11,8 +11,8 @@ const FRESH_TEXT_TARGETS = Object.freeze({
   gemini: {
     origin: "https://gemini.google.com",
     path: "/app",
-    composer: 'rich-textarea .ql-editor[contenteditable="true"][role="textbox"]',
-    occupied: 'model-response, user-query, uploader-file-preview, gem-media-attachment, gem-icon-button.send-button.stop, button[aria-label="Deselect Images"]',
+    composer: 'rich-textarea .ql-editor[contenteditable="true"][role="textbox"], [data-test-id="prompt-input"][contenteditable="true"][role="textbox"], [role="textbox"][contenteditable="true"]',
+    occupied: 'model-response, section[data-test-id="model-response"], [data-test-id="model-response"], user-query, [data-test-id="user-query"], uploader-file-preview, gem-media-attachment, gem-icon-button.send-button.stop, button[data-test-id="stop-button"], button[aria-label="Deselect Images"]',
     accountEvidence: "accountControl",
   },
   "ai-studio": {

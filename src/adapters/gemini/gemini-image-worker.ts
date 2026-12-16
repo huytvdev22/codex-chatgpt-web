@@ -329,7 +329,7 @@ export class GeminiImageWorker {
                       );
                     };
                     const menus = Array.from(
-                      document.querySelectorAll('.cdk-overlay-pane [role="menu"], .cdk-overlay-pane gem-menu'),
+                      document.querySelectorAll('.cdk-overlay-pane [role="menu"], .cdk-overlay-pane gem-menu, [role="menu"][data-open]'),
                     ).filter(visible);
                     if (menus.length > 0) return "satisfied";
                     if (!el.isConnected || !visible(el) || el.closest(':disabled, [aria-disabled="true"], [inert]')) {
@@ -671,8 +671,12 @@ export class GeminiImageWorker {
               "message-content .markdown-main-panel",
             ) ||
             latest.querySelector<HTMLElement>("message-content") ||
+            latest.querySelector<HTMLElement>("[data-model-response-turn-id]") ||
             latest;
-          const isBusy = panel.getAttribute("aria-busy") === "true";
+          const turnStatus = latest.getAttribute("data-turn-status");
+          const isBusy =
+            panel.getAttribute("aria-busy") === "true" ||
+            (turnStatus !== null && turnStatus !== "settled");
           const isGenerating = stopVisible || isBusy;
 
           const scopedImages = Array.from(

@@ -5,6 +5,7 @@
 
 | ID | Vấn đề / Lỗi | Providers | Trạng thái | File chi tiết |
 | :--- | :--- | :--- | :--- | :--- |
+| **199** | Gemini Web lỗi Mode Picker `Action state is ambiguous` do Google rollout UI React Base UI / Lexical mới song song UI Angular/Quill cũ | `gemini`, `web`, `launcher`, `browser` | ✅ Đã Confirm | [199-gemini-react-base-ui-lexical-dual-selectors.md](./199-gemini-react-base-ui-lexical-dual-selectors.md) |
 | **198** | Claude Pro treo 15s tại `submitPrompt` (`composerLength=unreadable`) do persistent `StreamTimeline` mở sẵn trước khi gửi | `claude`, `web`, `windows` | ✅ Đã Confirm | [198-claude-pro-pre-submit-in-flight-stream-blocks-send.md](./198-claude-pro-pre-submit-in-flight-stream-blocks-send.md) |
 | **197** | Vá `submitPrompt` fallback trên Windows & mở rộng tìm `action-bar-copy` ngoài `assistant-message` cho Claude Adapter | `claude`, `web`, `windows`, `cdp` | ⏳ Chờ User Test & Confirm | [197-claude-windows-submit-cdp-fallback-and-external-action-bar-copy.md](./197-claude-windows-submit-cdp-fallback-and-external-action-bar-copy.md) |
 | **196** | Chặn sớm `apply_patch` bị gộp dòng do `$...$`, truyền `responseSource`, vá timeout `readState` Mode Picker & làm mềm `CANNED_REFUSAL` trên Gemini Web | `gemini`, `web`, `protocol`, `diagnostics` | ⏳ Chờ User Test & Confirm | [196-gemini-patch-dollar-line-merge-picker-readstate-and-source-logging.md](./196-gemini-patch-dollar-line-merge-picker-readstate-and-source-logging.md) |

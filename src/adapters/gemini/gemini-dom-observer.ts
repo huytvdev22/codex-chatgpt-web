@@ -219,25 +219,34 @@ export class GeminiDomObserver {
   public async captureBaseline(page: Page): Promise<GeminiResponseBaseline> {
     const baseline = await page.evaluate(
       ({ responseSel, thinkingSel }) => {
+        const getResponseId = (resp: HTMLElement): string | null =>
+          resp.querySelector<HTMLElement>(".markdown-main-panel")?.id ||
+          resp
+            .querySelector<HTMLElement>("[data-model-response-turn-id]")
+            ?.getAttribute("data-model-response-turn-id") ||
+          resp.closest<HTMLElement>('[data-testid="latest-turn-exchange"]')?.id ||
+          null;
+        const getAnswerRoot = (resp: HTMLElement): HTMLElement =>
+          resp.querySelector<HTMLElement>("message-content .markdown-main-panel") ||
+          resp.querySelector<HTMLElement>("message-content") ||
+          resp.querySelector<HTMLElement>("[data-model-response-turn-id]") ||
+          resp;
+
         const responses = Array.from(
           document.querySelectorAll<HTMLElement>(responseSel),
         );
         const responseIds = responses
-          .map((resp) => {
-            const panel = resp.querySelector<HTMLElement>(".markdown-main-panel");
-            return panel?.id || null;
-          })
+          .map(getResponseId)
           .filter((value): value is string => Boolean(value));
 
         const latest = responses[responses.length - 1];
         let initialLatestText = "";
         if (latest) {
-          const content =
-            latest.querySelector<HTMLElement>("message-content .markdown-main-panel") ||
-            latest.querySelector<HTMLElement>("message-content") ||
-            latest;
+          const content = getAnswerRoot(latest);
           const clone = content.cloneNode(true) as HTMLElement;
-          for (const noise of clone.querySelectorAll(thinkingSel)) {
+          for (const noise of clone.querySelectorAll(
+            `${thinkingSel}, [data-testid="chat-response-action-bar"]`,
+          )) {
             noise.remove();
           }
           initialLatestText = (clone.textContent || "").trim();
@@ -335,25 +344,31 @@ export class GeminiDomObserver {
           document.querySelectorAll(selectors.stopButton),
         ).some(isElementVisible);
 
+        const getResponseId = (resp: HTMLElement): string | undefined =>
+          resp.querySelector<HTMLElement>(".markdown-main-panel")?.id ||
+          resp
+            .querySelector<HTMLElement>("[data-model-response-turn-id]")
+            ?.getAttribute("data-model-response-turn-id") ||
+          resp.closest<HTMLElement>('[data-testid="latest-turn-exchange"]')?.id ||
+          undefined;
+        const getAnswerPanel = (resp: HTMLElement): HTMLElement | null =>
+          resp.querySelector<HTMLElement>("message-content .markdown-main-panel") ||
+          resp.querySelector<HTMLElement>("message-content") ||
+          resp.querySelector<HTMLElement>("[data-model-response-turn-id]");
+
         const knownIds = new Set(baselineIds);
         const responses = Array.from(
           document.querySelectorAll<HTMLElement>(selectors.assistantResponse),
         );
         const newResponses = responses.filter((resp, index) => {
-          const panel = resp.querySelector<HTMLElement>(".markdown-main-panel");
-          const respId = panel?.id;
+          const respId = getResponseId(resp);
           return respId ? !knownIds.has(respId) : index >= baselineCount;
         });
 
         let latestResponse = newResponses[newResponses.length - 1];
         if (!latestResponse && responses.length > 0) {
           const latestExisting = responses[responses.length - 1]!;
-          const existingContent =
-            latestExisting.querySelector<HTMLElement>(
-              "message-content .markdown-main-panel",
-            ) ||
-            latestExisting.querySelector<HTMLElement>("message-content") ||
-            latestExisting;
+          const existingContent = getAnswerPanel(latestExisting) || latestExisting;
           const existingText = (existingContent.textContent || "").trim();
           if (existingText && existingText !== baselineLatestText) {
             latestResponse = latestExisting;
@@ -414,10 +429,7 @@ export class GeminiDomObserver {
           if (stopVisible) {
             const knownResponses = new Set(
               responses.filter((resp, index) => {
-                const respPanel = resp.querySelector<HTMLElement>(
-                  ".markdown-main-panel",
-                );
-                const respId = respPanel?.id;
+                const respId = getResponseId(resp);
                 return respId ? knownIds.has(respId) : index < baselineCount;
               }),
             );
@@ -443,13 +455,13 @@ export class GeminiDomObserver {
           };
         }
 
-        const answerPanel =
-          latestResponse.querySelector<HTMLElement>(
-            "message-content .markdown-main-panel",
-          ) || latestResponse.querySelector<HTMLElement>("message-content");
+        const answerPanel = getAnswerPanel(latestResponse);
         const panel = answerPanel || latestResponse;
-        const responseId = panel.id || undefined;
-        const isBusy = panel.getAttribute("aria-busy") === "true";
+        const responseId = getResponseId(latestResponse);
+        const turnStatus = latestResponse.getAttribute("data-turn-status");
+        const isBusy =
+          panel.getAttribute("aria-busy") === "true" ||
+          (turnStatus !== null && turnStatus !== "settled");
         const isGenerating = stopVisible || isBusy;
 
         const hasCopyControl = Boolean(
@@ -503,12 +515,12 @@ export class GeminiDomObserver {
 
         const clone = panel.cloneNode(true) as HTMLElement;
         for (const noise of clone.querySelectorAll(
-          `${selectors.thinkingContainers}, button, [aria-hidden="true"]`,
+          `${selectors.thinkingContainers}, [data-testid="chat-response-action-bar"], button, [aria-hidden="true"]`,
         )) {
           noise.remove();
         }
 
-        // Chuyển các <code-block> của Gemini thành <pre><code> sạch trước khi qua Turndown
+        // Chuyển các <code-block> (UI cũ) và div[data-testid="code-block"] (UI mới) thành <pre><code> sạch trước khi qua Turndown
         for (const cb of Array.from(clone.querySelectorAll("code-block"))) {
           const headerSpan = cb.querySelector(".code-block-decoration span");
           const lang = (headerSpan?.textContent || "")
@@ -526,6 +538,30 @@ export class GeminiDomObserver {
             }
             cb.replaceWith(pre);
           }
+        }
+        for (const cb of Array.from(
+          clone.querySelectorAll<HTMLElement>('div[data-testid="code-block"]'),
+        )) {
+          const pre = cb.querySelector("pre");
+          if (!pre) continue;
+          const headerChildren = Array.from(cb.children).filter(
+            (child) => !child.contains(pre),
+          );
+          const rawHeader = headerChildren
+            .map((child) => child.textContent || "")
+            .join(" ")
+            .trim();
+          const lang = rawHeader
+            .toLowerCase()
+            .replace(/[^a-z0-9_+-]/g, "");
+          for (const headerChild of headerChildren) {
+            headerChild.remove();
+          }
+          const code = pre.querySelector("code");
+          if (code && lang && !/\blanguage-/.test(code.className)) {
+            code.classList.add(`language-${lang}`);
+          }
+          cb.replaceWith(pre);
         }
 
         let singleCodeBlockText: string | null = null;

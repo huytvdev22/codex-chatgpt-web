@@ -360,3 +360,14 @@ test("skipAuthProbe skips probeAuthentication but still enforces URL and DOM che
     { ready: false, reason: "url_drifted" },
   );
 });
+
+test("Gemini fresh readiness selector source covers Base UI prompt-input and model-response", () => {
+  const fs = require("node:fs");
+  const path = require("node:path");
+  const source = fs.readFileSync(
+    path.join(__dirname, "..", "electron", "browser", "fresh-surface-readiness.cjs"),
+    "utf8",
+  );
+  assert.match(source, /\[data-test-id="prompt-input"\]\[contenteditable="true"\]\[role="textbox"\]/);
+  assert.match(source, /\[data-test-id="model-response"\]/);
+});

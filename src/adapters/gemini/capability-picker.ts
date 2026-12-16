@@ -29,6 +29,16 @@ const SELECTOR_READY_POLL_MS = 150;
 const MAX_INSTANT_MOCK_POLLS = 5;
 const PICKER_READ_TIMEOUT_MS = 1_500;
 const THINKING_HOVER_TIMEOUT_MS = 450;
+const MODE_PICKER_OPEN_TIMEOUT_MS = 1_500;
+const SUBMENU_FALLBACK_SELECTOR =
+  '.submenu-container gem-menu, [role="menu"][data-nested][data-open]';
+
+function stripUiIconTokens(rawText: string): string {
+  return rawText
+    .replace(/\b(?:check_small|keyboard_arrow_down|keyboard_arrow_right|expand_more)\b/gi, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
 
 export interface GeminiCapabilityResult {
   readonly modelSelected: boolean;
@@ -206,7 +216,12 @@ export class GeminiCapabilityPicker {
     }
 
     try {
-      await this.openPicker(page, readiness.trigger, 900, options?.signal);
+      await this.openPicker(
+        page,
+        readiness.trigger,
+        MODE_PICKER_OPEN_TIMEOUT_MS,
+        options?.signal,
+      );
 
       const modelOutcome = await this.ensureModelOrModeSelected(
         page,
@@ -387,16 +402,24 @@ export class GeminiCapabilityPicker {
             if (triggers.length !== 1 || triggers[0] !== element || !element.isConnected) {
               return "unsafe";
             }
-            const menus = Array.from(document.querySelectorAll(selectors.menu)).filter(visible);
+            const controls = element.getAttribute("aria-controls");
+            const controlled = controls ? document.getElementById(controls) : null;
+            const rawMenus = Array.from(document.querySelectorAll(selectors.menu)).filter(visible);
+            const triggerId = element.id;
+            const matchedMenus =
+              controlled && visible(controlled)
+                ? [controlled]
+                : rawMenus.length > 1 && triggerId
+                  ? rawMenus.filter((candidate) => candidate.getAttribute("aria-labelledby") === triggerId)
+                  : rawMenus;
             const expanded = element.getAttribute("aria-expanded");
-            if (menus.length === 1 && (expanded === null || expanded === "true")) {
-              const controls = element.getAttribute("aria-controls");
-              if (controls && menus[0]?.id && menus[0].id !== controls) return "unsafe";
+            if (matchedMenus.length === 1 && (expanded === null || expanded === "true")) {
+              if (controls && matchedMenus[0]?.id && matchedMenus[0].id !== controls) return "unsafe";
               return "satisfied";
             }
             if (
               expanded === "true" ||
-              menus.length !== 0 ||
+              rawMenus.length !== 0 ||
               element.closest(':disabled, [aria-disabled="true"], [inert]')
             ) {
               return "unsafe";
@@ -582,19 +605,41 @@ export class GeminiCapabilityPicker {
     };
   }
 
+  private async resolveActiveModeMenu(page: Page): Promise<Locator> {
+    const trigger = await this.findVisibleTrigger(page);
+    const controls =
+      trigger && typeof trigger.getAttribute === "function"
+        ? await trigger.getAttribute("aria-controls", { timeout: PICKER_READ_TIMEOUT_MS }).catch(() => null)
+        : null;
+    if (controls) {
+      const controlled = page.locator(`#${controls}`).first();
+      if (controlled && (await controlled.isVisible().catch(() => false))) {
+        return controlled;
+      }
+    }
+    return page.locator(GEMINI_SELECTORS.modeMenu).first();
+  }
+
   private doesTriggerLabelMatchTarget(triggerLabel: string, targetLabel: string): boolean {
     const cleanTarget = targetLabel.replace(/\s+/g, " ").trim().toLowerCase();
     if (!cleanTarget) return false;
-    const cleanTrigger = triggerLabel
-      .replace(/\b(?:open\s+mode\s+picker,?\s*currently|mở\s+bộ\s+chọn\s+chế\s+độ,?\s*hiện\s+tại\s+là)\b/gi, "")
-      .replace(/\s+/g, " ")
-      .trim()
-      .toLowerCase();
+    const cleanTrigger = stripUiIconTokens(
+      triggerLabel.replace(
+        /\b(?:open\s+mode\s+picker,?\s*currently|mở\s+bộ\s+chọn\s+chế\s+độ,?\s*hiện\s+tại\s+là|selected\s+model:|mô\s+hình\s+đã\s+chọn:)\b/gi,
+        " ",
+      ),
+    ).toLowerCase();
     if (!cleanTrigger) return false;
     if (cleanTrigger === cleanTarget) return true;
     const shorter = cleanTrigger.length <= cleanTarget.length ? cleanTrigger : cleanTarget;
-    if (shorter.length < 3) return false;
-    return cleanTrigger.includes(cleanTarget) || cleanTarget.includes(cleanTrigger);
+    if (shorter.length >= 3 && (cleanTrigger.includes(cleanTarget) || cleanTarget.includes(cleanTrigger))) {
+      return true;
+    }
+    const baseModelToken = cleanTarget.replace(/^\d+(?:\.\d+)?\s+/, "").trim();
+    return (
+      baseModelToken.length >= 3 &&
+      (cleanTrigger === baseModelToken || cleanTrigger.startsWith(`${baseModelToken} `))
+    );
   }
 
   private async readModeTriggerLabel(page: Page): Promise<string> {
@@ -602,7 +647,7 @@ export class GeminiCapabilityPicker {
     if (!trigger) return "";
     const text =
       typeof trigger.innerText === "function"
-        ? ((await trigger.innerText({ timeout: PICKER_READ_TIMEOUT_MS }).catch(() => "")) || "").trim()
+        ? stripUiIconTokens((await trigger.innerText({ timeout: PICKER_READ_TIMEOUT_MS }).catch(() => "")) || "")
         : "";
     if (text) return text;
     const ariaLabel =
@@ -636,7 +681,7 @@ export class GeminiCapabilityPicker {
     quotaLimited?: boolean;
     reason?: string;
   }> {
-    const menu = page.locator(GEMINI_SELECTORS.modeMenu).first();
+    const menu = await this.resolveActiveModeMenu(page);
     const hasThinkingSubmenu = await menu
       .locator(GEMINI_SELECTORS.thinkingLevelTrigger)
       .first()
@@ -681,10 +726,12 @@ export class GeminiCapabilityPicker {
       };
     }
 
-    // Nếu có remoteModelId (data-mode-id từ Auto-Discovery), ưu tiên khớp chính xác.
+    // Nếu có remoteModelId (data-mode-id ở UI cũ hoặc data-test-id="bard-mode-option-<id>" ở UI mới), ưu tiên khớp chính xác.
     if (target.remoteModelId) {
       const byId = menu
-        .locator(`gem-menu-item[data-mode-id="${target.remoteModelId}"]`)
+        .locator(
+          `gem-menu-item[data-mode-id="${target.remoteModelId}"], [data-test-id="bard-mode-option-${target.remoteModelId}"]`,
+        )
         .first();
       if (await byId.isVisible().catch(() => false)) {
         if (await this.isItemDisabled(byId)) {
@@ -719,10 +766,9 @@ export class GeminiCapabilityPicker {
     if (normalizedLabel) {
       for (let i = 0; i < count; i += 1) {
         const item = items.nth(i);
-        const text = ((await item.innerText({ timeout: PICKER_READ_TIMEOUT_MS }).catch(() => "")) || "")
-          .replace(/\s+/g, " ")
-          .trim()
-          .toLowerCase();
+        const text = stripUiIconTokens(
+          (await item.innerText({ timeout: PICKER_READ_TIMEOUT_MS }).catch(() => "")) || "",
+        ).toLowerCase();
         if (text.includes(normalizedLabel)) {
           if (await this.isItemDisabled(item)) {
             const outcome = await this.readItemLimitReason(
@@ -776,9 +822,9 @@ export class GeminiCapabilityPicker {
       const effortRegex = EFFORT_LABELS[target.thinkingEffort];
       for (let i = 0; i < count; i += 1) {
         const item = items.nth(i);
-        const text = ((await item.innerText({ timeout: PICKER_READ_TIMEOUT_MS }).catch(() => "")) || "")
-          .replace(/\s+/g, " ")
-          .trim();
+        const text = stripUiIconTokens(
+          (await item.innerText({ timeout: PICKER_READ_TIMEOUT_MS }).catch(() => "")) || "",
+        );
         if (effortRegex.test(text)) {
           if (await this.isItemDisabled(item)) {
             const outcome = await this.readItemLimitReason(item, text);
@@ -811,14 +857,44 @@ export class GeminiCapabilityPicker {
     };
   }
 
+  private async resolveThinkingSubmenu(
+    page: Page,
+    thinkingTrigger: Locator,
+  ): Promise<{ submenu: Locator; submenuSelector: string }> {
+    const submenuId =
+      typeof thinkingTrigger.getAttribute === "function"
+        ? await thinkingTrigger
+            .getAttribute("aria-controls", { timeout: PICKER_READ_TIMEOUT_MS })
+            .catch(() => null)
+        : null;
+    if (submenuId) {
+      const byId = page.locator(`#${submenuId}`);
+      return {
+        submenu: typeof byId.first === "function" ? byId.first() : byId,
+        submenuSelector: `#${submenuId}`,
+      };
+    }
+    const fallback = page.locator(SUBMENU_FALLBACK_SELECTOR);
+    return {
+      submenu:
+        typeof fallback.last === "function"
+          ? fallback.last()
+          : typeof fallback.first === "function"
+            ? fallback.first()
+            : fallback,
+      submenuSelector: SUBMENU_FALLBACK_SELECTOR,
+    };
+  }
+
   private async ensureThinkingLevel(
     page: Page,
     effort: GeminiThinkingEffort,
     signal?: AbortSignal,
   ): Promise<boolean> {
-    const menu = page.locator(GEMINI_SELECTORS.modeMenu).first();
+    let menu = await this.resolveActiveModeMenu(page);
     if (!(await menu.isVisible().catch(() => false))) {
       await this.reopenMenuIfClosed(page, signal);
+      menu = await this.resolveActiveModeMenu(page);
     }
     const thinkingTrigger = menu
       .locator(GEMINI_SELECTORS.thinkingLevelTrigger)
@@ -827,23 +903,18 @@ export class GeminiCapabilityPicker {
       return true;
     }
 
-    const submenuId = await thinkingTrigger
-      .getAttribute("aria-controls", { timeout: PICKER_READ_TIMEOUT_MS })
-      .catch(() => null);
-    const submenuSelector = submenuId
-      ? `#${submenuId}`
-      : ".submenu-container gem-menu";
-    const submenu = submenuId
-      ? page.locator(`#${submenuId}`)
-      : page.locator(".submenu-container gem-menu").last();
+    let { submenu, submenuSelector } = await this.resolveThinkingSubmenu(page, thinkingTrigger);
 
     if (await menu.isVisible().catch(() => false)) {
       await thinkingTrigger.hover({ timeout: THINKING_HOVER_TIMEOUT_MS }).catch(() => {});
+      // UI Base UI mới chỉ gán aria-controls sau khi hover mở nested submenu.
+      ({ submenu, submenuSelector } = await this.resolveThinkingSubmenu(page, thinkingTrigger));
       if (typeof submenu.waitFor === "function") {
-        await submenu.waitFor({ state: "visible", timeout: 250 }).catch(() => {});
+        await submenu.waitFor({ state: "visible", timeout: 300 }).catch(() => {});
       } else {
         await this.waitBriefly(page, 120);
       }
+      ({ submenu, submenuSelector } = await this.resolveThinkingSubmenu(page, thinkingTrigger));
     }
 
     if (!(await submenu.isVisible().catch(() => false))) {
@@ -860,7 +931,10 @@ export class GeminiCapabilityPicker {
         fallbackTimeoutMs: 3_000,
         signal,
         ...(triggerPos ? { clickPosition: triggerPos } : {}),
-        verifyPlaywright: () => submenu.waitFor({ state: "visible", timeout: 1_500 }),
+        verifyPlaywright: async () => {
+          const refreshed = await this.resolveThinkingSubmenu(page, thinkingTrigger);
+          await refreshed.submenu.waitFor({ state: "visible", timeout: 1_500 });
+        },
         readState: () =>
           thinkingTrigger.evaluate(
             (element, subSel): VerifiedClickState => {
@@ -874,6 +948,9 @@ export class GeminiCapabilityPicker {
                   style.visibility === "visible"
                 );
               };
+              const controls = element.getAttribute("aria-controls");
+              const controlled = controls ? document.getElementById(controls) : null;
+              if (controlled && visible(controlled)) return "satisfied";
               const sub = Array.from(document.querySelectorAll(subSel)).find(visible);
               if (sub) return "satisfied";
               if (
@@ -890,20 +967,20 @@ export class GeminiCapabilityPicker {
           ),
       }).catch(() => {});
       await this.waitBriefly(page, 100);
+      ({ submenu, submenuSelector } = await this.resolveThinkingSubmenu(page, thinkingTrigger));
     }
 
     if (!(await submenu.isVisible().catch(() => false))) {
       return false;
     }
 
-    const subItems = submenu.locator('gem-menu-item[role="menuitemradio"]');
+    const subItems = submenu.locator(GEMINI_SELECTORS.modeRadioItem);
     const subCount = await subItems.count();
     const matcher = EFFORT_LABELS[effort];
     for (let i = 0; i < subCount; i += 1) {
       const item = subItems.nth(i);
-      const text = ((await item.innerText({ timeout: PICKER_READ_TIMEOUT_MS }).catch(() => "")) || "")
-        .replace(/\s+/g, " ")
-        .trim();
+      const rawText = (await item.innerText({ timeout: PICKER_READ_TIMEOUT_MS }).catch(() => "")) || "";
+      const text = stripUiIconTokens(rawText);
       if (!matcher.test(text)) continue;
 
       const checked = await item
@@ -926,16 +1003,16 @@ export class GeminiCapabilityPicker {
   }
 
   private async reopenMenuIfClosed(page: Page, signal?: AbortSignal): Promise<void> {
-    const menu = page.locator(GEMINI_SELECTORS.modeMenu).first();
+    const menu = await this.resolveActiveModeMenu(page);
     if (await menu.isVisible().catch(() => false)) return;
     const trigger = await this.findVisibleTrigger(page);
     if (trigger && !(await this.isItemDisabled(trigger))) {
-      await this.openPicker(page, trigger, 900, signal).catch(() => {});
+      await this.openPicker(page, trigger, MODE_PICKER_OPEN_TIMEOUT_MS, signal).catch(() => {});
     }
   }
 
   private async closePickerIfOpen(page: Page): Promise<void> {
-    const menu = page.locator(GEMINI_SELECTORS.modeMenu).first();
+    const menu = await this.resolveActiveModeMenu(page);
     if (await menu.isVisible().catch(() => false)) {
       await page.keyboard.press("Escape").catch(() => {});
       await this.waitBriefly(page, 60);
