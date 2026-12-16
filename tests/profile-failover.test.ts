@@ -2277,4 +2277,106 @@ describe("Profile Failover & Passive Quota Cooldown", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  test("loadBalanceProfiles: ảnh đầu của thread chọn profile ít tải nhất và giữ sticky cho các ảnh sau cùng thread", () => {
+    const dir = mkdtempSync(join(tmpdir(), "failover-image-lb-"));
+    try {
+      const settingsStore = new ProfileFailoverSettingsStore(
+        join(dir, "profile-failover-settings.json"),
+      );
+      settingsStore.save({
+        loadBalanceProfiles: true,
+        loadBalanceProviders: ["gemini"],
+      });
+      const cycleStore = new ProfileQuotaCycleStore(
+        join(dir, "profile-quota-cycles.json"),
+      );
+      const nowMs = Date.now();
+      for (let i = 0; i < 5; i += 1) {
+        cycleStore.recordTurnUsage({
+          providerId: "gemini",
+          profileId: "p3",
+          modelSlug: "4-hydrogen",
+          tokensUsed: 1000,
+          nowMs,
+        });
+      }
+      cycleStore.recordTurnUsage({
+        providerId: "gemini",
+        profileId: "p4",
+        modelSlug: "4-hydrogen",
+        tokensUsed: 1000,
+        nowMs,
+      });
+
+      const coordinator = new ProfileFailoverCoordinator(
+        settingsStore,
+        new ProfileCooldownStore(join(dir, "profile-cooldowns.json")),
+        new ThreadProfileBindingStore({
+          filePath: join(dir, "thread-profile-bindings.json"),
+        }),
+        new LimitStore(join(dir, "provider-limits.json")),
+        () => ({
+          activeProfileId: "p3",
+          profiles: [
+            { id: "p3", name: "p3", authenticated: true },
+            { id: "p4", name: "p4", authenticated: true },
+            { id: "p5", name: "p5", authenticated: true },
+          ],
+        }),
+        cycleStore,
+      );
+
+      // Thread 1 - Ảnh 1: p5 ít lượt nhất (0 turns) -> chọn p5 và bind sticky
+      const img1 = coordinator.resolveInitialProfile({
+        providerId: "gemini",
+        modelId: "gemini/4-hydrogen",
+        threadId: "image:taoanh-1",
+        allowLoadBalance: true,
+        nowMs,
+      });
+      expect(img1.profileId).toBe("p5");
+      expect(img1.loadBalanced).toBe(true);
+      coordinator.recordTurnSuccess({
+        providerId: "gemini",
+        modelId: "gemini/4-hydrogen",
+        profileId: "p5",
+        threadId: "image:taoanh-1",
+        tokensUsed: 0,
+        nowMs,
+      });
+
+      // Thread 1 - Ảnh 2 (kể cả khi allowLoadBalance=true như IMAGE_EDIT): giữ nguyên p5
+      const img2 = coordinator.resolveInitialProfile({
+        providerId: "gemini",
+        modelId: "gemini/4-hydrogen",
+        threadId: "image:taoanh-1",
+        allowLoadBalance: true,
+        nowMs,
+      });
+      expect(img2.profileId).toBe("p5");
+      expect(img2.loadBalanced).toBeFalsy();
+      coordinator.recordTurnSuccess({
+        providerId: "gemini",
+        modelId: "gemini/4-hydrogen",
+        profileId: "p5",
+        threadId: "image:taoanh-1",
+        tokensUsed: 0,
+        nowMs,
+      });
+
+      // Thread 2 - Ảnh 1: p5 đã có 2 turns > p4 (1 turn) -> xoay sang p4
+      const thread2Img1 = coordinator.resolveInitialProfile({
+        providerId: "gemini",
+        modelId: "gemini/4-hydrogen",
+        threadId: "image:taoanh-2",
+        allowLoadBalance: true,
+        nowMs,
+      });
+      expect(thread2Img1.profileId).toBe("p4");
+      expect(thread2Img1.loadBalanced).toBe(true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

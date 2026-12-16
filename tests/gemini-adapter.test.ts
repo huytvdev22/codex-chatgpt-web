@@ -178,4 +178,97 @@ describe("GeminiAdapter contract & URL helpers", () => {
     expect(attachmentsAttempt0).toHaveLength(1);
     expect(attachmentsAttempt1).toEqual([]);
   });
+
+  test("runImageTurn bật allowLoadBalance ở ảnh đầu kể cả khi có conversationKey theo thread, và khóa khi có existingConversationId", async () => {
+    const adapter = createGeminiAdapter();
+    const engine = (adapter as unknown as { engine: WebTurnEngine }).engine;
+    const capturedFailover: Array<{
+      modelId: string;
+      threadId?: string;
+      pinned?: boolean;
+      allowLoadBalance?: boolean;
+    }> = [];
+    (
+      engine as unknown as {
+        runEphemeralSurfaceTask: (
+          incoming: unknown,
+          task: unknown,
+          options: {
+            failover?: {
+              modelId: string;
+              threadId?: string;
+              pinned?: boolean;
+              allowLoadBalance?: boolean;
+            };
+          },
+        ) => Promise<unknown>;
+      }
+    ).runEphemeralSurfaceTask = async (_incoming, _task, options) => {
+      if (options.failover) {
+        capturedFailover.push(options.failover);
+      }
+      return {
+        imageBase64: "AQID",
+        mimeType: "image/png",
+        revisedPrompt: "ok",
+        conversationId: "conv-123",
+      };
+    };
+
+    const incoming = {
+      headers: new Headers(),
+      abortSignal: new AbortController().signal,
+    };
+
+    // Ảnh 1: có conversationKey theo threadId nhưng chưa có existingConversationId -> cho phép load-balance
+    await adapter.runImageTurn!(
+      {
+        modelId: "gemini/4-hydrogen",
+        prompt: "Draw a cat",
+        conversationKey: "image:taoanh-thread-1",
+      },
+      incoming,
+    );
+
+    // Ảnh 2: đã có existingConversationId (không kèm ảnh mới) -> khóa profile & conversation
+    await adapter.runImageTurn!(
+      {
+        modelId: "gemini/4-hydrogen",
+        prompt: "Add a hat",
+        conversationKey: "image:taoanh-thread-1",
+        existingConversationId: "conv-123",
+      },
+      incoming,
+    );
+
+    // Ảnh 3: truyền explicit profileId -> tắt load-balance
+    await adapter.runImageTurn!(
+      {
+        modelId: "gemini/4-hydrogen",
+        prompt: "Draw a dog",
+        conversationKey: "image:taoanh-thread-2",
+        profileId: "p4",
+      },
+      incoming,
+    );
+
+    expect(capturedFailover[0]).toMatchObject({
+      modelId: "gemini/4-hydrogen",
+      threadId: "image:taoanh-thread-1",
+      pinned: false,
+      allowLoadBalance: true,
+    });
+    expect(capturedFailover[1]).toMatchObject({
+      modelId: "gemini/4-hydrogen",
+      threadId: "image:taoanh-thread-1",
+      pinned: true,
+      allowLoadBalance: false,
+    });
+    expect(capturedFailover[2]).toMatchObject({
+      modelId: "gemini/4-hydrogen",
+      threadId: "image:taoanh-thread-2",
+      pinned: false,
+      allowLoadBalance: false,
+    });
+  });
 });
