@@ -363,6 +363,7 @@ class TurnTabManager {
       loading: tab.loading === true,
       active: this.host.selectedTabId === tab.id,
       closable: true,
+      provider: tab.provider || this.host.provider || "m365",
       ...(tab.profileId ? { profileId: tab.profileId } : {}),
     };
   }
@@ -1075,9 +1076,13 @@ class TurnTabManager {
     return count;
   }
 
-  hasPendingAllocation(providerId = null) {
+  hasPendingAllocation(providerId = null, profileId = null) {
+    const cleanProfile = typeof profileId === "string" && profileId.trim()
+      ? profileId.trim().toLowerCase()
+      : null;
     return [...this.pendingAllocations.values()].some(reservation =>
-      !providerId || reservation.provider === providerId,
+      (!providerId || reservation.provider === providerId)
+      && (!cleanProfile || (reservation.profileId || "default") === cleanProfile),
     );
   }
 

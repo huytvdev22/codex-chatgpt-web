@@ -4348,3 +4348,171 @@ test("trySilentRefreshExternalProfile không gọi scheduleActiveProviderPrewarm
   assert.equal(res.refreshed, true);
   assert.deepEqual(prewarmCalls, []);
 });
+
+test("createProviderProfile, renameProviderProfile và deleteProviderProfile không ném ReferenceError và chỉ khóa theo đúng profile đang chạy", async () => {
+  const { AiStudioBrowserProvider } = require("../electron/browser/providers/ai-studio/ai-studio-browser-provider.cjs");
+  const { BrowserProviderRegistry } = require("../electron/browser/providers/browser-provider-registry.cjs");
+
+  const provider = new AiStudioBrowserProvider();
+  provider.configureProfiles({
+    activeProfileId: "default",
+    profiles: [
+      { id: "default", name: "Default", authenticated: true },
+      { id: "p2", name: "Idle Account", authenticated: true },
+      { id: "p3", name: "Busy Account", authenticated: true },
+    ],
+  });
+  const registry = new BrowserProviderRegistry();
+  registry.register(provider);
+
+  const deletedExternal = [];
+  const fakeHost = {
+    provider: "ai-studio",
+    providerRegistry: registry,
+    turnTabs: new Map([
+      ["t1", { id: "t1", provider: "ai-studio", profileId: "p3", status: "running", traceId: "trace-p3" }],
+    ]),
+    activeTraceId: "trace-p3",
+    manualOperation: null,
+    loginOperation: null,
+    externalChromeLogin: {
+      getState: () => null,
+      deleteProfile: async (providerId, profileId) => {
+        deletedExternal.push([providerId, profileId]);
+        return true;
+      },
+    },
+    _persistProviderProfiles() {},
+    removeTurnTab() {},
+    writeDescriptor() {},
+    publishState() {},
+    snapshot: () => ({ provider: "ai-studio", providers: BrowserHost.prototype.listProviders.call(fakeHost) }),
+  };
+
+  // Creating and renaming on the active provider while a turn is running succeeds without ReferenceError
+  const created = BrowserHost.prototype.createProviderProfile.call(fakeHost, "ai-studio", "New Account");
+  assert.equal(created.profile.name, "New Account");
+
+  const renamed = BrowserHost.prototype.renameProviderProfile.call(fakeHost, "ai-studio", "p3", "Busy Renamed");
+  assert.equal(renamed.profile.name, "Busy Renamed");
+
+  // Deleting the exact profile running a turn is rejected
+  await assert.rejects(
+    BrowserHost.prototype.deleteProviderProfile.call(fakeHost, "ai-studio", "p3"),
+    /while a Codex turn is running on it/,
+  );
+
+  // Deleting an idle profile on the SAME provider succeeds even while p3 is running
+  await BrowserHost.prototype.deleteProviderProfile.call(fakeHost, "ai-studio", "p2");
+  assert.equal(provider.getProfiles().some((p) => p.id === "p2"), false);
+  assert.deepEqual(deletedExternal, [["ai-studio", "p2"]]);
+});
+
+test("startExternalLogin và completeExternalLogin hỗ trợ đăng nhập Chrome nền cho profile khác khi có turn đang chạy", async () => {
+  const { AiStudioBrowserProvider } = require("../electron/browser/providers/ai-studio/ai-studio-browser-provider.cjs");
+  const { GeminiBrowserProvider } = require("../electron/browser/providers/gemini/gemini-browser-provider.cjs");
+  const { BrowserProviderRegistry } = require("../electron/browser/providers/browser-provider-registry.cjs");
+
+  const aiStudio = new AiStudioBrowserProvider();
+  aiStudio.configureProfiles({
+    activeProfileId: "default",
+    profiles: [
+      { id: "default", name: "Default", authenticated: true },
+      { id: "p2", name: "Secondary", authenticated: false },
+    ],
+  });
+  const gemini = new GeminiBrowserProvider();
+  gemini.configureProfiles({
+    activeProfileId: "default",
+    profiles: [{ id: "default", name: "Gemini Main", authenticated: true }],
+  });
+  const registry = new BrowserProviderRegistry();
+  registry.register(aiStudio);
+  registry.register(gemini);
+
+  const startedSessions = [];
+  const setCookies = [];
+  let switchCalled = false;
+  let manualOpCalled = false;
+  let externalState = null;
+
+  const targetSession = {
+    clearStorageData: async () => {},
+    cookies: {
+      set: async (cookie) => setCookies.push(cookie),
+      flushStore: async () => {},
+    },
+    flushStorageData: () => {},
+  };
+
+  const fakeHost = {
+    provider: "gemini",
+    providerRegistry: registry,
+    turnTabs: new Map([
+      ["t-gem", { id: "t-gem", provider: "gemini", profileId: "default", status: "running", traceId: "trace-gem" }],
+    ]),
+    activeTraceId: "trace-gem",
+    authenticatedByProvider: { gemini: true, "ai-studio": true },
+    externalChromeLogin: {
+      getState: () => externalState,
+      start: (opts) => {
+        startedSessions.push(opts);
+        externalState = {
+          active: true,
+          status: "waiting",
+          providerId: opts.providerId,
+          providerDisplayName: opts.providerDisplayName,
+          profileId: opts.profileId,
+          profileName: opts.profileName,
+        };
+      },
+      complete: async () => {
+        externalState = null;
+        return {
+          providerId: "ai-studio",
+          profileId: "p2",
+          profileName: "Secondary",
+          origin: "https://aistudio.google.com",
+          cookies: [{ url: "https://google.com/", name: "SID", value: "token-ok", path: "/" }],
+          localStorage: [],
+        };
+      },
+    },
+    switchProvider: async () => { switchCalled = true; },
+    switchProviderProfile: async () => { switchCalled = true; },
+    withManualOperation: async () => { manualOpCalled = true; },
+    _resolveSessionForPartition: () => targetSession,
+    _persistProviderProfiles() {},
+    writeDescriptor() {},
+    publishState() {},
+    snapshot: () => ({
+      provider: "gemini",
+      externalLogin: externalState,
+      providers: BrowserHost.prototype.listProviders.call(fakeHost),
+    }),
+  };
+  aiStudio.hasAuthCookies = async () => true;
+
+  // Cannot start external login on the exact profile currently running a turn
+  await assert.rejects(
+    BrowserHost.prototype.startExternalLogin.call(fakeHost, "gemini", "default"),
+    /while a Codex turn is running on this profile/,
+  );
+
+  // Starting external login on an idle profile works without switching provider or calling withManualOperation
+  const startSnap = await BrowserHost.prototype.startExternalLogin.call(fakeHost, "ai-studio", "p2");
+  assert.equal(switchCalled, false);
+  assert.equal(startedSessions.length, 1);
+  assert.equal(startedSessions[0].providerId, "ai-studio");
+  assert.equal(startedSessions[0].profileId, "p2");
+  assert.equal(startSnap.externalLogin.active, true);
+
+  // Completing external login imports cookies straight into target partition without disrupting the running turn
+  const completeSnap = await BrowserHost.prototype.completeExternalLogin.call(fakeHost);
+  assert.equal(switchCalled, false);
+  assert.equal(manualOpCalled, false);
+  assert.equal(setCookies.length, 1);
+  assert.equal(setCookies[0].name, "SID");
+  assert.equal(aiStudio.getProfiles().find((p) => p.id === "p2").authenticated, true);
+  assert.equal(completeSnap.externalLogin, null);
+});
