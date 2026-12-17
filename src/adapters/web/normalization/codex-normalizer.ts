@@ -9,7 +9,10 @@ import type {
 } from "./codex-raw-payload";
 import {
   DEFAULT_MAX_INPUT_IMAGES,
+  type NormalizedApprovalMechanism,
   type NormalizedCodexRequest,
+  type NormalizedPermissionContext,
+  type NormalizedSandboxMode,
   type NormalizedTool,
   type NormalizedToolResult,
   type NormalizedTurn,
@@ -135,6 +138,7 @@ export class CodexPayloadNormalizer {
     date?: string;
     tz?: string;
     ws?: string;
+    protectedReadOnlySubpaths?: string[];
     rawFallback?: string;
   } {
     const cwd = rawEnv.match(/<cwd>([\s\S]*?)<\/cwd>/i)?.[1]?.trim();
@@ -142,6 +146,25 @@ export class CodexPayloadNormalizer {
     const date = rawEnv.match(/<current_date>([\s\S]*?)<\/current_date>/i)?.[1]?.trim();
     const tz = rawEnv.match(/<timezone>([\s\S]*?)<\/timezone>/i)?.[1]?.trim();
     const ws = rawEnv.match(/<workspace_roots>[\s\S]*?<root>([\s\S]*?)<\/root>/i)?.[1]?.trim();
+
+    const protectedReadOnlySubpaths: string[] = [];
+    const baseDir = (cwd || ws || "").replace(/[\\/]+$/, "");
+    if (baseDir) {
+      const readEntryRegex = /<entry\s+access=["']read["']>\s*<path>([\s\S]*?)<\/path>\s*<\/entry>/gi;
+      let match: RegExpExecArray | null;
+      while ((match = readEntryRegex.exec(rawEnv)) !== null) {
+        const entryPath = (match[1] || "").trim().replace(/[\\/]+$/, "");
+        if (
+          entryPath.startsWith(`${baseDir}/`) ||
+          entryPath.startsWith(`${baseDir}\\`)
+        ) {
+          const rel = entryPath.slice(baseDir.length + 1);
+          if (rel && !rel.includes("/") && !rel.includes("\\") && !protectedReadOnlySubpaths.includes(rel)) {
+            protectedReadOnlySubpaths.push(rel);
+          }
+        }
+      }
+    }
 
     if (!cwd && !shell && !date && !tz && !ws) {
       const rawFallback = rawEnv.trim();
@@ -153,26 +176,137 @@ export class CodexPayloadNormalizer {
       ...(date ? { date } : {}),
       ...(tz ? { tz } : {}),
       ...(ws ? { ws } : {}),
+      ...(protectedReadOnlySubpaths.length > 0 ? { protectedReadOnlySubpaths } : {}),
     };
+  }
+
+  /**
+   * Trích xuất trạng thái sandbox và cơ chế xin duyệt mới nhất từ `<permissions instructions>`.
+   */
+  private static extractPermissionContext(
+    rawPermText: string,
+    protectedReadOnlySubpaths?: string[],
+    options?: {
+      hasActiveToolCatalog?: boolean;
+      hasRequestPermissionsTool?: boolean;
+    },
+  ): NormalizedPermissionContext | undefined {
+    const text = rawPermText.trim();
+    if (!text) return undefined;
+
+    const sandboxMatch = text.match(/`?sandbox_mode`?\s+is\s+`?(danger-full-access|workspace-write|read-only)`?/i);
+    const rawSandbox = sandboxMatch?.[1]?.toLowerCase();
+    let sandboxMode: NormalizedSandboxMode | undefined;
+    if (rawSandbox === "danger-full-access" || rawSandbox === "workspace-write" || rawSandbox === "read-only") {
+      sandboxMode = rawSandbox;
+    } else if (/No filesystem sandboxing/i.test(text)) {
+      sandboxMode = "danger-full-access";
+    } else if (/only permits reading files/i.test(text)) {
+      sandboxMode = "read-only";
+    } else if (/editing files in\s+`?cwd`?/i.test(text)) {
+      sandboxMode = "workspace-write";
+    }
+
+    if (!sandboxMode) return undefined;
+
+    const hasActiveToolCatalog = options?.hasActiveToolCatalog === true;
+    const hasRequestPermissionsTool = options?.hasRequestPermissionsTool === true;
+
+    let approvalMechanism: NormalizedApprovalMechanism;
+    if (
+      /Approval policy is currently\s+`?never`?/i.test(text) ||
+      /Do not provide the\s+`?sandbox_permissions`?\s+for any reason/i.test(text)
+    ) {
+      approvalMechanism = "never";
+    } else if (/Approval policy is\s+`?granular`?/i.test(text)) {
+      const promptableSection = text.split(/automatically rejected instead of prompting/i)[0] || "";
+      const mentionedInText =
+        /#\s*request_permissions\s+Tool/i.test(text) ||
+        /-\s*`?request_permissions`?/i.test(promptableSection);
+      // Nếu request đã gửi danh sách tool thực tế, chỉ cho gọi request_permissions khi tool này thực sự có mặt.
+      const supportsRequestPermissions = hasActiveToolCatalog
+        ? hasRequestPermissionsTool
+        : hasRequestPermissionsTool || mentionedInText;
+      approvalMechanism = supportsRequestPermissions
+        ? "granular_request_permissions"
+        : "granular_blocked";
+    } else if (/`?approvals_reviewer`?\s+is\s+`?auto_review`?/i.test(text)) {
+      approvalMechanism = "escalate_auto_review";
+    } else if (/#\s*Escalation Requests/i.test(text) || /\brequire_escalated\b/i.test(text)) {
+      approvalMechanism = "escalate_user";
+    } else {
+      approvalMechanism = sandboxMode === "danger-full-access" ? "never" : "escalate_user";
+    }
+
+    const cleanedSubpaths =
+      protectedReadOnlySubpaths && protectedReadOnlySubpaths.length > 0 && sandboxMode === "workspace-write"
+        ? protectedReadOnlySubpaths
+        : undefined;
+
+    return {
+      sandboxMode,
+      approvalMechanism,
+      ...(cleanedSubpaths ? { protectedReadOnlySubpaths: cleanedSubpaths } : {}),
+      ...(hasRequestPermissionsTool ? { hasRequestPermissionsTool: true } : {}),
+    };
+  }
+
+  /**
+   * Diễn đạt trạng thái quyền & phê duyệt theo giọng tự nhiên "mình – bạn" cho Web Chatbot.
+   */
+  private static formatPermissionContextLine(ctx: NormalizedPermissionContext): string {
+    const scopeDesc =
+      ctx.sandboxMode === "read-only"
+        ? "chỉ đọc file"
+        : "bạn đọc/ghi bình thường trong thư mục dự án";
+    const protectedNote =
+      ctx.protectedReadOnlySubpaths && ctx.protectedReadOnlySubpaths.length > 0
+        ? `; ${ctx.protectedReadOnlySubpaths.join(", ")} được bảo vệ chỉ đọc`
+        : "";
+
+    if (ctx.sandboxMode === "danger-full-access" && ctx.approvalMechanism === "never") {
+      return "- Quyền chạy lệnh: Mình đang mở toàn quyền (Full access) nên bạn cứ đọc/ghi file và dùng mạng thoải mái. Lưu ý đừng truyền tham số sandbox_permissions khi gọi exec_command kẻo cầu nối từ chối lệnh nhé.";
+    }
+
+    if (ctx.approvalMechanism === "escalate_auto_review") {
+      return `- Quyền chạy lệnh: Mình đang để chế độ "Approve for me" — ${scopeDesc} (mạng bị hạn chế${protectedNote}). Lệnh trong phạm vi này cứ chạy bình thường không cần truyền sandbox_permissions; chỉ khi cần thao tác ngoài dự án, dùng mạng hoặc gặp lỗi sandbox mới gọi lại exec_command kèm sandbox_permissions="require_escalated" và justification (câu hỏi ngắn xin phép mình) để hệ thống tự duyệt hoặc bật hỏi mình. Nếu bị từ chối duyệt thì đừng chạy lại y hệt mà hãy đổi cách an toàn hơn hoặc báo mình tự quyết nha.`;
+    }
+
+    if (ctx.approvalMechanism === "escalate_user") {
+      return `- Quyền chạy lệnh: Mình đang để chế độ "Ask for approval" — ${scopeDesc} (mạng bị hạn chế${protectedNote}). Lệnh trong phạm vi này cứ chạy bình thường không cần truyền sandbox_permissions; khi cần sửa file bên ngoài, dùng mạng hoặc gặp lỗi sandbox thì gọi lại exec_command kèm sandbox_permissions="require_escalated" và justification (câu hỏi ngắn xin phép mình) để app hiện nút cho mình duyệt nha.`;
+    }
+
+    if (ctx.approvalMechanism === "granular_request_permissions") {
+      return `- Quyền chạy lệnh: Mình đang giới hạn quyền (${scopeDesc}${protectedNote}) và tắt xin quyền trực tiếp trên exec_command (đừng truyền sandbox_permissions vì sẽ bị tự động từ chối). Khi cần mở thêm quyền mạng hoặc ghi ngoài thư mục dự án, bạn gọi tool request_permissions trước rồi mới chạy lệnh nhé.`;
+    }
+
+    return `- Quyền chạy lệnh: Mình đang khóa hộp thoại hỏi duyệt (${scopeDesc}${protectedNote}, mạng bị hạn chế). Đừng truyền sandbox_permissions khi gọi exec_command vì cầu nối sẽ từ chối lệnh nhé.`;
   }
 
   /**
    * Định dạng thông tin môi trường làm việc gọn gàng, loại bỏ toàn bộ XML rác của macOS seatbelt sandbox.
    */
-  private static formatEnvironmentFields(fields: {
-    cwd?: string;
-    shell?: string;
-    date?: string;
-    tz?: string;
-    ws?: string;
-    rawFallback?: string;
-  }): string | undefined {
-    const { cwd, shell, date, tz, ws, rawFallback } = fields;
+  private static formatEnvironmentFields(
+    fields: {
+      cwd?: string;
+      shell?: string;
+      date?: string;
+      tz?: string;
+      ws?: string;
+      protectedReadOnlySubpaths?: string[];
+      rawFallback?: string;
+    } | null,
+    permissionContext?: NormalizedPermissionContext,
+  ): string | undefined {
+    const { cwd, shell, date, tz, ws, rawFallback } = fields ?? {};
     const parts: string[] = [];
     if (cwd) parts.push(`- Thư mục làm việc (cwd): ${cwd}`);
     if (shell) parts.push(`- Shell: ${shell}`);
     if (date || tz) parts.push(`- Thời gian: ${this.formatEnvironmentTimestamp(date, tz)}`);
     if (ws && ws !== cwd) parts.push(`- Workspace: ${ws}`);
+    if (permissionContext) {
+      parts.push(this.formatPermissionContextLine(permissionContext));
+    }
 
     if (parts.length > 0) return parts.join("\n");
     return rawFallback || undefined;
@@ -686,7 +820,7 @@ export class CodexPayloadNormalizer {
       }
     }
 
-    // Trích xuất developerInstructions, deferredNamespaces và environmentContext mới nhất từ input
+    // Trích xuất developerInstructions, deferredNamespaces, environmentContext và permissionContext mới nhất từ input
     const developerInstructions: string[] = [];
     const deferredNamespaces: string[] = [];
     let latestEnvFields: {
@@ -695,8 +829,10 @@ export class CodexPayloadNormalizer {
       date?: string;
       tz?: string;
       ws?: string;
+      protectedReadOnlySubpaths?: string[];
       rawFallback?: string;
     } | null = null;
+    let latestRawPermissionsText: string | undefined;
 
     // Xác định ranh giới turn hiện tại (sau assistant message cuối cùng trước/bằng latestUserIdx)
     // để tách riêng selectedSkills được chọn cho lượt hiện tại.
@@ -764,6 +900,16 @@ export class CodexPayloadNormalizer {
           ...(latestEnvFields ?? {}),
           ...this.extractEnvironmentFields(envMatch[1]),
         };
+      }
+
+      // Trích xuất khối <permissions instructions> mới nhất (hỗ trợ người dùng đổi mode giữa phiên)
+      const permRegex = /<permissions\s+instructions>([\s\S]*?)<\/permissions\s+instructions>/gi;
+      let permMatch: RegExpExecArray | null;
+      while ((permMatch = permRegex.exec(text)) !== null) {
+        const permBody = permMatch[1]?.trim();
+        if (permBody) {
+          latestRawPermissionsText = permBody;
+        }
       }
 
       // Trích xuất chỉ dẫn AGENTS.md / Project Instructions từ bất kỳ message nào (kể cả user, developer hay preamble)
@@ -919,6 +1065,23 @@ export class CodexPayloadNormalizer {
 
     const systemInstructions = options?.parsed?.context?.systemPrompt?.filter(Boolean);
     const resolvedWorkspaceCwd = latestEnvFields?.cwd;
+    const hasRequestPermissionsTool = activeCodingTools.some(
+      (tool) => (tool.identity.qualifiedName || tool.identity.name) === "request_permissions",
+    );
+    const permissionContext = latestRawPermissionsText
+      ? this.extractPermissionContext(
+          latestRawPermissionsText,
+          latestEnvFields?.protectedReadOnlySubpaths,
+          {
+            hasActiveToolCatalog: activeCodingTools.length > 0,
+            hasRequestPermissionsTool,
+          },
+        )
+      : undefined;
+    const formattedEnvironmentContext = this.formatEnvironmentFields(
+      latestEnvFields,
+      permissionContext,
+    );
     const availableSkills: HostSkillEntry[] = [];
     const seenAvailableSkills = new Set<string>();
     for (const rawSkillText of rawHostSkillTexts) {
@@ -937,7 +1100,8 @@ export class CodexPayloadNormalizer {
       turnId: rawPayload.getTurnId(),
       ...(systemInstructions && systemInstructions.length > 0 ? { systemInstructions } : {}),
       developerInstructions: developerInstructions.length > 0 ? developerInstructions : undefined,
-      environmentContext: latestEnvFields ? this.formatEnvironmentFields(latestEnvFields) : undefined,
+      environmentContext: formattedEnvironmentContext,
+      ...(permissionContext ? { permissionContext } : {}),
       ...(resolvedWorkspaceCwd ? { workspaceCwd: resolvedWorkspaceCwd } : {}),
       priorHistory,
       latestUserInstruction,

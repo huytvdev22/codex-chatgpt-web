@@ -84,6 +84,34 @@ export interface NormalizedImageAttachment {
 }
 
 /**
+ * Phạm vi sandbox từ `<permissions instructions>` của Codex.
+ */
+export type NormalizedSandboxMode =
+  | "danger-full-access"
+  | "workspace-write"
+  | "read-only";
+
+/**
+ * Cơ chế xin duyệt lệnh thực tế đang có hiệu lực trong phiên Codex.
+ */
+export type NormalizedApprovalMechanism =
+  | "never"
+  | "escalate_user"
+  | "escalate_auto_review"
+  | "granular_request_permissions"
+  | "granular_blocked";
+
+/**
+ * Trạng thái quyền & cơ chế phê duyệt mới nhất được trích xuất từ Codex request.
+ */
+export interface NormalizedPermissionContext {
+  sandboxMode: NormalizedSandboxMode;
+  approvalMechanism: NormalizedApprovalMechanism;
+  protectedReadOnlySubpaths?: string[];
+  hasRequestPermissionsTool?: boolean;
+}
+
+/**
  * Đối tượng yêu cầu từ Codex đã được chuẩn hóa toàn diện (Canonical Boundary).
  * Đóng vai trò là đầu vào duy nhất cho các Prompt Builders và downstream adapters.
  */
@@ -94,6 +122,7 @@ export interface NormalizedCodexRequest {
   turnId?: string;
   systemInstructions?: string[];
   environmentContext?: string;
+  permissionContext?: NormalizedPermissionContext;
   workspaceCwd?: string;
   developerInstructions?: string[];
   priorHistory: NormalizedTurn[];

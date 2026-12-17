@@ -63,7 +63,7 @@ describe("Native Codex Skills Bridge", () => {
     expect(parsed[3]?.source).toBe("user");
   });
 
-  test("SkillPromptBuilder mặc định ẩn system skills và chỉ render name -> path siêu tối giản", () => {
+  test("SkillPromptBuilder mặc định ẩn system skills và chỉ render tên gọn theo nhóm không kèm path dài", () => {
     const builder = new SkillPromptBuilder();
     const parsed = CodexSkillParser.extractHostSkills(
       SAMPLE_SKILLS_INSTRUCTIONS,
@@ -78,9 +78,11 @@ describe("Native Codex Skills Bridge", () => {
     ]);
 
     const section = builder.buildAvailableSkillsSection(filtered);
-    expect(section).toContain("Các hướng dẫn kỹ năng (skills) có sẵn trên máy mình");
-    expect(section).toContain("- /repo/my-app/.agents/skills: e2e-codex-cli-test");
-    expect(section).toContain("- /Users/dev/.agents/skills: my-global-skill");
+    expect(section).toContain("Các hướng dẫn kỹ năng (skills) sẵn có");
+    expect(section).toContain("skills.describe");
+    expect(section).toContain("- Dự án: e2e-codex-cli-test");
+    expect(section).toContain("- Cá nhân: my-global-skill");
+    expect(section).not.toContain("/repo/my-app/.agents/skills");
     expect(section).not.toContain("Runbook E2E test bang Codex CLI");
     expect(section).not.toContain("imagegen");
 
@@ -281,8 +283,8 @@ describe("Native Codex Skills Bridge", () => {
     });
     const idxSkill = compiledTurn2.finalPrompt.indexOf("[Skill được người dùng kích hoạt trực tiếp cho lượt này]:");
     const idxUser = compiledTurn2.finalPrompt.indexOf("Turn 2 chay $e2e-codex-cli-test");
-    expect(idxSkill).toBeGreaterThan(-1);
-    expect(idxUser).toBeGreaterThan(idxSkill);
+    expect(idxUser).toBe(0);
+    expect(idxSkill).toBeGreaterThan(idxUser);
     expect(compiledTurn2.finalPrompt).toContain("CODEX_WEB_TURN_TRACE=1 npm run launcher:start");
 
     sessionStore.commitTurnPrompt("conv-1", normTurn2, [], undefined, {

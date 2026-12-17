@@ -1,5 +1,8 @@
 import { mcpSettingsStore, type McpBridgeSettings } from "../../../mcp";
-import type { NormalizedTool } from "../normalization/canonical-types";
+import type {
+  NormalizedPermissionContext,
+  NormalizedTool,
+} from "../normalization/canonical-types";
 import {
   INTERNAL_TOOL_DESCRIBE_NAME,
   WebToolRegistry,
@@ -12,6 +15,7 @@ export interface McpInitialCatalogOptions {
   assistantName?: string;
   cwd?: string;
   mcpSettings?: McpBridgeSettings;
+  permissionContext?: NormalizedPermissionContext;
 }
 
 export interface McpToolDeltaOptions {
@@ -26,14 +30,94 @@ export interface McpToolDeltaOptions {
 }
 
 const MAX_PARAM_DESC_CHARS = 120;
+const MAX_DEFERRED_NS_SUMMARY_CHARS = 48;
 
-/** Tham số thiết yếu cần hiển thị cho các lệnh core hay dùng (ẩn bớt các tham số sandbox nội bộ). */
+function compactDeferredNamespaceEntry(raw: string): string {
+  const parsed = WebToolRegistry.parseDeferredNamespaceEntry(raw);
+  if (!parsed.name) return "";
+  if (!parsed.description) return `\`${parsed.name}\``;
+
+  const firstClause = parsed.description
+    .split(/(?:\.\s+|\s*;\s*)/)[0]
+    ?.replace(/\.+$/, "")
+    .trim() ?? "";
+  if (!firstClause || firstClause.toLowerCase() === `tools in the ${parsed.name.toLowerCase()} namespace`) {
+    return `\`${parsed.name}\``;
+  }
+
+  if (firstClause.length <= MAX_DEFERRED_NS_SUMMARY_CHARS) {
+    return `\`${parsed.name}\` (${firstClause})`;
+  }
+  const cut = firstClause.slice(0, MAX_DEFERRED_NS_SUMMARY_CHARS).replace(/\s+\S*$/, "").trim();
+  return `\`${parsed.name}\` (${cut || firstClause.slice(0, MAX_DEFERRED_NS_SUMMARY_CHARS).trimEnd()}…)`;
+}
+
+function summarizeExtendedToolsForTurn1(tools: NormalizedTool[]): {
+  groupItems: string[];
+  singleItems: string[];
+  firstGroupServer?: string;
+  firstSingleTool?: string;
+} {
+  const grouped = new Map<string, string[]>();
+  const orderedKeys: string[] = [];
+
+  for (const tool of tools) {
+    const wireName = tool.identity.qualifiedName || tool.identity.name;
+    const groupKey = WebToolRegistry.extractToolGroupKey(tool);
+    if (groupKey) {
+      if (!grouped.has(groupKey)) {
+        grouped.set(groupKey, []);
+        orderedKeys.push(`group:${groupKey}`);
+      }
+      grouped.get(groupKey)!.push(wireName);
+    } else {
+      orderedKeys.push(`single:${wireName}`);
+    }
+  }
+
+  const groupItems: string[] = [];
+  const singleItems: string[] = [];
+  let firstGroupServer: string | undefined;
+  let firstSingleTool: string | undefined;
+
+  for (const token of orderedKeys) {
+    if (token.startsWith("single:")) {
+      const singleName = token.slice("single:".length);
+      if (!firstSingleTool) firstSingleTool = singleName;
+      singleItems.push(`\`${singleName}\``);
+      continue;
+    }
+    const groupKey = token.slice("group:".length);
+    const members = grouped.get(groupKey) ?? [];
+    if (members.length >= 2) {
+      if (!firstGroupServer) firstGroupServer = groupKey;
+      groupItems.push(`\`${groupKey}\` (${members.length} lệnh)`);
+    } else if (members.length === 1) {
+      const singleName = members[0]!;
+      if (!firstSingleTool) firstSingleTool = singleName;
+      singleItems.push(`\`${singleName}\``);
+    }
+  }
+
+  return { groupItems, singleItems, firstGroupServer, firstSingleTool };
+}
+
+/** Tham số thiết yếu cần hiển thị cho các lệnh core hay dùng (chỉ lộ sandbox_permissions/justification khi phiên cho phép escalation). */
 const PREFERRED_PARAM_ORDER: Record<string, readonly string[]> = {
   exec_command: ["cmd", "workdir", "yield_time_ms", "max_output_tokens"],
   write_stdin: ["session_id", "chars", "yield_time_ms"],
   view_image: ["path"],
   tool_search: ["query", "limit"],
 };
+
+const EXEC_COMMAND_ESCALATION_PARAM_ORDER: readonly string[] = [
+  "cmd",
+  "workdir",
+  "yield_time_ms",
+  "max_output_tokens",
+  "sandbox_permissions",
+  "justification",
+];
 
 /** Các lệnh có object/array lồng nhau nhiều cấp nên tra schema qua tools.describe trước khi dùng. */
 const COMPLEX_CORE_TOOL_NAMES = new Set(["request_user_input"]);
@@ -105,7 +189,17 @@ function buildCompactCoreSpec(tool: NormalizedTool): Record<string, unknown> {
   };
 }
 
-function formatParamList(tool: NormalizedTool): string {
+function supportsExecEscalation(permissionContext?: NormalizedPermissionContext): boolean {
+  return (
+    permissionContext?.approvalMechanism === "escalate_user" ||
+    permissionContext?.approvalMechanism === "escalate_auto_review"
+  );
+}
+
+function formatParamList(
+  tool: NormalizedTool,
+  permissionContext?: NormalizedPermissionContext,
+): string {
   const wireName = tool.identity.qualifiedName || tool.identity.name;
   if (tool.kind === "custom") {
     return wireName === "apply_patch"
@@ -125,7 +219,10 @@ function formatParamList(tool: NormalizedTool): string {
   );
 
   const allKeys = Object.keys(propertiesRaw);
-  const preferred = PREFERRED_PARAM_ORDER[wireName];
+  const preferred =
+    wireName === "exec_command" && supportsExecEscalation(permissionContext)
+      ? EXEC_COMMAND_ESCALATION_PARAM_ORDER
+      : PREFERRED_PARAM_ORDER[wireName];
   const selectedKeys = preferred
     ? preferred.filter((key) => allKeys.includes(key))
     : [
@@ -139,7 +236,12 @@ function formatParamList(tool: NormalizedTool): string {
     .join(", ");
 }
 
-function buildExampleSnippet(tools: NormalizedTool[], cwd?: string): string {
+function buildExampleSnippet(
+  tools: NormalizedTool[],
+  cwd?: string,
+  discoveryExamples: readonly Record<string, unknown>[] = [],
+): string {
+  const snippets: string[] = [];
   const execTool = tools.find(
     (t) => (t.identity.qualifiedName || t.identity.name) === "exec_command",
   );
@@ -148,13 +250,27 @@ function buildExampleSnippet(tools: NormalizedTool[], cwd?: string): string {
       cmd: "git status --short",
       ...(cwd ? { workdir: cwd } : {}),
     };
-    return `Mẫu gọi lệnh:\n<tool_call>${JSON.stringify({ name: "exec_command", arguments: args })}</tool_call>`;
+    snippets.push(
+      `<tool_call>${JSON.stringify({ name: "exec_command", arguments: args })}</tool_call>`,
+    );
+  } else {
+    const firstFunc = tools.find((t) => t.kind === "function");
+    if (firstFunc) {
+      const wireName = firstFunc.identity.qualifiedName || firstFunc.identity.name;
+      snippets.push(
+        `<tool_call>${JSON.stringify({ name: wireName, arguments: {} })}</tool_call>`,
+      );
+    }
   }
 
-  const firstFunc = tools.find((t) => t.kind === "function");
-  if (!firstFunc) return "";
-  const wireName = firstFunc.identity.qualifiedName || firstFunc.identity.name;
-  return `Mẫu gọi lệnh:\n<tool_call>${JSON.stringify({ name: wireName, arguments: {} })}</tool_call>`;
+  for (const exampleArgs of discoveryExamples) {
+    snippets.push(
+      `<tool_call>${JSON.stringify({ name: INTERNAL_TOOL_DESCRIBE_NAME, arguments: exampleArgs })}</tool_call>`,
+    );
+  }
+
+  if (snippets.length === 0) return "";
+  return `Mẫu gọi lệnh:\n${snippets.join("\n")}`;
 }
 
 /**
@@ -164,7 +280,7 @@ function buildExampleSnippet(tools: NormalizedTool[], cwd?: string): string {
  */
 export class McpToolCatalogRenderer {
   renderInitialCatalog(options: McpInitialCatalogOptions): string {
-    const { tools, deferredNamespaces = [], cwd, mcpSettings } = options;
+    const { tools, deferredNamespaces = [], cwd, mcpSettings, permissionContext } = options;
     const effectiveMcpSettings = mcpSettings ?? mcpSettingsStore.getSnapshot().settings;
     const visibleTools = mcpSettingsStore.filterVisibleTools(tools, effectiveMcpSettings);
 
@@ -188,13 +304,13 @@ export class McpToolCatalogRenderer {
     }
 
     const lines: string[] = [
-      `Các lệnh cầu nối hỗ trợ (cần xem đầy đủ tham số thì gọi \`${INTERNAL_TOOL_DESCRIBE_NAME}\` với \`{"names":["..."]}\` hoặc \`{"full":1}\`):`,
+      `Các lệnh cầu nối hỗ trợ (cần liệt kê mô tả/tham số nhóm mở rộng thì gọi \`${INTERNAL_TOOL_DESCRIBE_NAME}\` với \`{"list":1}\`, \`{"server":"..."}\`, \`{"query":"..."}\`, \`{"names":["..."]}\` hoặc \`{"full":1}\`):`,
     ];
 
     for (const tool of coreTools) {
       const wireName = tool.identity.qualifiedName || tool.identity.name;
       const desc = WebToolRegistry.getCuratedDescription(tool, true);
-      const paramText = formatParamList(tool);
+      const paramText = formatParamList(tool, permissionContext);
       lines.push(
         paramText
           ? `- \`${wireName}\` (${paramText}): ${desc}`
@@ -202,22 +318,48 @@ export class McpToolCatalogRenderer {
       );
     }
 
+    let firstGroupServer: string | undefined;
+    let firstSingleTool: string | undefined;
     if (describeNeededTools.length > 0) {
-      const names = describeNeededTools
-        .map((tool) => `\`${tool.identity.qualifiedName || tool.identity.name}\``)
-        .join(", ");
-      lines.push(
-        `- Nhóm khác (gọi \`${INTERNAL_TOOL_DESCRIBE_NAME}\` để xem tham số khi cần): ${names}.`,
-      );
+      const summary = summarizeExtendedToolsForTurn1(describeNeededTools);
+      firstGroupServer = summary.firstGroupServer;
+      firstSingleTool = summary.firstSingleTool;
+      if (summary.groupItems.length > 0) {
+        lines.push(
+          `- Nhóm mở rộng (gọi \`${INTERNAL_TOOL_DESCRIBE_NAME}\` với \`{"server":"..."}\` để liệt kê lệnh): ${summary.groupItems.join(", ")}.`,
+        );
+      }
+      if (summary.singleItems.length > 0) {
+        lines.push(
+          `- Lệnh mở rộng đơn lẻ (gọi \`${INTERNAL_TOOL_DESCRIBE_NAME}\` với \`{"names":["..."]}\` để xem tham số): ${summary.singleItems.join(", ")}.`,
+        );
+      }
     }
 
     if (deferredNamespaces.length > 0) {
-      lines.push(
-        `- Nhóm lệnh ẩn (mở khóa qua \`tool_search\`): ${deferredNamespaces.join("; ")}.`,
-      );
+      const compactNamespaces = deferredNamespaces
+        .map(compactDeferredNamespaceEntry)
+        .filter(Boolean);
+      if (compactNamespaces.length > 0) {
+        lines.push(
+          `- Nhóm lệnh ẩn (mở khóa qua \`tool_search\`): ${compactNamespaces.join(", ")}.`,
+        );
+      }
     }
 
-    const example = buildExampleSnippet(visibleTools, cwd);
+    const discoveryExamples: Record<string, unknown>[] = [];
+    if (describeNeededTools.length > 0) {
+      if (firstGroupServer) {
+        discoveryExamples.push({ server: firstGroupServer });
+      }
+      if (firstSingleTool) {
+        discoveryExamples.push({ names: [firstSingleTool] });
+      }
+      if (discoveryExamples.length === 0) {
+        discoveryExamples.push({ list: 1 });
+      }
+    }
+    const example = buildExampleSnippet(visibleTools, cwd, discoveryExamples);
     if (example) {
       lines.push("", example);
     }

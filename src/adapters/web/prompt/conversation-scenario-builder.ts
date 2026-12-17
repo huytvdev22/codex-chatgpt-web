@@ -3,7 +3,7 @@ import {
   PLAN_MODE_PROMPT,
   IMPLEMENT_PLAN_PROMPT,
   IMPLEMENT_PLAN_CONTINUATION_PROMPT,
-  TOOL_REMINDER_PROMPT,
+  buildToolReminderPrompt,
   TOOL_ERROR_FEEDBACK_PROMPT,
   APPLY_PATCH_ERROR_RECOVERY_HINT,
   PLAN_USER_INPUT_ANSWER_PROMPT,
@@ -38,8 +38,12 @@ export interface ScenarioBuilderInput {
   isPlanMode: boolean;
   isImplementingPlan: boolean;
   hasToolResults: boolean;
+  recentToolNames?: string[];
+  hasApplyPatchTool?: boolean;
   hasToolErrors?: boolean;
   hasApplyPatchError?: boolean;
+  applyPatchErrorRecoveryHint?: string;
+  permissionRecoveryHint?: string;
   hasUserInputAnswer?: boolean;
   userInputAnswersText?: string;
   includeEnvironment?: boolean;
@@ -78,8 +82,12 @@ export function detectConversationScenario(input: {
   isPlanMode: boolean;
   isImplementingPlan: boolean;
   hasToolResults: boolean;
+  recentToolNames?: string[];
+  hasApplyPatchTool?: boolean;
   hasToolErrors?: boolean;
   hasApplyPatchError?: boolean;
+  applyPatchErrorRecoveryHint?: string;
+  permissionRecoveryHint?: string;
   hasUserInputAnswer?: boolean;
 }): ConversationScenario {
   if (input.isStructuredJsonOutput) {
@@ -181,7 +189,12 @@ export class ConversationScenarioBuilder {
         if (input.priorHistoryText) projectContext.push(input.priorHistoryText);
         if (input.toolResultsText) {
           if (input.hasApplyPatchError) {
-            projectContext.push(APPLY_PATCH_ERROR_RECOVERY_HINT);
+            projectContext.push(
+              input.applyPatchErrorRecoveryHint || APPLY_PATCH_ERROR_RECOVERY_HINT,
+            );
+          }
+          if (input.permissionRecoveryHint) {
+            projectContext.push(input.permissionRecoveryHint);
           }
           projectContext.push(input.toolResultsText);
         }
@@ -249,11 +262,18 @@ export class ConversationScenarioBuilder {
       }
 
       case "PLAN_CONTINUATION": {
-        openingSection = input.hasApplyPatchError
-          ? `${TOOL_ERROR_FEEDBACK_PROMPT}\n\n${APPLY_PATCH_ERROR_RECOVERY_HINT}`
-          : input.hasToolErrors
-            ? TOOL_ERROR_FEEDBACK_PROMPT
-            : IMPLEMENT_PLAN_CONTINUATION_PROMPT;
+        const planErrorHints = [
+          input.hasApplyPatchError
+            ? input.applyPatchErrorRecoveryHint || APPLY_PATCH_ERROR_RECOVERY_HINT
+            : "",
+          input.permissionRecoveryHint || "",
+        ].filter(Boolean);
+        openingSection =
+          planErrorHints.length > 0
+            ? [TOOL_ERROR_FEEDBACK_PROMPT, ...planErrorHints].join("\n\n")
+            : input.hasToolErrors
+              ? TOOL_ERROR_FEEDBACK_PROMPT
+              : IMPLEMENT_PLAN_CONTINUATION_PROMPT;
         sections.push(openingSection);
         this.appendContinuationSections(sections, input, {
           includeToolResults: true,
@@ -263,9 +283,16 @@ export class ConversationScenarioBuilder {
       }
 
       case "TOOL_ERROR_FEEDBACK": {
-        openingSection = input.hasApplyPatchError
-          ? `${TOOL_ERROR_FEEDBACK_PROMPT}\n\n${APPLY_PATCH_ERROR_RECOVERY_HINT}`
-          : TOOL_ERROR_FEEDBACK_PROMPT;
+        const errorHints = [
+          input.hasApplyPatchError
+            ? input.applyPatchErrorRecoveryHint || APPLY_PATCH_ERROR_RECOVERY_HINT
+            : "",
+          input.permissionRecoveryHint || "",
+        ].filter(Boolean);
+        openingSection =
+          errorHints.length > 0
+            ? [TOOL_ERROR_FEEDBACK_PROMPT, ...errorHints].join("\n\n")
+            : TOOL_ERROR_FEEDBACK_PROMPT;
         sections.push(openingSection);
         this.appendContinuationSections(sections, input, {
           includeToolResults: true,
@@ -275,7 +302,10 @@ export class ConversationScenarioBuilder {
       }
 
       case "TOOL_RESULT_CONTINUATION": {
-        openingSection = TOOL_REMINDER_PROMPT;
+        openingSection = buildToolReminderPrompt({
+          recentToolNames: input.recentToolNames,
+          hasApplyPatchTool: input.hasApplyPatchTool,
+        });
         sections.push(openingSection);
         this.appendContinuationSections(sections, input, {
           includeToolResults: true,
@@ -287,13 +317,13 @@ export class ConversationScenarioBuilder {
       case "PURE_CONVERSATION":
       default: {
         openingSection = "";
-        // Đặt lời nhắn thật của người dùng lên đầu tiên (ngay sau selectedSkills nếu có)
-        // để cuộc trò chuyện tự nhiên, không bị chôn dưới metadata hệ thống.
-        if (input.selectedSkillsText) {
-          sections.push(input.selectedSkillsText);
-        }
+        // Đặt lời nhắn thật của người dùng lên trên cùng trước selectedSkills
+        // để cuộc trò chuyện tự nhiên, không bị chôn dưới nội dung skill dài.
         if (input.includeUserInstruction !== false && input.userInstructionText) {
           sections.push(input.userInstructionText);
+        }
+        if (input.selectedSkillsText) {
+          sections.push(input.selectedSkillsText);
         }
         if (input.hasImages) {
           sections.push(WEB_IMAGE_ATTACHMENT_HINT);
@@ -354,11 +384,11 @@ export class ConversationScenarioBuilder {
     if (options.includeToolResults && input.toolResultsText) {
       sections.push(input.toolResultsText);
     }
-    if (input.selectedSkillsText) {
-      sections.push(input.selectedSkillsText);
-    }
     if (input.includeUserInstruction !== false && input.userInstructionText) {
       sections.push(input.userInstructionText);
+    }
+    if (input.selectedSkillsText) {
+      sections.push(input.selectedSkillsText);
     }
     if (input.hasImages) {
       sections.push(WEB_IMAGE_ATTACHMENT_HINT);

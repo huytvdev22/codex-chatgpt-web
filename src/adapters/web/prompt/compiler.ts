@@ -1,10 +1,20 @@
 
 import type { CodexParsedRequest } from "../../../types";
-import type { NormalizedCodexRequest, NormalizedTool } from "../normalization/canonical-types";
+import type {
+  NormalizedCodexRequest,
+  NormalizedPermissionContext,
+  NormalizedTool,
+} from "../normalization/canonical-types";
 import {
+  APPROVAL_REJECTED_HINT,
   PLAN_MODE_PROMPT,
   IMPLEMENT_PLAN_PROMPT,
+  SANDBOX_AUTO_REVIEW_ESCALATION_HINT,
+  SANDBOX_BLOCKED_NO_ESCALATION_HINT,
+  SANDBOX_ESCALATION_HINT,
+  SANDBOX_REQUEST_PERMISSIONS_HINT,
   TOOL_REMINDER_PROMPT,
+  buildApplyPatchErrorRecoveryHint,
   buildStructuredJsonOutputProtocol,
   buildUnifiedToolProtocol,
   UNIFIED_TOOL_PROTOCOL as UNIFIED_TOOL_PROTOCOL_TEMPLATE,
@@ -275,6 +285,91 @@ export function isApplyPatchVerificationError(result: {
 }
 
 /**
+ * Nhận diện kết quả công cụ bị từ chối duyệt (bởi người dùng, auto_review hoặc chính sách never/granular).
+ */
+export function isApprovalRejectedError(result: {
+  toolName?: string;
+  output: string;
+}): boolean {
+  const output = result.output.trim();
+  if (!output) return false;
+  if (/Process exited with code 0\b/i.test(output) || /[Ee]xit code:\s*0\b/.test(output)) {
+    return false;
+  }
+  return (
+    /\b(?:exec command|command)\s+rejected\b/i.test(output) ||
+    /\brejected\s+by\s+(?:user|policy|auto_review|approval|reviewer)\b/i.test(output) ||
+    /\bapproval\s+(?:was\s+)?(?:rejected|denied|declined)\b/i.test(output) ||
+    /\bautomatically\s+rejected\b/i.test(output) ||
+    /\buser\s+(?:declined|rejected|denied)\b/i.test(output) ||
+    /\bsandbox_permissions\b[^\n]*\brejected\b/i.test(output)
+  );
+}
+
+/**
+ * Nhận diện lỗi bị sandbox chặn quyền ghi hoặc chặn mạng khi chạy lệnh.
+ */
+export function isSandboxBlockedError(
+  result: { toolName?: string; output: string },
+  permissionContext?: NormalizedPermissionContext,
+): boolean {
+  if (permissionContext?.sandboxMode === "danger-full-access") return false;
+  if (isApplyPatchVerificationError(result)) return false;
+  if (isApprovalRejectedError(result)) return false;
+  const output = result.output.trim();
+  if (!output) return false;
+  if (/Process exited with code 0\b/i.test(output) || /[Ee]xit code:\s*0\b/.test(output)) {
+    return false;
+  }
+  return (
+    /\b(?:Operation not permitted|Read-only file system|Permission denied|EPERM|EROFS|EACCES)\b/i.test(output) ||
+    /\bsandbox(?:ed|ing)?\b[^\n]*(?:denied|blocked|failed|restrict|error|permission)/i.test(output) ||
+    /\b(?:Could not resolve host|Temporary failure in name resolution|ENOTFOUND|EAI_AGAIN|ECONNREFUSED|getaddrinfo)\b/i.test(output)
+  );
+}
+
+/**
+ * Chọn lời nhắc động phù hợp nhất khi lượt tool result vừa gặp lỗi phê duyệt hoặc bị sandbox chặn.
+ */
+export function resolvePermissionRecoveryHint(
+  results: readonly { toolName?: string; output: string }[],
+  permissionContext?: NormalizedPermissionContext,
+): string | undefined {
+  if (results.length === 0) return undefined;
+
+  if (results.some(isApprovalRejectedError)) {
+    return APPROVAL_REJECTED_HINT;
+  }
+
+  if (!permissionContext) return undefined;
+  if (!results.some((res) => isSandboxBlockedError(res, permissionContext))) {
+    return undefined;
+  }
+
+  if (permissionContext.approvalMechanism === "escalate_auto_review") {
+    return SANDBOX_AUTO_REVIEW_ESCALATION_HINT;
+  }
+
+  if (permissionContext.approvalMechanism === "escalate_user") {
+    return SANDBOX_ESCALATION_HINT;
+  }
+
+  if (permissionContext.approvalMechanism === "granular_request_permissions") {
+    return SANDBOX_REQUEST_PERMISSIONS_HINT;
+  }
+
+  if (
+    permissionContext.sandboxMode !== "danger-full-access" &&
+    (permissionContext.approvalMechanism === "never" ||
+      permissionContext.approvalMechanism === "granular_blocked")
+  ) {
+    return SANDBOX_BLOCKED_NO_ESCALATION_HINT;
+  }
+
+  return undefined;
+}
+
+/**
  * Nhận diện kết quả thực thi công cụ thất bại từ Codex để kích hoạt TOOL_ERROR_FEEDBACK.
  */
 export function isToolResultError(result: {
@@ -282,6 +377,7 @@ export function isToolResultError(result: {
   output: string;
 }): boolean {
   if (isApplyPatchVerificationError(result)) return true;
+  if (isApprovalRejectedError(result)) return true;
   const output = result.output;
   return (
     /Process exited with code [1-9]\d*/.test(output) ||
@@ -380,6 +476,7 @@ export class WebPromptCompiler {
           deferredNamespaces: normalized.deferredNamespaces,
           assistantName,
           cwd: normalized.workspaceCwd,
+          permissionContext: normalized.permissionContext,
         })
         : input.toolDelta
           ? mcpToolCatalogRenderer.renderToolDelta(input.toolDelta)
@@ -463,8 +560,26 @@ export class WebPromptCompiler {
     const hasApplyPatchError = normalized.trailingToolResults.some(
       isApplyPatchVerificationError,
     );
+    const hasReadFileTool = normalized.activeCodingTools.some(
+      (t) => (t.identity.qualifiedName || t.identity.name) === "read_file",
+    );
+    const hasApplyPatchTool = normalized.activeCodingTools.some(
+      (t) => (t.identity.qualifiedName || t.identity.name) === "apply_patch",
+    );
+    const recentToolNames = normalized.trailingToolResults
+      .map((res) => res.toolName)
+      .filter((name): name is string => Boolean(name && name.trim().length > 0));
+    const applyPatchErrorRecoveryHint = hasApplyPatchError
+      ? buildApplyPatchErrorRecoveryHint({ isWindowsShell, hasReadFileTool })
+      : undefined;
+    const permissionRecoveryHint = resolvePermissionRecoveryHint(
+      normalized.trailingToolResults,
+      normalized.permissionContext,
+    );
     const hasToolErrors =
-      hasApplyPatchError || normalized.trailingToolResults.some(isToolResultError);
+      hasApplyPatchError ||
+      Boolean(permissionRecoveryHint) ||
+      normalized.trailingToolResults.some(isToolResultError);
 
     // Nhận diện xem có kết quả trả lời của request_user_input hay không
     const userInputToolResult = normalized.trailingToolResults.find(res => {
@@ -521,7 +636,7 @@ export class WebPromptCompiler {
     let workspaceMemoryHintText = "";
     if (!structuredOutputFormat && includePersonalization) {
       const needGlobalFallback = input.personalizationText === undefined && isNewConversation;
-      const needWorkspaceFallback = input.workspaceMemoryHintText === undefined;
+      const needWorkspaceFallback = input.workspaceMemoryHintText === undefined && isNewConversation;
       const fallbackSnapshot =
         needGlobalFallback || needWorkspaceFallback
           ? personalizationStore.getSnapshot()
@@ -602,8 +717,12 @@ export class WebPromptCompiler {
         isPlanMode,
         isImplementingPlan,
         hasToolResults,
+        recentToolNames,
+        hasApplyPatchTool,
         hasToolErrors,
         hasApplyPatchError,
+        applyPatchErrorRecoveryHint,
+        permissionRecoveryHint,
         hasUserInputAnswer,
         userInputAnswersText,
         includeEnvironment,

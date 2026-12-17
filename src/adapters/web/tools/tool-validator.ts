@@ -1,3 +1,4 @@
+import { mcpSettingsStore } from "../../../mcp";
 import type { CodexTool } from "../../../types";
 import { SafeCommandGuard } from "./safe-command-guard";
 import { WebToolRegistry } from "./web-tool-registry";
@@ -180,11 +181,46 @@ export function validateWebToolCall(
   const isAdvertised = WebToolRegistry.isClientToolAdvertised(name, clientTools);
 
   if (!isAdvertised) {
-    const availableTools = clientTools.length > 0
-      ? ` Các công cụ khả dụng: [${clientTools
-          .map(t => (t.namespace ? `${t.namespace}.${t.name}` : t.name.replace(/^functions\./, "")))
-          .join(", ")}].`
-      : "";
+    const mcpSettings = mcpSettingsStore.getSnapshot().settings;
+    const visibleClientTools = clientTools.filter((tool) => {
+      const shortName = tool.name.replace(/^functions\./, "");
+      const wireName = tool.namespace ? `${tool.namespace}.${shortName}` : shortName;
+      return !mcpSettingsStore.isToolHidden(
+        {
+          kind: "function",
+          identity: {
+            ...(tool.namespace ? { namespace: tool.namespace } : {}),
+            name: shortName,
+            qualifiedName: wireName,
+          },
+          description: tool.description || "",
+          rawParameters: tool.parameters || {},
+        },
+        mcpSettings,
+      );
+    });
+    const visibleNames = visibleClientTools.map((t) =>
+      t.namespace ? `${t.namespace}.${t.name}` : t.name.replace(/^functions\./, ""),
+    );
+    const lowerReq = name.trim().toLowerCase();
+    const matchedClose = visibleNames.filter(
+      (candidate) =>
+        candidate.toLowerCase().includes(lowerReq) ||
+        lowerReq.includes(candidate.toLowerCase()),
+    );
+    const MAX_SUGGESTED_TOOLS = 8;
+    const previewNames =
+      visibleNames.length <= MAX_SUGGESTED_TOOLS
+        ? visibleNames
+        : [
+            ...matchedClose,
+            ...visibleNames.filter((n) => !matchedClose.includes(n)),
+          ].slice(0, MAX_SUGGESTED_TOOLS);
+    const overflowCount = Math.max(0, visibleNames.length - previewNames.length);
+    const availableTools =
+      previewNames.length > 0
+        ? ` Các công cụ khả dụng: [${previewNames.join(", ")}${overflowCount > 0 ? `, ... (+${overflowCount} lệnh khác, gọi tools.describe với {"list":1} để xem)` : ""}].`
+        : "";
     return {
       ok: false,
       code: "UNKNOWN_TOOL",

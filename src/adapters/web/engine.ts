@@ -70,7 +70,12 @@ import {
   WebPromptSessionStore,
   WebTurnLoopGuard,
 } from "./execution";
-import { INTERNAL_TOOL_DESCRIBE_NAME, WebToolRegistry } from "./tools";
+import { createHash } from "node:crypto";
+import {
+  INTERNAL_TOOL_DESCRIBE_NAME,
+  internalBridgeToolHandler,
+  WebToolRegistry,
+} from "./tools";
 import {
   activeWebTurnRegistry,
   resolveWebThreadId,
@@ -92,6 +97,7 @@ import {
 } from "./runtime-lifecycle";
 
 const MAX_TOOL_DESCRIBE_ROUNDS = 2;
+const MAX_INTERNAL_BRIDGE_ROUNDS = 4;
 const DEFAULT_CANNED_REFUSAL_RELOAD_DELAY_MS: readonly [number, number] = [1_500, 2_500];
 const inFlightDiscoveries = new Set<string>();
 const inFlightLimitChecks = new Set<string>();
@@ -666,11 +672,27 @@ export class WebTurnEngine {
             )
           : undefined;
 
+      const workspaceMemoryHintCandidate =
+        useCompiledPrompt && personalizationSnapshot
+          ? personalizationPromptBuilder.buildWorkspaceMemoryHint(
+              normalized.workspaceCwd,
+              personalizationSnapshot.settings.enabled &&
+                personalizationSnapshot.settings.workspaceMemoryEnabled,
+            )
+          : "";
+      const workspaceMemoryDigest = workspaceMemoryHintCandidate
+        ? createHash("sha256")
+            .update(workspaceMemoryHintCandidate)
+            .digest("hex")
+            .slice(0, 16)
+        : undefined;
+
       const directives = useCompiledPrompt
         ? this.sessionStore.resolveTurnDirectives(sessionKey, {
             isNewConversation,
             normalized,
             personalizationDigest: personalizationSnapshot?.digest,
+            workspaceMemoryDigest,
             availableSkillsDigest,
             selectedSkillsDigest,
           })
@@ -681,12 +703,8 @@ export class WebTurnEngine {
           ? personalizationPromptBuilder.buildGlobalSection(personalizationSnapshot.settings)
           : "";
       const workspaceMemoryHintText =
-        useCompiledPrompt && personalizationSnapshot
-          ? personalizationPromptBuilder.buildWorkspaceMemoryHint(
-              normalized.workspaceCwd,
-              personalizationSnapshot.settings.enabled &&
-                personalizationSnapshot.settings.workspaceMemoryEnabled,
-            )
+        useCompiledPrompt && directives?.includeWorkspaceMemoryHint
+          ? workspaceMemoryHintCandidate
           : "";
       const availableSkillsText =
         useCompiledPrompt && directives?.includeAvailableSkills
@@ -787,6 +805,7 @@ export class WebTurnEngine {
         let currentRoundKind: "initial" | "tool_describe" | "tool_recovery" =
           "initial";
         let describeRoundsUsed = 0;
+        let internalBridgeRoundsUsed = 0;
         const failedToolResults =
           normalized.trailingToolResults.filter(isToolResultError);
         const previousToolFailed = failedToolResults.length > 0;
@@ -965,16 +984,25 @@ export class WebTurnEngine {
 
                 if (parsedProtocol.kind === "tool_calls") {
                   lastFailedToolName = parsedProtocol.calls[0]?.name;
-                  const describeCalls = parsedProtocol.calls.filter(call =>
-                    WebToolRegistry.isInternalDescribeTool(call.name),
+                  const internalCalls = parsedProtocol.calls.filter((call) =>
+                    internalBridgeToolHandler.isInternalCall(call),
                   );
-                  if (describeCalls.length > 0) {
-                    if (describeRoundsUsed >= MAX_TOOL_DESCRIBE_ROUNDS) {
+                  if (internalCalls.length > 0) {
+                    const hasToolDescribeCall = internalCalls.some((call) =>
+                      WebToolRegistry.isInternalDescribeTool(call.name),
+                    );
+                    const exceededToolDescribe =
+                      hasToolDescribeCall && describeRoundsUsed >= MAX_TOOL_DESCRIBE_ROUNDS;
+                    const exceededTotalInternal =
+                      internalBridgeRoundsUsed >= MAX_INTERNAL_BRIDGE_ROUNDS;
+                    if (exceededToolDescribe || exceededTotalInternal) {
+                      const limitMessage = exceededToolDescribe
+                        ? "Đã đạt giới hạn số lần gọi tools.describe trong lượt này. Hãy gọi trực tiếp tool thực thi hoặc xuất câu trả lời cuối cùng."
+                        : "Đã đạt giới hạn số lần tra cứu nội bộ (tools.describe / skills.describe) trong lượt này. Hãy gọi trực tiếp tool thực thi hoặc xuất câu trả lời cuối cùng.";
                       const limitError: Extract<StrictWebResponseResult, { kind: "protocol_error" }> = {
                         kind: "protocol_error",
                         code: "INVALID_TOOL_CALL",
-                        message:
-                          "Đã đạt giới hạn số lần gọi tools.describe trong lượt này. Hãy gọi trực tiếp tool thực thi hoặc xuất câu trả lời cuối cùng.",
+                        message: limitMessage,
                         rawResponse: lastRaw,
                       };
                       this.diagnostics.record(
@@ -989,8 +1017,8 @@ export class WebTurnEngine {
                       return limitError;
                     }
 
-                    pendingDescribeCalls = describeCalls;
-                    pendingExternalCallsCount = parsedProtocol.calls.length - describeCalls.length;
+                    pendingDescribeCalls = internalCalls;
+                    pendingExternalCallsCount = parsedProtocol.calls.length - internalCalls.length;
                     this.diagnostics.record(
                       { ...parseDiagContext, parserDurationMs },
                       parsedProtocol,
@@ -1000,7 +1028,12 @@ export class WebTurnEngine {
                       sanitizedWebResponse: lastRaw,
                       parsedProtocolResult: {
                         kind: "internal_tool_describe",
-                        requestedNames: extractRequestedToolNames(describeCalls),
+                        requestedNames: internalCalls.map((c) => {
+                          const norm = WebToolRegistry.normalizeToolName(c.name);
+                          return norm === INTERNAL_TOOL_DESCRIBE_NAME
+                            ? extractRequestedToolNames([c]).join(",") || "list"
+                            : `${norm}:${JSON.stringify(c.arguments ?? {}).slice(0, 80)}`;
+                        }),
                       },
                     });
                     return parsedProtocol;
@@ -1185,11 +1218,22 @@ export class WebTurnEngine {
                 conversationId: activeConversationId,
                 source: "web",
               });
+              const isWindowsShell = Boolean(
+                normalized.environmentContext &&
+                  /\b(?:powershell|pwsh|cmd\.exe|win32)\b|[A-Z]:\\/i.test(
+                    normalized.environmentContext,
+                  ),
+              );
+              const hasReadFileTool = normalized.activeCodingTools.some(
+                (t) => (t.identity.qualifiedName || t.identity.name) === "read_file",
+              );
               roundPrompt = buildRepeatedFailedToolRecoveryPrompt({
                 toolName: repeatedToolName,
                 isApplyPatch:
                   previousApplyPatchFailed || repeatedToolName === "apply_patch",
                 errorSnippet: previousErrorSnippet,
+                isWindowsShell,
+                hasReadFileTool,
               });
               currentRoundKind = "tool_recovery";
               isInitialRound = false;
@@ -1198,32 +1242,45 @@ export class WebTurnEngine {
             break;
           }
 
-          describeRoundsUsed += 1;
+          internalBridgeRoundsUsed += 1;
+          if (
+            pendingDescribeCalls.some((call) =>
+              WebToolRegistry.isInternalDescribeTool(call.name),
+            )
+          ) {
+            describeRoundsUsed += 1;
+          }
 
-          const requestedNames = extractRequestedToolNames(pendingDescribeCalls);
-          const lookupResult = WebToolRegistry.describeTools(
-            requestedNames,
-            normalized.activeCodingTools,
+          const internalPayloadBudget = Math.min(
+            24_000,
+            Math.max(
+              6_000,
+              Math.floor((this.definition.policies?.maxPromptChars ?? 95_000) * 0.25),
+            ),
           );
-          for (const item of lookupResult.found) {
-            if (!describedToolNames.includes(item.name)) {
-              describedToolNames.push(item.name);
+          const dispatchResult = internalBridgeToolHandler.dispatch(
+            pendingDescribeCalls,
+            {
+              activeTools: normalized.activeCodingTools,
+              deferredNamespaces: normalized.deferredNamespaces,
+              availableSkills: normalized.availableSkills,
+              skillsSettings: skillsSnapshot?.settings,
+              maxPayloadChars: internalPayloadBudget,
+            },
+          );
+          for (const itemName of dispatchResult.describedToolNames) {
+            if (!describedToolNames.includes(itemName)) {
+              describedToolNames.push(itemName);
             }
           }
 
-          const mixedNotice =
-            pendingExternalCallsCount > 0
-              ? "Các `<tool_call>` thực thi khác trong cùng tin nhắn vừa rồi chưa chạy — hãy gọi lại chúng sau khi xem schema dưới đây.\n\n"
-              : "";
-          roundPrompt = [
-            `mình gửi kết quả tool_resule nhé name="${INTERNAL_TOOL_DESCRIBE_NAME}"`,
-            "",
-            JSON.stringify(lookupResult),
-            "",
-            "",
-            ...(mixedNotice ? [mixedNotice.trim()] : []),
-            SHORT_OUTPUT_FORMAT_ANCHOR,
-          ].join("\n\n");
+          roundPrompt = internalBridgeToolHandler.formatFollowUpPrompt(
+            dispatchResult,
+            {
+              pendingExternalCallsCount,
+              anchor: SHORT_OUTPUT_FORMAT_ANCHOR,
+            },
+          );
           currentRoundKind = "tool_describe";
           isInitialRound = false;
         }
@@ -1365,6 +1422,7 @@ export class WebTurnEngine {
               {
                 availableSkillsDigest,
                 selectedSkillsDigest,
+                workspaceMemoryDigest,
               },
               {
                 sessionContextTokens,
@@ -1430,6 +1488,7 @@ export class WebTurnEngine {
             {
               availableSkillsDigest,
               selectedSkillsDigest,
+              workspaceMemoryDigest,
             },
             {
               sessionContextTokens,

@@ -3,7 +3,23 @@ import { namespacedToolName, type CodexTool } from "../../../types";
 import type { NormalizedTool } from "../normalization/canonical-types";
 
 export const INTERNAL_TOOL_DESCRIBE_NAME = "tools.describe";
+export const INTERNAL_SKILL_DESCRIBE_NAME = "skills.describe";
 export type WebToolTier = "core" | "extended";
+
+export interface McpToolSummaryEntry {
+  name: string;
+  kind: "function" | "custom";
+  server?: string;
+  tier: WebToolTier;
+  description: string;
+}
+
+export interface ToolSummaryListResult {
+  tools: McpToolSummaryEntry[];
+  total: number;
+  truncated?: boolean;
+  deferredNamespaces?: Array<{ name: string; description?: string }>;
+}
 
 export interface McpToolFullSpec {
   name: string;
@@ -40,6 +56,17 @@ const TOOL_NAME_ALIASES: Readonly<Record<string, string>> = {
   requestuserinput: "request_user_input",
   tools_describe: INTERNAL_TOOL_DESCRIBE_NAME,
   describe_tools: INTERNAL_TOOL_DESCRIBE_NAME,
+  "tools.list": INTERNAL_TOOL_DESCRIBE_NAME,
+  tools_list: INTERNAL_TOOL_DESCRIBE_NAME,
+  list_tools: INTERNAL_TOOL_DESCRIBE_NAME,
+  skills_describe: INTERNAL_SKILL_DESCRIBE_NAME,
+  describe_skills: INTERNAL_SKILL_DESCRIBE_NAME,
+  "skills.list": INTERNAL_SKILL_DESCRIBE_NAME,
+  skills_list: INTERNAL_SKILL_DESCRIBE_NAME,
+  list_skills: INTERNAL_SKILL_DESCRIBE_NAME,
+  "skills.read": INTERNAL_SKILL_DESCRIBE_NAME,
+  skills_read: INTERNAL_SKILL_DESCRIBE_NAME,
+  read_skill: INTERNAL_SKILL_DESCRIBE_NAME,
 };
 
 const BRIDGE_TOOLS: ReadonlySet<string> = new Set([
@@ -86,6 +113,7 @@ const CORE_TIER_TOOL_NAMES: ReadonlySet<string> = new Set([
   "exec",
   "write_stdin",
   "request_user_input",
+  "request_permissions",
   "read_file",
   "write_file",
   "list_dir",
@@ -114,6 +142,8 @@ const CANONICAL_CURATED_DESCRIPTIONS: Readonly<Record<string, string>> = {
     "Đọc một MCP resource bằng server và URI chính xác.",
   request_user_input:
     "Mở hộp thoại wizard hỏi người dùng chốt lựa chọn/thông tin quan trọng.",
+  request_permissions:
+    "Xin thêm quyền mạng hoặc đọc/ghi ngoài thư mục dự án trước khi chạy lệnh (khi phiên hỗ trợ).",
   apply_patch:
     "Tạo hoặc sửa 1 file mỗi lượt bằng raw patch (freeform *** Begin Patch ... *** End Patch, không bọc JSON).",
   view_image:
@@ -154,6 +184,120 @@ export class WebToolRegistry {
   static isInternalDescribeTool(name?: string): boolean {
     if (!name || typeof name !== "string") return false;
     return this.normalizeToolName(name) === INTERNAL_TOOL_DESCRIBE_NAME;
+  }
+
+  static isInternalSkillTool(name?: string): boolean {
+    if (!name || typeof name !== "string") return false;
+    return this.normalizeToolName(name) === INTERNAL_SKILL_DESCRIBE_NAME;
+  }
+
+  static isInternalBridgeTool(name?: string): boolean {
+    return this.isInternalDescribeTool(name) || this.isInternalSkillTool(name);
+  }
+
+  static extractToolGroupKey(tool: NormalizedTool): string | undefined {
+    const wireName = tool.identity.qualifiedName || tool.identity.name;
+    const mcpMatch = wireName.match(/^mcp__([a-zA-Z0-9._-]+?)(?:__|\.)/);
+    if (mcpMatch?.[1]) {
+      return `mcp__${mcpMatch[1]}`;
+    }
+    if (tool.identity.namespace && tool.identity.namespace !== "functions") {
+      return tool.identity.namespace;
+    }
+    if (/^(?:list_mcp_resources|list_mcp_resource_templates|read_mcp_resource)$/i.test(wireName)) {
+      return "mcp_resources";
+    }
+    return undefined;
+  }
+
+  static parseDeferredNamespaceEntry(raw: string): { name: string; description?: string } {
+    const trimmed = String(raw || "").trim();
+    const colonIdx = trimmed.indexOf(":");
+    if (colonIdx <= 0) {
+      return { name: trimmed };
+    }
+    const name = trimmed.slice(0, colonIdx).trim();
+    const description = trimmed.slice(colonIdx + 1).replace(/\s+/g, " ").trim();
+    return {
+      name,
+      ...(description ? { description } : {}),
+    };
+  }
+
+  static listToolsSummary(
+    activeTools: NormalizedTool[],
+    options?: {
+      server?: string;
+      query?: string;
+      limit?: number;
+      deferredNamespaces?: readonly string[];
+      mcpSettings?: McpBridgeSettings;
+    },
+  ): ToolSummaryListResult {
+    const effectiveSettings = options?.mcpSettings ?? mcpSettingsStore.getSnapshot().settings;
+    const visibleTools = mcpSettingsStore.filterVisibleTools(activeTools, effectiveSettings);
+    const serverFilter = options?.server?.trim().toLowerCase();
+    const queryFilter = options?.query?.trim().toLowerCase();
+    const limit = Math.max(1, Math.min(options?.limit ?? 40, 100));
+
+    const matched: McpToolSummaryEntry[] = [];
+    for (const tool of visibleTools) {
+      const wireName = tool.identity.qualifiedName || tool.identity.name;
+      const groupKey = this.extractToolGroupKey(tool);
+      const description = this.getCuratedDescription(tool, true);
+
+      if (serverFilter) {
+        const normalizedServerFilter = serverFilter.replace(/^mcp__/, "");
+        const groupNormalized = (groupKey ?? "").toLowerCase().replace(/^mcp__/, "");
+        const wireLower = wireName.toLowerCase();
+        const matchesServer =
+          groupNormalized === normalizedServerFilter ||
+          (groupKey?.toLowerCase() === serverFilter) ||
+          wireLower.startsWith(`mcp__${normalizedServerFilter}__`) ||
+          wireLower.startsWith(`mcp__${normalizedServerFilter}.`) ||
+          wireLower.startsWith(`${serverFilter}.`);
+        if (!matchesServer) continue;
+      }
+
+      if (queryFilter) {
+        const haystack = `${wireName} ${groupKey ?? ""} ${description}`.toLowerCase();
+        if (!haystack.includes(queryFilter)) continue;
+      }
+
+      matched.push({
+        name: wireName,
+        kind: tool.kind,
+        ...(groupKey ? { server: groupKey } : {}),
+        tier: this.getTier(tool, effectiveSettings),
+        description,
+      });
+    }
+
+    const truncated = matched.length > limit;
+    const deferredEntries = (options?.deferredNamespaces ?? [])
+      .map((item) => this.parseDeferredNamespaceEntry(item))
+      .filter((entry) => {
+        if (!entry.name) return false;
+        if (serverFilter) {
+          const nsNorm = entry.name.toLowerCase().replace(/^mcp__/, "");
+          const filterNorm = serverFilter.replace(/^mcp__/, "");
+          if (nsNorm !== filterNorm && !entry.name.toLowerCase().includes(serverFilter)) {
+            return false;
+          }
+        }
+        if (queryFilter) {
+          const hay = `${entry.name} ${entry.description ?? ""}`.toLowerCase();
+          if (!hay.includes(queryFilter)) return false;
+        }
+        return true;
+      });
+
+    return {
+      tools: matched.slice(0, limit),
+      total: matched.length,
+      ...(truncated ? { truncated: true } : {}),
+      ...(deferredEntries.length > 0 ? { deferredNamespaces: deferredEntries } : {}),
+    };
   }
 
   static normalizeToolName(name: string): string {

@@ -1,6 +1,6 @@
 {
   "name": "codex-m365-copilot-launcher",
-  "version": "6.20.3",
+  "version": "6.20.4",
   "private": true,
   "description": "Desktop control center for Codex Hub",
   "author": "HUYTV",
@@ -35,7 +35,7 @@
     "electron": "42.11.18",
     "electron-builder": "^26.8.1",
     "typescript": "^5.9.3",
-    "vite": "^6.4.5"
+    "vite": "^6.4.6"
   },
   "overrides": {
     "@electron/get": "5.1.0",

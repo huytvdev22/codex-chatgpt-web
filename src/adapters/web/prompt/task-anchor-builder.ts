@@ -62,6 +62,30 @@ function findLastUserTurnIndex(priorHistory: readonly NormalizedTurn[]): number 
   return -1;
 }
 
+/**
+ * Tìm vị trí kết thúc tác vụ gần nhất trong `priorHistory`.
+ * Khi tin nhắn user mới nhất đã được tách sang `latestUserInstruction` (không nằm trong `priorHistory`),
+ * lượt `assistant` cuối cùng không có `toolName`/`callId` (final answer của tác vụ cũ) chính là ranh giới
+ * ngăn không cho các bước tool của tác vụ cũ bị đếm gộp vào tác vụ hiện tại.
+ */
+function findCurrentTaskStartIndex(priorHistory: readonly NormalizedTurn[]): number {
+  const lastUserIdx = findLastUserTurnIndex(priorHistory);
+  let lastFinalAssistantIdx = -1;
+  for (let i = priorHistory.length - 1; i > lastUserIdx; i--) {
+    const turn = priorHistory[i];
+    if (
+      turn.role === "assistant" &&
+      !turn.toolName &&
+      !turn.callId &&
+      turn.content.trim().length > 0
+    ) {
+      lastFinalAssistantIdx = i;
+      break;
+    }
+  }
+  return Math.max(lastUserIdx, lastFinalAssistantIdx);
+}
+
 function summarizeToolCallTurn(turn: NormalizedTurn): string {
   const toolName = turn.toolName?.trim() || "tool";
   if (toolName === "apply_patch") {
@@ -106,7 +130,8 @@ export class TaskAnchorBuilder {
 
     const priorHistory = normalized.priorHistory || [];
     const lastUserIdx = findLastUserTurnIndex(priorHistory);
-    const currentTaskSlice = priorHistory.slice(lastUserIdx + 1);
+    const taskBoundaryIdx = findCurrentTaskStartIndex(priorHistory);
+    const currentTaskSlice = priorHistory.slice(taskBoundaryIdx + 1);
 
     const toolCallTurns = currentTaskSlice.filter(
       turn => turn.role === "assistant" && Boolean(turn.toolName || turn.callId),

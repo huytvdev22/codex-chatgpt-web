@@ -100,9 +100,72 @@ Bản kế hoạch bạn vừa lên rất chi tiết và hợp lý, mình duyệ
 /**
  * Lời nhắc thực thi công cụ trong quá trình trao đổi để AI tập trung vào kết quả <tool_result>
  */
-export const TOOL_REMINDER_PROMPT = `Đây là kết quả chạy các lệnh bạn gửi ở lượt trước (mã thoát \`0\` hoặc output trống nghĩa là lệnh vừa chạy thành công).
-- Cần bước tiếp: đặt \`<tool_call>\` hoặc \`<custom_tool_call name="apply_patch">\` (mỗi lượt 1 file; có thể kèm \`<step_note>\` ngắn khi chạy nhiều bước) trong \`<webResponse>\`.
-- Đã hoàn tất: trả lời Markdown (kèm link [tên_file](đường_dẫn)) trong \`<webResponse>\`.`;
+export const TOOL_REMINDER_PROMPT = `Kết quả chạy lệnh lượt trước (mã thoát \`0\` hoặc output trống = thành công). Tiếp tục gọi lệnh (sửa file mỗi lượt 1 file; có thể kèm \`<step_note>\` ngắn khi chạy nhiều bước) hoặc tổng kết Markdown (kèm link [tên_file](đường_dẫn)) nếu đã xong.`;
+
+const SHELL_RESULT_TOOL_NAMES = new Set([
+  "exec_command",
+  "write_stdin",
+  "shell",
+  "bash",
+  "run_command",
+]);
+
+const CODING_RESULT_TOOL_NAMES = new Set([
+  ...SHELL_RESULT_TOOL_NAMES,
+  "apply_patch",
+  "read_file",
+  "write_file",
+  "edit_file",
+  "grep_search",
+  "find_by_name",
+  "list_dir",
+]);
+
+/**
+ * Xây dựng lời nhắc continuation phù hợp với loại công cụ vừa chạy ở lượt trước:
+ * - Lệnh shell (`exec_command` / `write_stdin`): giữ lưu ý `mã thoát 0 hoặc output trống = thành công`.
+ * - Lệnh đọc/sửa code (`apply_patch`, `read_file`...): bỏ lưu ý mã thoát shell, giữ lưu ý sửa file / link mã nguồn.
+ * - Công cụ phi-shell (`web.run`, MCP, `view_image`, `tool_search`...): dùng câu dẫn trung tính gọn nhẹ.
+ */
+export function buildToolReminderPrompt(options?: {
+  recentToolNames?: readonly string[];
+  hasApplyPatchTool?: boolean;
+}): string {
+  const recentToolNames = (options?.recentToolNames ?? [])
+    .map((name) => name.trim().toLowerCase())
+    .filter(Boolean);
+
+  if (recentToolNames.length === 0) {
+    return TOOL_REMINDER_PROMPT;
+  }
+
+  const normalizeShortName = (raw: string): string => {
+    const dotIdx = raw.lastIndexOf(".");
+    return dotIdx >= 0 ? raw.slice(dotIdx + 1) : raw;
+  };
+
+  const hasShellResult = recentToolNames.some(
+    (name) => SHELL_RESULT_TOOL_NAMES.has(name) || SHELL_RESULT_TOOL_NAMES.has(normalizeShortName(name)),
+  );
+  const hasCodingResult =
+    hasShellResult ||
+    recentToolNames.some(
+      (name) => CODING_RESULT_TOOL_NAMES.has(name) || CODING_RESULT_TOOL_NAMES.has(normalizeShortName(name)),
+    );
+  const includePatchRule = options?.hasApplyPatchTool !== false;
+
+  if (hasShellResult) {
+    const patchNote = includePatchRule ? "sửa file mỗi lượt 1 file; " : "";
+    return `Kết quả chạy lệnh lượt trước (mã thoát \`0\` hoặc output trống = thành công). Tiếp tục gọi lệnh (${patchNote}có thể kèm \`<step_note>\` ngắn khi chạy nhiều bước) hoặc tổng kết Markdown (kèm link [tên_file](đường_dẫn)) nếu đã xong.`;
+  }
+
+  if (hasCodingResult) {
+    const patchNote = includePatchRule ? "sửa file mỗi lượt 1 file; " : "";
+    return `Kết quả thao tác lượt trước. Tiếp tục gọi lệnh (${patchNote}có thể kèm \`<step_note>\` ngắn khi chạy nhiều bước) hoặc tổng kết Markdown (kèm link [tên_file](đường_dẫn)) nếu đã xong.`;
+  }
+
+  return `Kết quả công cụ lượt trước. Tiếp tục gọi lệnh (có thể kèm \`<step_note>\` ngắn khi chạy nhiều bước) hoặc tổng kết Markdown nếu đã xong.`;
+}
 /**
  * Các lời nhắc kèm theo kết quả tool_result
  */
@@ -133,9 +196,7 @@ Bạn quan sát trực tiếp hình ảnh đính kèm để phân tích giao di�
  */
 export function buildShortOutputFormatAnchor(): string {
   return `---
-Nhắc nhanh: bọc toàn bộ trong 1 codeblock chứa đúng 1 cặp \`<webResponse>...</webResponse>\` (thẻ trên dòng riêng).
-- Cần chạy lệnh/sửa file: xuất thẳng \`<tool_call>{"name":"exec_command","arguments":{"cmd":"..."}}</tool_call>\` hoặc \`<custom_tool_call name="apply_patch">\` trong \`<webResponse>\` (không viết lời dẫn; có thể kèm \`<step_note>\` ngắn khi chạy nhiều bước).
-- Chỉ viết câu trả lời Markdown trong \`<webResponse>\` ở lượt cuối khi đã hoàn tất.`;
+Nhắc nhanh: bọc toàn bộ trong 1 codeblock chứa đúng 1 \`<webResponse>...</webResponse>\` (thẻ trên dòng riêng); gọi lệnh thì xuất thẳng \`<tool_call>\` hoặc \`<custom_tool_call name="apply_patch">\` không lời dẫn, xong hết thì viết Markdown.`;
 }
 
 export const SHORT_OUTPUT_FORMAT_ANCHOR = buildShortOutputFormatAnchor();
@@ -165,11 +226,53 @@ export const IMPLEMENT_PLAN_CONTINUATION_PROMPT = `Kết quả bước vừa r�
 export const TOOL_ERROR_FEEDBACK_PROMPT = `Bạn ơi, lệnh hoặc công cụ vừa rồi trên máy mình chạy bị báo lỗi như bên dưới nhé. xem giúp mình nha!`;
 
 /**
- * Hướng dẫn phục hồi chuyên biệt khi apply_patch không khớp dòng ngữ cảnh trên đĩa
+ * Hướng dẫn phục hồi chuyên biệt khi apply_patch không khớp dòng ngữ cảnh trên đĩa (tự khớp shell OS).
  */
-export const APPLY_PATCH_ERROR_RECOVERY_HINT = `[LỖI ĐỐI CHIẾU apply_patch]: Patch vừa bị từ chối vì dòng ngữ cảnh (expected lines, số dòng trống, thụt lề hoặc ký tự đặc biệt) không khớp nội dung file thật trên đĩa.
+export function buildApplyPatchErrorRecoveryHint(options?: {
+  isWindowsShell?: boolean;
+  hasReadFileTool?: boolean;
+}): string {
+  const readCmdHint = options?.isWindowsShell
+    ? "`exec_command` với `Get-Content -Encoding UTF8 -LiteralPath ...` kèm đánh số dòng"
+    : "`exec_command` với `nl -ba <file>` hoặc `sed -n 'a,bp' <file>`";
+  const toolHint = options?.hasReadFileTool
+    ? `\`read_file\` hoặc ${readCmdHint}`
+    : readCmdHint;
+
+  return `[LỖI ĐỐI CHIẾU apply_patch]: Patch vừa bị từ chối vì dòng ngữ cảnh (expected lines, số dòng trống, thụt lề hoặc ký tự đặc biệt) không khớp nội dung file thật trên đĩa.
 - Bạn giúp mình đừng gửi lại nguyên patch cũ hay đoán lại dòng ngữ cảnh nhé.
-- Nhờ bạn đọc lại chính xác vùng cần sửa trong file thật (dùng \`read_file\` hoặc \`exec_command\` với \`Get-Content -Encoding UTF8 -LiteralPath ...\` kèm đánh số dòng) để đối chiếu đúng từng ký tự/dòng trống, hoặc thu nhỏ phạm vi hunk trước khi gọi lại \`apply_patch\`.`;
+- Nhờ bạn đọc lại chính xác vùng cần sửa trong file thật (dùng ${toolHint}) để đối chiếu đúng từng ký tự/dòng trống, hoặc thu nhỏ phạm vi hunk trước khi gọi lại \`apply_patch\`.`;
+}
+
+export const APPLY_PATCH_ERROR_RECOVERY_HINT = buildApplyPatchErrorRecoveryHint({
+  isWindowsShell: false,
+  hasReadFileTool: false,
+});
+
+/**
+ * Gợi ý động khi lệnh bị sandbox chặn ở chế độ Ask for approval (hỏi người dùng duyệt trực tiếp)
+ */
+export const SANDBOX_ESCALATION_HINT = `Mình thấy lệnh vừa rồi có vẻ bị sandbox trên máy chặn quyền hoặc mạng rồi. Nếu lệnh đó cần thiết để làm tiếp, bạn gọi lại \`exec_command\` kèm \`"sandbox_permissions": "require_escalated"\` và \`"justification": "<câu hỏi ngắn xin phép mình>"\` để app trên máy mình bật nút cho mình duyệt nha.`;
+
+/**
+ * Gợi ý động khi lệnh bị sandbox chặn ở chế độ Approve for me (auto_review tự duyệt hoặc bật hỏi người dùng)
+ */
+export const SANDBOX_AUTO_REVIEW_ESCALATION_HINT = `Mình thấy lệnh vừa rồi có vẻ bị sandbox trên máy chặn quyền hoặc mạng rồi. Nếu lệnh đó cần thiết để làm tiếp, bạn gọi lại \`exec_command\` kèm \`"sandbox_permissions": "require_escalated"\` và \`"justification": "<câu hỏi ngắn xin phép mình>"\` để hệ thống tự duyệt hoặc bật hỏi mình nha.`;
+
+/**
+ * Gợi ý động khi lệnh bị sandbox chặn ở chế độ granular có tool request_permissions
+ */
+export const SANDBOX_REQUEST_PERMISSIONS_HINT = `Mình thấy lệnh vừa rồi bị sandbox chặn quyền/mạng, mà phiên này tắt xin quyền trực tiếp trên \`exec_command\`. Bạn gọi tool \`request_permissions\` để xin đúng quyền mạng hoặc thư mục cần thiết trước rồi hãy chạy lại lệnh nhé.`;
+
+/**
+ * Gợi ý động khi lệnh bị sandbox chặn nhưng phiên đang khóa xin quyền (never / granular_blocked)
+ */
+export const SANDBOX_BLOCKED_NO_ESCALATION_HINT = `Lệnh vừa rồi bị sandbox chặn và phiên này đang khóa hộp thoại xin quyền, nên bạn đừng truyền \`sandbox_permissions\` (sẽ bị từ chối lệnh). Hãy thử cách làm trong phạm vi thư mục dự án hoặc báo lại giới hạn này để mình tự xử lý nhé.`;
+
+/**
+ * Gợi ý động khi lệnh require_escalated bị từ chối duyệt bởi user hoặc auto_review
+ */
+export const APPROVAL_REJECTED_HINT = `Lệnh vừa rồi không được duyệt rồi, bạn đừng tự chạy lại y hệt nhé — hãy thử phương án an toàn hơn hoặc nhắn giải thích ngắn để mình xem và tự quyết nha.`;
 
 /**
  * Tạo prompt nhắc nội bộ khi model web vừa lặp lại đúng công cụ + tham số vừa thất bại ở lượt trước.
@@ -178,12 +281,20 @@ export function buildRepeatedFailedToolRecoveryPrompt(options: {
   toolName: string;
   isApplyPatch?: boolean;
   errorSnippet?: string;
+  isWindowsShell?: boolean;
+  hasReadFileTool?: boolean;
 }): string {
   const reason = options.errorSnippet
     ? `\n- Lỗi vừa nhận ở lượt trước:\n\`\`\`\n${options.errorSnippet}\n\`\`\``
     : "";
+  const readAction = options.isWindowsShell
+    ? "`exec_command` với `Get-Content -Encoding UTF8 -LiteralPath ...` kèm đánh số dòng"
+    : "`exec_command` với `nl -ba <file>` hoặc `sed -n 'a,bp' <file>`";
+  const readToolPhrase = options.hasReadFileTool
+    ? `\`read_file\` (hoặc ${readAction})`
+    : readAction;
   const specificAction = options.isApplyPatch
-    ? "Tuyệt đối KHÔNG gửi lại khối `apply_patch` cũ nữa. Hãy gọi `read_file` (hoặc `exec_command` với `Get-Content -Encoding UTF8 -LiteralPath ...` kèm đánh số dòng) để đọc lại chính xác nội dung thực tế của file rồi mới tạo patch mới, hoặc báo rõ khó khăn bằng Markdown nếu không thể sửa."
+    ? `Tuyệt đối KHÔNG gửi lại khối \`apply_patch\` cũ nữa. Hãy gọi ${readToolPhrase} để đọc lại chính xác nội dung thực tế của file rồi mới tạo patch mới, hoặc báo rõ khó khăn bằng Markdown nếu không thể sửa.`
     : "Tuyệt đối KHÔNG lặp lại y hệt lệnh/tham số vừa lỗi nữa. Hãy đổi cách kiểm tra/tham số khác hoặc báo rõ nguyên nhân cho mình bằng Markdown.";
 
   return `Bạn ơi, ở phản hồi vừa rồi bạn lại yêu cầu gọi công cụ \`${options.toolName}\` với **y hệt tham số vừa thất bại** ở lượt ngay trước đó.${reason}
@@ -265,9 +376,7 @@ export function formatUserInputAnswers(rawOutput: string): string {
  */
 export function buildPureConversationAnchor(): string {
   return `---
-Nhắc nhanh: bọc toàn bộ trong 1 codeblock chứa đúng 1 cặp \`<webResponse>...</webResponse>\` (thẻ trên dòng riêng).
-- Cần chạy lệnh/sửa file: đừng bảo mình tự chạy lệnh — xuất thẳng \`<tool_call>{"name":"exec_command","arguments":{"cmd":"..."}}</tool_call>\` hoặc \`<custom_tool_call name="apply_patch">\` trong \`<webResponse>\` (không lời dẫn; có thể kèm \`<step_note>\` ngắn khi chạy nhiều bước); script sẽ chạy hộ và gửi lại kết quả.
-- Chỉ viết câu trả lời Markdown trong \`<webResponse>\` ở lượt cuối khi xong hết lệnh.`;
+Nhắc nhanh: bọc toàn bộ trong 1 codeblock chứa đúng 1 \`<webResponse>...</webResponse>\` (thẻ trên dòng riêng). Cần chạy lệnh/sửa file thì đừng bảo mình tự chạy — xuất thẳng \`<tool_call>\` hoặc \`<custom_tool_call name="apply_patch">\` không lời dẫn; xong hết thì viết Markdown.`;
 }
 
 export const PURE_CONVERSATION_ANCHOR = buildPureConversationAnchor();
@@ -355,7 +464,7 @@ export function buildFormatRetryPrompt(options: FormatRetryOptions): string {
     return `Bạn ơi, công cụ bạn vừa yêu cầu gọi không tồn tại hoặc không được Codex IDE hỗ trợ ở phiên làm việc này (chưa có công cụ nào được chạy cả):
 - Điểm bị vấp: [${options.code}] ${options.message}
 
-Bạn vui lòng chỉ dùng đúng tên mẫu lệnh trong danh sách script máy mình hỗ trợ (hoặc gọi \`tools.describe\` / \`tool_search\` nếu cần xem tham số hay mở khóa). Không gọi tên lệnh không tồn tại, rồi gửi lại theo đúng response sau nhé, nhớ trả lời vào codeblock nhé:
+Bạn vui lòng chỉ dùng đúng tên mẫu lệnh trong danh sách script máy mình hỗ trợ (hoặc gọi \`tools.describe\` / \`skills.describe\` / \`tool_search\` nếu cần tra danh sách, xem tham số hay mở khóa). Không gọi tên lệnh không tồn tại, rồi gửi lại theo đúng response sau nhé, nhớ trả lời vào codeblock nhé:
 
 <webResponse>
 ... chỉ đặt các khối <tool_call> / <custom_tool_call name="apply_patch"> hoàn chỉnh (không kèm lời dẫn, không kèm <thought>), HOẶC nội dung câu trả lời dạng Markdown cuối cùng ...

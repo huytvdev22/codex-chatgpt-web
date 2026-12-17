@@ -1,5 +1,4 @@
 import { createHash } from "node:crypto";
-import { homedir } from "node:os";
 import { dirname, posix, win32 } from "node:path";
 import { skillDirectoryScanner } from "./skill-directory-scanner";
 import type {
@@ -18,7 +17,13 @@ const SOURCE_ORDER: Record<SkillSourceKind, number> = {
 };
 
 const SKILL_MENTION_REGEX =
-  /(?:^|[\s([{"'`,;:])\$([a-zA-Z0-9][a-zA-Z0-9._-]{0,119})(?=$|[\s.,;:!?)\]}"'`/])/g;
+  /(?:^|[\s([{"'`,;:])([$/])([a-zA-Z0-9][a-zA-Z0-9._-]{0,119})(?=$|[\s.,;:!?)\]}"'`])/g;
+
+function isPluginCacheSkillPath(absPath: string | undefined): boolean {
+  if (!absPath) return false;
+  const normalized = absPath.replace(/\\/g, "/").toLowerCase();
+  return normalized.includes("/plugins/cache/") || normalized.includes("/.codex/plugins/");
+}
 
 function resolveSkillDir(filePath: string): string {
   if (!filePath) return "";
@@ -26,16 +31,6 @@ function resolveSkillDir(filePath: string): string {
     return win32.dirname(filePath);
   }
   return posix.dirname(filePath);
-}
-
-function compactHomePrefix(dirPath: string): string {
-  const home = homedir();
-  if (!home || !dirPath) return dirPath;
-  if (dirPath === home) return "~";
-  if (dirPath.startsWith(`${home}/`) || dirPath.startsWith(`${home}\\`)) {
-    return `~${dirPath.slice(home.length)}`;
-  }
-  return dirPath;
 }
 
 function summarizeLongSkillBody(
@@ -125,14 +120,16 @@ export class SkillPromptBuilder {
   }
 
   public extractExplicitSkillMentions(userInstruction: string | undefined): string[] {
-    if (!userInstruction || !userInstruction.includes("$")) return [];
+    if (!userInstruction || (!userInstruction.includes("$") && !userInstruction.includes("/"))) {
+      return [];
+    }
     const seen = new Set<string>();
     const names: string[] = [];
     SKILL_MENTION_REGEX.lastIndex = 0;
 
     let match: RegExpExecArray | null;
     while ((match = SKILL_MENTION_REGEX.exec(userInstruction)) !== null) {
-      const candidate = (match[1] ?? "").trim();
+      const candidate = (match[2] ?? "").trim();
       if (!candidate) continue;
       const key = candidate.toLowerCase();
       if (seen.has(key)) continue;
@@ -213,41 +210,39 @@ export class SkillPromptBuilder {
   ): string {
     if (filteredSkills.length === 0) return "";
 
-    const grouped = new Map<string, string[]>();
-    const standalone: string[] = [];
+    const workspaceNames: string[] = [];
+    const personalNames: string[] = [];
+    const pluginOrSystemNames: string[] = [];
 
     for (const skill of filteredSkills) {
-      const absPath = skill.absolutePath || "";
-      const isWin = absPath.includes("\\") && !absPath.includes("/");
-      const pathMod = isWin ? win32 : posix;
-      const baseFile = pathMod.basename(absPath);
-      const skillFolder = pathMod.dirname(absPath);
-      const folderName = pathMod.basename(skillFolder);
-      const rootDir = pathMod.dirname(skillFolder);
-
-      if (
-        /^skill\.md$/i.test(baseFile) &&
-        rootDir &&
-        rootDir !== "." &&
-        folderName.toLowerCase() === skill.name.trim().toLowerCase()
-      ) {
-        const displayRoot = compactHomePrefix(rootDir);
-        const list = grouped.get(displayRoot) ?? [];
-        list.push(skill.name);
-        grouped.set(displayRoot, list);
+      if (skill.source === "workspace") {
+        workspaceNames.push(skill.name);
+      } else if (skill.source === "system" || isPluginCacheSkillPath(skill.absolutePath)) {
+        pluginOrSystemNames.push(skill.name);
       } else {
-        standalone.push(`- ${skill.name} -> ${absPath}`);
+        personalNames.push(skill.name);
       }
     }
 
     const lines: string[] = [];
-    for (const [rootDir, names] of grouped.entries()) {
-      lines.push(`- ${rootDir}: ${names.join(", ")}`);
+    if (workspaceNames.length > 0) {
+      lines.push(`- Dự án: ${workspaceNames.join(", ")}`);
     }
-    lines.push(...standalone);
+    if (personalNames.length > 0) {
+      lines.push(`- Cá nhân: ${personalNames.join(", ")}`);
+    }
+    if (pluginOrSystemNames.length > 0) {
+      if (pluginOrSystemNames.length <= 3) {
+        lines.push(`- Hệ thống/Plugin: ${pluginOrSystemNames.join(", ")}`);
+      } else {
+        lines.push(
+          `- Hệ thống/Plugin: +${pluginOrSystemNames.length} skill (gọi \`skills.describe\` với \`{"list":1}\` hoặc \`{"query":"..."}\` để tra).`,
+        );
+      }
+    }
 
     return [
-      "Các hướng dẫn kỹ năng (skills) có sẵn trên máy mình (chỉ cần đọc file `<thư_mục>/<tên>/SKILL.md` khi mình nhắc `$tên-skill` hoặc yêu cầu dùng skill):",
+      'Các hướng dẫn kỹ năng (skills) sẵn có (khi cần xem mô tả hoặc đọc SKILL.md hãy gọi `skills.describe` với `{"list":1}`, `{"query":"..."}` hoặc `{"names":["<tên-skill>"]}`):',
       ...lines,
     ].join("\n");
   }
