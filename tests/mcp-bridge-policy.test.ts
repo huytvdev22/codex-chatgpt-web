@@ -183,7 +183,7 @@ describe("MCP Bridge Policy & Short-Name Fallback", () => {
       "- `mcp__daily-podcast-studio__dps_workflow_start` (`projectId*`): Start DPS workflow",
     );
     // Unpinned tool remains in Extended line
-    expect(rendered).toContain("Nhóm khác");
+    expect(rendered).toContain("Lệnh mở rộng đơn lẻ");
     expect(rendered).toContain("`mcp__daily-podcast-studio__dps_project_list`");
     // Hidden tool is omitted completely
     expect(rendered).not.toContain("dps_test_run_workflow_mock");
