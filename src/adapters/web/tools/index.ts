@@ -55,7 +55,18 @@ export {
 export {
   WebToolRegistry,
   INTERNAL_TOOL_DESCRIBE_NAME,
+  INTERNAL_SKILL_DESCRIBE_NAME,
   type WebToolTier,
   type McpToolFullSpec,
+  type McpToolSummaryEntry,
+  type ToolSummaryListResult,
   type ToolDescribeLookupResult,
 } from "./web-tool-registry";
+
+export {
+  InternalBridgeToolHandler,
+  internalBridgeToolHandler,
+  type InternalBridgeToolContext,
+  type InternalBridgeToolResultEntry,
+  type InternalBridgeDispatchResult,
+} from "./internal-bridge-tool-handler";

@@ -26,6 +26,7 @@ export interface WebPromptSessionSnapshot {
   lastUserInstructionDigest?: string;
   lastEnvironmentDigest?: string;
   lastPersonalizationDigest?: string;
+  lastWorkspaceMemoryDigest?: string;
   lastAvailableSkillsDigest?: string;
   lastSelectedSkillsDigest?: string;
   lastCollaborationMode?: "default" | "plan";
@@ -39,6 +40,7 @@ export interface PromptTurnDirectives {
   includeEnvironment: boolean;
   includeUserInstruction: boolean;
   includePersonalization: boolean;
+  includeWorkspaceMemoryHint: boolean;
   includeAvailableSkills: boolean;
   includeSelectedSkills: boolean;
   toolDelta?: McpToolDeltaOptions;
@@ -46,6 +48,19 @@ export interface PromptTurnDirectives {
 
 function sha256(text: string): string {
   return createHash("sha256").update(text).digest("hex").slice(0, 16);
+}
+
+/**
+ * Loại bỏ dòng timestamp động (`- Thời gian: ...`) trước khi hash `environmentContext`
+ * để tránh vô hiệu hóa cơ chế chống lặp `Môi trường làm việc:` + `Quyền chạy lệnh:` qua mỗi giây ở Turn 2+.
+ */
+function normalizeEnvironmentForDigest(environmentContext: string): string {
+  return environmentContext
+    .split(/\r?\n/)
+    .filter((line) => !/^\s*-\s*Thời gian\s*:/i.test(line))
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .join("\n");
 }
 
 function normalizeDeferredNamespaces(list?: readonly string[]): string[] {
@@ -102,6 +117,7 @@ export class WebPromptSessionStore {
       isNewConversation: boolean;
       normalized: NormalizedCodexRequest;
       personalizationDigest?: string;
+      workspaceMemoryDigest?: string;
       availableSkillsDigest?: string;
       selectedSkillsDigest?: string;
     },
@@ -110,11 +126,13 @@ export class WebPromptSessionStore {
       isNewConversation,
       normalized,
       personalizationDigest = "",
+      workspaceMemoryDigest = "",
       availableSkillsDigest = "",
       selectedSkillsDigest = "",
     } = input;
     const hasToolResults = normalized.trailingToolResults.length > 0;
     const hasPersonalization = personalizationDigest.length > 0;
+    const hasWorkspaceMemory = workspaceMemoryDigest.length > 0;
     const hasAvailableSkills = availableSkillsDigest.length > 0;
     const hasSelectedSkills = selectedSkillsDigest.length > 0;
 
@@ -123,6 +141,7 @@ export class WebPromptSessionStore {
         includeEnvironment: isNewConversation || !hasToolResults,
         includeUserInstruction: true,
         includePersonalization: isNewConversation && hasPersonalization,
+        includeWorkspaceMemoryHint: isNewConversation && hasWorkspaceMemory,
         includeAvailableSkills: isNewConversation && hasAvailableSkills,
         includeSelectedSkills: hasSelectedSkills && (isNewConversation || !hasToolResults),
         toolDelta: undefined,
@@ -135,6 +154,7 @@ export class WebPromptSessionStore {
         includeEnvironment: true,
         includeUserInstruction: true,
         includePersonalization: hasPersonalization,
+        includeWorkspaceMemoryHint: hasWorkspaceMemory,
         includeAvailableSkills: hasAvailableSkills,
         includeSelectedSkills: hasSelectedSkills,
         toolDelta: undefined,
@@ -150,15 +170,17 @@ export class WebPromptSessionStore {
         includeEnvironment: !hasToolResults,
         includeUserInstruction: true,
         includePersonalization: hasPersonalization && !hasToolResults,
+        includeWorkspaceMemoryHint: hasWorkspaceMemory && !hasToolResults,
         includeAvailableSkills: hasAvailableSkills && !hasToolResults,
         includeSelectedSkills: hasSelectedSkills && !hasToolResults,
         toolDelta: undefined,
       };
     }
 
-    const currentEnvDigest = normalized.environmentContext
-      ? sha256(normalized.environmentContext)
-      : undefined;
+    const stableEnvText = normalized.environmentContext
+      ? normalizeEnvironmentForDigest(normalized.environmentContext)
+      : "";
+    const currentEnvDigest = stableEnvText ? sha256(stableEnvText) : undefined;
     const currentUserDigest = normalized.latestUserInstruction
       ? sha256(normalized.latestUserInstruction)
       : undefined;
@@ -174,6 +196,11 @@ export class WebPromptSessionStore {
 
     const includePersonalization =
       hasPersonalization && personalizationDigest !== (snapshot.lastPersonalizationDigest ?? "");
+
+    const includeWorkspaceMemoryHint =
+      hasWorkspaceMemory &&
+      !hasToolResults &&
+      workspaceMemoryDigest !== (snapshot.lastWorkspaceMemoryDigest ?? "");
 
     const includeAvailableSkills =
       hasAvailableSkills &&
@@ -227,6 +254,7 @@ export class WebPromptSessionStore {
       includeEnvironment,
       includeUserInstruction,
       includePersonalization,
+      includeWorkspaceMemoryHint,
       includeAvailableSkills,
       includeSelectedSkills,
       toolDelta: hasDelta
@@ -256,6 +284,7 @@ export class WebPromptSessionStore {
     skillsDigests?: {
       availableSkillsDigest?: string;
       selectedSkillsDigest?: string;
+      workspaceMemoryDigest?: string;
     },
     usageSnapshot?: {
       sessionContextTokens?: number;
@@ -288,12 +317,19 @@ export class WebPromptSessionStore {
         ? sha256(normalized.latestUserInstruction)
         : existing?.lastUserInstructionDigest,
       lastEnvironmentDigest: normalized.environmentContext
-        ? sha256(normalized.environmentContext)
+        ? (() => {
+            const stable = normalizeEnvironmentForDigest(normalized.environmentContext);
+            return stable ? sha256(stable) : existing?.lastEnvironmentDigest;
+          })()
         : existing?.lastEnvironmentDigest,
       lastPersonalizationDigest:
         personalizationDigest !== undefined
           ? personalizationDigest
           : existing?.lastPersonalizationDigest,
+      lastWorkspaceMemoryDigest:
+        skillsDigests?.workspaceMemoryDigest !== undefined
+          ? skillsDigests.workspaceMemoryDigest
+          : existing?.lastWorkspaceMemoryDigest,
       lastAvailableSkillsDigest:
         skillsDigests?.availableSkillsDigest !== undefined
           ? skillsDigests.availableSkillsDigest

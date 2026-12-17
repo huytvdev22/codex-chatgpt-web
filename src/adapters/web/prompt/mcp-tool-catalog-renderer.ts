@@ -30,6 +30,69 @@ export interface McpToolDeltaOptions {
 }
 
 const MAX_PARAM_DESC_CHARS = 120;
+const MAX_DEFERRED_NS_SUMMARY_CHARS = 48;
+
+function compactDeferredNamespaceEntry(raw: string): string {
+  const parsed = WebToolRegistry.parseDeferredNamespaceEntry(raw);
+  if (!parsed.name) return "";
+  if (!parsed.description) return `\`${parsed.name}\``;
+
+  const firstClause = parsed.description
+    .split(/(?:\.\s+|\s*;\s*)/)[0]
+    ?.replace(/\.+$/, "")
+    .trim() ?? "";
+  if (!firstClause || firstClause.toLowerCase() === `tools in the ${parsed.name.toLowerCase()} namespace`) {
+    return `\`${parsed.name}\``;
+  }
+
+  if (firstClause.length <= MAX_DEFERRED_NS_SUMMARY_CHARS) {
+    return `\`${parsed.name}\` (${firstClause})`;
+  }
+  const cut = firstClause.slice(0, MAX_DEFERRED_NS_SUMMARY_CHARS).replace(/\s+\S*$/, "").trim();
+  return `\`${parsed.name}\` (${cut || firstClause.slice(0, MAX_DEFERRED_NS_SUMMARY_CHARS).trimEnd()}…)`;
+}
+
+function summarizeExtendedToolsForTurn1(tools: NormalizedTool[]): {
+  displayItems: string[];
+  firstGroupServer?: string;
+} {
+  const grouped = new Map<string, string[]>();
+  const orderedKeys: string[] = [];
+
+  for (const tool of tools) {
+    const wireName = tool.identity.qualifiedName || tool.identity.name;
+    const groupKey = WebToolRegistry.extractToolGroupKey(tool);
+    if (groupKey) {
+      if (!grouped.has(groupKey)) {
+        grouped.set(groupKey, []);
+        orderedKeys.push(`group:${groupKey}`);
+      }
+      grouped.get(groupKey)!.push(wireName);
+    } else {
+      orderedKeys.push(`single:${wireName}`);
+    }
+  }
+
+  const displayItems: string[] = [];
+  let firstGroupServer: string | undefined;
+
+  for (const token of orderedKeys) {
+    if (token.startsWith("single:")) {
+      displayItems.push(`\`${token.slice("single:".length)}\``);
+      continue;
+    }
+    const groupKey = token.slice("group:".length);
+    const members = grouped.get(groupKey) ?? [];
+    if (members.length >= 2) {
+      if (!firstGroupServer) firstGroupServer = groupKey;
+      displayItems.push(`\`${groupKey}\` (${members.length} lệnh)`);
+    } else if (members.length === 1) {
+      displayItems.push(`\`${members[0]}\``);
+    }
+  }
+
+  return { displayItems, firstGroupServer };
+}
 
 /** Tham số thiết yếu cần hiển thị cho các lệnh core hay dùng (chỉ lộ sandbox_permissions/justification khi phiên cho phép escalation). */
 const PREFERRED_PARAM_ORDER: Record<string, readonly string[]> = {
@@ -165,7 +228,12 @@ function formatParamList(
     .join(", ");
 }
 
-function buildExampleSnippet(tools: NormalizedTool[], cwd?: string): string {
+function buildExampleSnippet(
+  tools: NormalizedTool[],
+  cwd?: string,
+  discoveryExampleArgs?: Record<string, unknown>,
+): string {
+  const snippets: string[] = [];
   const execTool = tools.find(
     (t) => (t.identity.qualifiedName || t.identity.name) === "exec_command",
   );
@@ -174,13 +242,27 @@ function buildExampleSnippet(tools: NormalizedTool[], cwd?: string): string {
       cmd: "git status --short",
       ...(cwd ? { workdir: cwd } : {}),
     };
-    return `Mẫu gọi lệnh:\n<tool_call>${JSON.stringify({ name: "exec_command", arguments: args })}</tool_call>`;
+    snippets.push(
+      `<tool_call>${JSON.stringify({ name: "exec_command", arguments: args })}</tool_call>`,
+    );
+  } else {
+    const firstFunc = tools.find((t) => t.kind === "function");
+    if (firstFunc) {
+      const wireName = firstFunc.identity.qualifiedName || firstFunc.identity.name;
+      snippets.push(
+        `<tool_call>${JSON.stringify({ name: wireName, arguments: {} })}</tool_call>`,
+      );
+    }
   }
 
-  const firstFunc = tools.find((t) => t.kind === "function");
-  if (!firstFunc) return "";
-  const wireName = firstFunc.identity.qualifiedName || firstFunc.identity.name;
-  return `Mẫu gọi lệnh:\n<tool_call>${JSON.stringify({ name: wireName, arguments: {} })}</tool_call>`;
+  if (discoveryExampleArgs) {
+    snippets.push(
+      `<tool_call>${JSON.stringify({ name: INTERNAL_TOOL_DESCRIBE_NAME, arguments: discoveryExampleArgs })}</tool_call>`,
+    );
+  }
+
+  if (snippets.length === 0) return "";
+  return `Mẫu gọi lệnh:\n${snippets.join("\n")}`;
 }
 
 /**
@@ -214,7 +296,7 @@ export class McpToolCatalogRenderer {
     }
 
     const lines: string[] = [
-      `Các lệnh cầu nối hỗ trợ (cần xem đầy đủ tham số thì gọi \`${INTERNAL_TOOL_DESCRIBE_NAME}\` với \`{"names":["..."]}\` hoặc \`{"full":1}\`):`,
+      `Các lệnh cầu nối hỗ trợ (cần liệt kê mô tả/tham số nhóm mở rộng thì gọi \`${INTERNAL_TOOL_DESCRIBE_NAME}\` với \`{"list":1}\`, \`{"server":"..."}\`, \`{"query":"..."}\`, \`{"names":["..."]}\` hoặc \`{"full":1}\`):`,
     ];
 
     for (const tool of coreTools) {
@@ -228,22 +310,33 @@ export class McpToolCatalogRenderer {
       );
     }
 
+    let firstGroupServer: string | undefined;
     if (describeNeededTools.length > 0) {
-      const names = describeNeededTools
-        .map((tool) => `\`${tool.identity.qualifiedName || tool.identity.name}\``)
-        .join(", ");
+      const summary = summarizeExtendedToolsForTurn1(describeNeededTools);
+      firstGroupServer = summary.firstGroupServer;
       lines.push(
-        `- Nhóm khác (gọi \`${INTERNAL_TOOL_DESCRIBE_NAME}\` để xem tham số khi cần): ${names}.`,
+        `- Nhóm khác (gọi \`${INTERNAL_TOOL_DESCRIBE_NAME}\` để xem danh sách & tham số khi cần): ${summary.displayItems.join(", ")}.`,
       );
     }
 
     if (deferredNamespaces.length > 0) {
-      lines.push(
-        `- Nhóm lệnh ẩn (mở khóa qua \`tool_search\`): ${deferredNamespaces.join("; ")}.`,
-      );
+      const compactNamespaces = deferredNamespaces
+        .map(compactDeferredNamespaceEntry)
+        .filter(Boolean);
+      if (compactNamespaces.length > 0) {
+        lines.push(
+          `- Nhóm lệnh ẩn (mở khóa qua \`tool_search\`): ${compactNamespaces.join(", ")}.`,
+        );
+      }
     }
 
-    const example = buildExampleSnippet(visibleTools, cwd);
+    const discoveryExampleArgs =
+      describeNeededTools.length > 0
+        ? firstGroupServer
+          ? { server: firstGroupServer }
+          : { list: 1 }
+        : undefined;
+    const example = buildExampleSnippet(visibleTools, cwd, discoveryExampleArgs);
     if (example) {
       lines.push("", example);
     }

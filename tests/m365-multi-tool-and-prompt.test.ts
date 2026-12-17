@@ -37,11 +37,12 @@ describe("M365 Prompt Simplification & Parallel Tool Calls Tests", () => {
     // Giải thích trực diện cơ chế script cầu nối cục bộ trong template hiện tại
     expect(UNIFIED_TOOL_PROTOCOL).toContain("Mình dùng một script cầu nối cục bộ để thực thi các khối lệnh bạn gửi.");
     expect(UNIFIED_TOOL_PROTOCOL).toContain("hãy dùng cầu nối theo giao thức này");
-    expect(SHORT_OUTPUT_FORMAT_ANCHOR).toContain("không viết lời dẫn");
-    expect(SHORT_OUTPUT_FORMAT_ANCHOR).toContain('<tool_call>{"name":"exec_command","arguments":{"cmd":"..."}}</tool_call>');
+    expect(SHORT_OUTPUT_FORMAT_ANCHOR).toContain("không lời dẫn");
+    expect(SHORT_OUTPUT_FORMAT_ANCHOR).toContain("<tool_call>");
+    expect(SHORT_OUTPUT_FORMAT_ANCHOR).toContain('<custom_tool_call name="apply_patch">');
     expect(PURE_CONVERSATION_ANCHOR).not.toBe(SHORT_OUTPUT_FORMAT_ANCHOR);
-    expect(PURE_CONVERSATION_ANCHOR).toContain("script sẽ chạy hộ và gửi lại kết quả");
-    expect(PURE_CONVERSATION_ANCHOR).toContain('<tool_call>{"name":"exec_command","arguments":{"cmd":"..."}}</tool_call>');
+    expect(PURE_CONVERSATION_ANCHOR).toContain("đừng bảo mình tự chạy");
+    expect(PURE_CONVERSATION_ANCHOR).toContain("<tool_call>");
   });
 
   test("2. Cảnh báo quét đệ quy node_modules hiện diện trong các mẫu templates", () => {

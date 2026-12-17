@@ -40,6 +40,7 @@ export interface ScenarioBuilderInput {
   hasToolResults: boolean;
   hasToolErrors?: boolean;
   hasApplyPatchError?: boolean;
+  applyPatchErrorRecoveryHint?: string;
   permissionRecoveryHint?: string;
   hasUserInputAnswer?: boolean;
   userInputAnswersText?: string;
@@ -81,6 +82,7 @@ export function detectConversationScenario(input: {
   hasToolResults: boolean;
   hasToolErrors?: boolean;
   hasApplyPatchError?: boolean;
+  applyPatchErrorRecoveryHint?: string;
   permissionRecoveryHint?: string;
   hasUserInputAnswer?: boolean;
 }): ConversationScenario {
@@ -183,7 +185,9 @@ export class ConversationScenarioBuilder {
         if (input.priorHistoryText) projectContext.push(input.priorHistoryText);
         if (input.toolResultsText) {
           if (input.hasApplyPatchError) {
-            projectContext.push(APPLY_PATCH_ERROR_RECOVERY_HINT);
+            projectContext.push(
+              input.applyPatchErrorRecoveryHint || APPLY_PATCH_ERROR_RECOVERY_HINT,
+            );
           }
           if (input.permissionRecoveryHint) {
             projectContext.push(input.permissionRecoveryHint);
@@ -255,7 +259,9 @@ export class ConversationScenarioBuilder {
 
       case "PLAN_CONTINUATION": {
         const planErrorHints = [
-          input.hasApplyPatchError ? APPLY_PATCH_ERROR_RECOVERY_HINT : "",
+          input.hasApplyPatchError
+            ? input.applyPatchErrorRecoveryHint || APPLY_PATCH_ERROR_RECOVERY_HINT
+            : "",
           input.permissionRecoveryHint || "",
         ].filter(Boolean);
         openingSection =
@@ -274,7 +280,9 @@ export class ConversationScenarioBuilder {
 
       case "TOOL_ERROR_FEEDBACK": {
         const errorHints = [
-          input.hasApplyPatchError ? APPLY_PATCH_ERROR_RECOVERY_HINT : "",
+          input.hasApplyPatchError
+            ? input.applyPatchErrorRecoveryHint || APPLY_PATCH_ERROR_RECOVERY_HINT
+            : "",
           input.permissionRecoveryHint || "",
         ].filter(Boolean);
         openingSection =

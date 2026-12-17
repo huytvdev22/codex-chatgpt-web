@@ -14,6 +14,7 @@ import {
   SANDBOX_ESCALATION_HINT,
   SANDBOX_REQUEST_PERMISSIONS_HINT,
   TOOL_REMINDER_PROMPT,
+  buildApplyPatchErrorRecoveryHint,
   buildStructuredJsonOutputProtocol,
   buildUnifiedToolProtocol,
   UNIFIED_TOOL_PROTOCOL as UNIFIED_TOOL_PROTOCOL_TEMPLATE,
@@ -559,6 +560,12 @@ export class WebPromptCompiler {
     const hasApplyPatchError = normalized.trailingToolResults.some(
       isApplyPatchVerificationError,
     );
+    const hasReadFileTool = normalized.activeCodingTools.some(
+      (t) => (t.identity.qualifiedName || t.identity.name) === "read_file",
+    );
+    const applyPatchErrorRecoveryHint = hasApplyPatchError
+      ? buildApplyPatchErrorRecoveryHint({ isWindowsShell, hasReadFileTool })
+      : undefined;
     const permissionRecoveryHint = resolvePermissionRecoveryHint(
       normalized.trailingToolResults,
       normalized.permissionContext,
@@ -623,7 +630,7 @@ export class WebPromptCompiler {
     let workspaceMemoryHintText = "";
     if (!structuredOutputFormat && includePersonalization) {
       const needGlobalFallback = input.personalizationText === undefined && isNewConversation;
-      const needWorkspaceFallback = input.workspaceMemoryHintText === undefined;
+      const needWorkspaceFallback = input.workspaceMemoryHintText === undefined && isNewConversation;
       const fallbackSnapshot =
         needGlobalFallback || needWorkspaceFallback
           ? personalizationStore.getSnapshot()
@@ -706,6 +713,7 @@ export class WebPromptCompiler {
         hasToolResults,
         hasToolErrors,
         hasApplyPatchError,
+        applyPatchErrorRecoveryHint,
         permissionRecoveryHint,
         hasUserInputAnswer,
         userInputAnswersText,

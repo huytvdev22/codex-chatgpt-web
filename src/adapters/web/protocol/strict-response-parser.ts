@@ -51,7 +51,7 @@ const ROOT_OPEN = "<webResponse>";
 const ROOT_CLOSE = "</webResponse>";
 const TOOL_OPEN = "<tool_call>";
 const TOOL_CLOSE = "</tool_call>";
-const PATCH_OPEN = '<custom_tool_call name="apply_patch">';
+const PATCH_OPEN_REGEX = /^<custom_tool_call\s+name=(["'])apply_patch\1\s*>/i;
 const PATCH_CLOSE = "</custom_tool_call>";
 
 function isApplyPatchToolName(name: string): boolean {
@@ -487,7 +487,7 @@ function buildMissingEnvelopeMessage(
   );
 
   lines.push(
-    "Nếu phản hồi nhằm thực thi action: phát lại toàn bộ action trong đúng một root response envelope hoàn chỉnh; không chèn final answer vào envelope; ghi chú tiến độ (nếu có) chỉ đặt trong 1 thẻ <commentary> ở đầu envelope.",
+    "Nếu phản hồi nhằm thực thi action: phát lại toàn bộ action trong đúng một root response envelope hoàn chỉnh; không chèn final answer vào envelope; ghi chú tiến độ ngắn (nếu có) chỉ đặt trong 1 thẻ <step_note> ngay trên <tool_call>.",
     "Nếu phản hồi chỉ là final answer: giữ nguyên ý nghĩa, loại bỏ các reserved control marker trên hoặc diễn đạt chúng bằng ngôn ngữ tự nhiên; không chép nguyên cú pháp điều khiển.",
     "Chỉ phát lại phản hồi vừa bị từ chối, không tiếp tục sang bước mới."
   );
@@ -547,11 +547,14 @@ function parseFunctionToolCall(
   if (typeof record.name !== "string" || !record.name.trim()) {
     return protocolError(rawResponse, "INVALID_TOOL_SHAPE", "Payload <tool_call> thiếu trường name hợp lệ.");
   }
-  if (!record.arguments || typeof record.arguments !== "object" || Array.isArray(record.arguments)) {
-    return protocolError(rawResponse, "INVALID_TOOL_SHAPE", "Payload <tool_call> thiếu arguments JSON object hợp lệ.");
+  if (
+    record.arguments !== undefined &&
+    (!record.arguments || typeof record.arguments !== "object" || Array.isArray(record.arguments))
+  ) {
+    return protocolError(rawResponse, "INVALID_TOOL_SHAPE", "Payload <tool_call> có trường arguments không phải JSON object hợp lệ.");
   }
 
-  const args = record.arguments as Record<string, unknown>;
+  const args = (record.arguments ?? {}) as Record<string, unknown>;
   if (isApplyPatchToolName(record.name)) {
     const patch = args.input;
     if (!hasCompletePatchEnvelope(patch)) {
@@ -654,7 +657,7 @@ function findFirstLineStartToolFrameOutsideMarkdownCode(content: string): number
         }
       } else {
         const frameMatch =
-          /^[ \t]*(?=<tool_call>|<custom_tool_call name="apply_patch">)/.exec(line);
+          /^[ \t]*(?=<tool_call>|<custom_tool_call\s+name=(["'])apply_patch\1\s*>)/i.exec(line);
 
         if (frameMatch) {
           return lineOffset + frameMatch[0].length;
@@ -1163,9 +1166,10 @@ export function parseStrictWebResponse(rawResponse: string): StrictWebResponseRe
       continue;
     }
 
-    if (content.startsWith(PATCH_OPEN, offset)) {
+    const patchOpenMatch = PATCH_OPEN_REGEX.exec(content.slice(offset));
+    if (patchOpenMatch) {
       sawToolFrame = true;
-      const payloadStart = offset + PATCH_OPEN.length;
+      const payloadStart = offset + patchOpenMatch[0].length;
       const closeIndex = content.indexOf(PATCH_CLOSE, payloadStart);
       if (closeIndex < 0) {
         return protocolError(rawResponse, "INCOMPLETE_PATCH_CALL", "Phát hiện apply_patch chưa có </custom_tool_call>; hủy toàn bộ atomic batch.");
