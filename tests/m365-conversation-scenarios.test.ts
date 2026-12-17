@@ -15,6 +15,7 @@ import {
   IMPLEMENT_PLAN_PROMPT,
   IMPLEMENT_PLAN_CONTINUATION_PROMPT,
   TOOL_REMINDER_PROMPT,
+  buildToolReminderPrompt,
   TOOL_ERROR_FEEDBACK_PROMPT,
   APPLY_PATCH_ERROR_RECOVERY_HINT,
   FIRST_HANDSHAKE_ACTION_ANCHOR,
@@ -164,7 +165,12 @@ describe("M365 Conversation Scenario Builder & Human-Companion Tone Tests", () =
       isNewConversation: false,
     });
 
-    expect(res.finalPrompt).toContain(TOOL_REMINDER_PROMPT);
+    expect(res.finalPrompt).toContain(
+      buildToolReminderPrompt({
+        recentToolNames: ["read_file"],
+        hasApplyPatchTool: false,
+      })
+    );
     expect(res.finalPrompt).toContain("Kết quả lệnh vừa chạy (read_file):");
     expect(res.finalPrompt).not.toContain("[MCP TOOL CATALOG]");
   });
