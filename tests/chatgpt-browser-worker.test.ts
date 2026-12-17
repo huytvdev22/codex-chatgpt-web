@@ -1380,4 +1380,97 @@ describe("ChatGptBrowserWorker, DomObserver, ClipboardSalvage & CapabilityPicker
     expect(result).toEqual({ modelSelected: true, effortAdjusted: true });
     expect(touchedDom).toBe(false);
   });
+
+  test("ChatGptDomObserver đưa thinking signature vào activityKey và ChatGptBrowserWorker giới hạn stall theo networkState", () => {
+    const observer = new ChatGptDomObserver();
+    const state = observer.createRuntimeState();
+    const baseline = {
+      assistantIds: [],
+      assistantCount: 0,
+      initialLatestText: "",
+      previousLatestText: "",
+      hasSeenGenerating: false,
+      stableCount: 0,
+    };
+
+    const thinking1 = observer.applyStatus(
+      state,
+      baseline,
+      {
+        isGenerating: true,
+        hasNewResponse: false,
+        hasCopyControl: false,
+        rawHtml: "",
+        rawText: "",
+        singleCodeBlockText: null,
+        lightweightLength: 0,
+        isThinking: true,
+        thoughtActivitySignature: "12:abc",
+      },
+      true,
+      "in_flight",
+    );
+    const thinking2 = observer.applyStatus(
+      state,
+      baseline,
+      {
+        isGenerating: true,
+        hasNewResponse: false,
+        hasCopyControl: false,
+        rawHtml: "",
+        rawText: "",
+        singleCodeBlockText: null,
+        lightweightLength: 0,
+        isThinking: true,
+        thoughtActivitySignature: "28:def",
+      },
+      true,
+      "in_flight",
+    );
+    expect(thinking1.isThinking).toBe(true);
+    expect(thinking1.activityKey).not.toBe(thinking2.activityKey);
+    expect(thinking1.activityKey).toContain("thought:12:abc");
+    expect(thinking2.activityKey).toContain("thought:28:def");
+
+    class InspectableChatGptWorker extends ChatGptBrowserWorker {
+      public callResolveStall(
+        observation: Parameters<ChatGptBrowserWorker["resolveGeneratingStallTimeoutMs"]>[0],
+        options?: Parameters<ChatGptBrowserWorker["resolveGeneratingStallTimeoutMs"]>[1],
+      ): number | undefined {
+        return this.resolveGeneratingStallTimeoutMs(observation, options);
+      }
+    }
+
+    const worker = new InspectableChatGptWorker();
+    expect(
+      worker.callResolveStall(
+        {
+          text: "",
+          isGenerating: true,
+          isCompleted: false,
+          hasCopyControl: false,
+          networkInFlight: false,
+          networkState: "finished",
+          timedOut: false,
+        },
+        { prompt: "short" },
+      ),
+    ).toBe(60_000);
+
+    expect(
+      worker.callResolveStall(
+        {
+          text: "",
+          isGenerating: true,
+          isCompleted: false,
+          hasCopyControl: false,
+          isThinking: true,
+          networkInFlight: true,
+          networkState: "in_flight",
+          timedOut: false,
+        },
+        { prompt: "short", reasoning: "high" },
+      ),
+    ).toBe(360_000);
+  });
 });

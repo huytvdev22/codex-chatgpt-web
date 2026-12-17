@@ -430,6 +430,8 @@ export async function submitGeminiPrompt(
     readonly signal?: AbortSignal;
     readonly timeoutMs?: number;
     readonly driver?: HumanInteractionDriver;
+    readonly onBeforeSubmit?: () => void;
+    readonly isNetworkSubmitted?: () => boolean;
   },
 ): Promise<void> {
   const driver = options.driver ?? geminiHumanDriver;
@@ -450,6 +452,7 @@ export async function submitGeminiPrompt(
   let clickOutcome: "none" | "acknowledged" | "timeout" | "error" = "none";
   let trialFailures = 0;
   let lastComposerLength: number | null = null;
+  let lastStopVisible = false;
 
   while (Date.now() < submitDeadline) {
     if (options.signal?.aborted) {
@@ -457,18 +460,20 @@ export async function submitGeminiPrompt(
     }
     attempt += 1;
 
-    const stopVisible = await findVisibleGeminiLocator(
-      page,
-      GEMINI_SELECTORS.stopButton,
+    const stopVisible = Boolean(
+      await findVisibleGeminiLocator(page, GEMINI_SELECTORS.stopButton),
     );
+    lastStopVisible = stopVisible;
     const composerText = (
       (await composerLocator.textContent({ timeout: 1_500 }).catch(() => "")) ?? ""
     ).trim();
     lastComposerLength = composerText.length;
 
     if (
-      Boolean(stopVisible) ||
-      (clickAttempted && composerText.length === 0)
+      clickAttempted &&
+      (stopVisible ||
+        composerText.length === 0 ||
+        options.isNetworkSubmitted?.() === true)
     ) {
       return;
     }
@@ -477,6 +482,13 @@ export async function submitGeminiPrompt(
       throw new Error(
         `[${options.logPrefix}] Composer trống trước khi bấm nút Send.`,
       );
+    }
+
+    // Nếu chưa bấm Send mà nút Stop vẫn đang hiển thị (từ lượt cũ chưa dọn xong),
+    // tuyệt đối không coi là đã gửi prompt mới.
+    if (!clickAttempted && stopVisible) {
+      await page.waitForTimeout(250);
+      continue;
     }
 
     // Một khi đã dispatch click Send, chỉ quan sát postcondition (tránh gửi lặp khi click timeout).
@@ -515,6 +527,7 @@ export async function submitGeminiPrompt(
       }
 
       if (Date.now() >= submitDeadline) break;
+      options.onBeforeSubmit?.();
       clickAttempted = true;
       try {
         await sendLocator.click({
@@ -538,6 +551,6 @@ export async function submitGeminiPrompt(
   }
 
   throw new Error(
-    `[${options.logPrefix}] Không thể xác nhận prompt đã được gửi trong ${Math.round(submitTimeoutMs / 1000)} giây (clickAttempted=${clickAttempted}, clickOutcome=${clickOutcome}, trialFailures=${trialFailures}, composerLength=${lastComposerLength ?? "unreadable"}).`,
+    `[${options.logPrefix}] Không thể xác nhận prompt đã được gửi trong ${Math.round(submitTimeoutMs / 1000)} giây (clickAttempted=${clickAttempted}, clickOutcome=${clickOutcome}, trialFailures=${trialFailures}, stopVisible=${lastStopVisible}, composerLength=${lastComposerLength ?? "unreadable"}).`,
   );
 }

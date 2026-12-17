@@ -1,9 +1,10 @@
-import type { Locator, Page, Request } from "playwright-core";
+import type { Locator, Page } from "playwright-core";
 import { PerformanceTurnContext } from "../web/execution/performance-turn-context";
 import {
   BaseWebBrowserWorker,
   BrowserHardTimeoutError,
   BrowserIdleTimeoutError,
+  GenerationNetworkTracker,
   type BaseBrowserRunOptions,
   type BaseBrowserTurnResult,
   type BrowserCompletionContext,
@@ -50,11 +51,12 @@ export interface ChatGptTurnResult extends BaseBrowserTurnResult {
   conversationId?: string;
 }
 
-interface NetworkTracker {
-  inFlight: Set<Request>;
-  seenGenerationRequest: boolean;
-  cleanup: () => void;
-}
+const CHATGPT_STALL_FINISHED_NETWORK_MS = 60_000;
+const CHATGPT_STALL_NO_ACTIVITY_MS = 120_000;
+const CHATGPT_STALL_ACTIVE_MS = 180_000;
+const CHATGPT_STALL_DEEP_THINKING_MS = 300_000;
+const CHATGPT_STALL_IN_FLIGHT_DEEP_THINKING_MS = 360_000;
+const CHATGPT_LONG_PROMPT_THRESHOLD_CHARS = 8_000;
 
 export function isChatGptGenerationRequest(
   url: string,
@@ -77,6 +79,7 @@ export class ChatGptBrowserWorker extends BaseWebBrowserWorker<
   protected readonly logPrefix = "chatgpt-worker";
   protected readonly defaultHardTimeoutMs = 20 * 60_000;
   protected readonly defaultIdleTimeoutMs = 180_000;
+  protected readonly defaultNoStartTimeoutMs = 45_000;
   protected readonly defaultPollingIntervalMs = 250;
   protected readonly defaultHeartbeatIntervalMs = 10_000;
 
@@ -84,12 +87,14 @@ export class ChatGptBrowserWorker extends BaseWebBrowserWorker<
   private readonly clipboardSalvage = new ChatGptClipboardSalvage();
   private readonly capabilityPicker = new ChatGptCapabilityPicker();
   private readonly attachments = new ChatGptAttachments();
+  private readonly networkTracker = new GenerationNetworkTracker(
+    isChatGptGenerationRequest,
+  );
   private readonly runtimeStates = new WeakMap<
     Page,
     ChatGptObserverRuntimeState
   >();
   private readonly retainedConversationIds = new WeakMap<Page, string>();
-  private readonly networkTrackers = new WeakMap<Page, NetworkTracker>();
   private readonly extractionSources = new WeakMap<Page, "clipboard" | "dom">();
 
   protected override async initializeTurnState(
@@ -98,15 +103,14 @@ export class ChatGptBrowserWorker extends BaseWebBrowserWorker<
   ): Promise<void> {
     this.extractionSources.delete(page);
     this.runtimeStates.set(page, this.domObserver.createRuntimeState());
-    this.attachNetworkTracker(page);
+    this.networkTracker.attach(page);
   }
 
   protected override async cleanupTurnState(
     page: Page,
     _options: ChatGptBrowserRunOptions,
   ): Promise<void> {
-    this.networkTrackers.get(page)?.cleanup();
-    this.networkTrackers.delete(page);
+    this.networkTracker.cleanup(page);
     this.runtimeStates.delete(page);
     this.extractionSources.delete(page);
   }
@@ -119,39 +123,8 @@ export class ChatGptBrowserWorker extends BaseWebBrowserWorker<
     await this.capabilityPicker.invalidateDocumentCache(page);
   }
 
-  private attachNetworkTracker(page: Page): void {
-    this.networkTrackers.get(page)?.cleanup();
-    const inFlight = new Set<Request>();
-    const tracker: NetworkTracker = {
-      inFlight,
-      seenGenerationRequest: false,
-      cleanup: () => {},
-    };
-
-    const onRequest = (req: Request) => {
-      if (!isChatGptGenerationRequest(req.url(), req.method())) return;
-      inFlight.add(req);
-      tracker.seenGenerationRequest = true;
-    };
-    const onDone = (req: Request) => {
-      inFlight.delete(req);
-    };
-
-    page.on("request", onRequest);
-    page.on("requestfinished", onDone);
-    page.on("requestfailed", onDone);
-    tracker.cleanup = () => {
-      page.off("request", onRequest);
-      page.off("requestfinished", onDone);
-      page.off("requestfailed", onDone);
-      inFlight.clear();
-    };
-    this.networkTrackers.set(page, tracker);
-  }
-
   private hasInFlightGeneration(page: Page): boolean {
-    const tracker = this.networkTrackers.get(page);
-    return Boolean(tracker && tracker.inFlight.size > 0);
+    return this.networkTracker.hasInFlight(page);
   }
 
   private async findVisibleLocator(
@@ -408,11 +381,7 @@ export class ChatGptBrowserWorker extends BaseWebBrowserWorker<
     page: Page,
     options: ChatGptBrowserRunOptions,
   ): Promise<void> {
-    const tracker = this.networkTrackers.get(page);
-    if (tracker) {
-      tracker.seenGenerationRequest = false;
-    }
-
+    this.networkTracker.reset(page);
     const submitDeadline = Date.now() + 15_000;
     const expectedPrompt = options.prompt.replace(/\s/g, "");
     let clickAttempted = false;
@@ -435,14 +404,18 @@ export class ChatGptBrowserWorker extends BaseWebBrowserWorker<
         clickAttempted &&
         (Boolean(stopVisible) ||
           this.hasInFlightGeneration(page) ||
-          Boolean(tracker?.seenGenerationRequest))
+          this.networkTracker.hasSeenRequest(page))
       ) {
         return;
       }
 
       // Once click dispatch is attempted, only observe. A timeout may occur
       // after the browser already received the click.
-      if (stopVisible || this.hasInFlightGeneration(page) || tracker?.seenGenerationRequest) {
+      if (
+        stopVisible ||
+        this.hasInFlightGeneration(page) ||
+        this.networkTracker.hasSeenRequest(page)
+      ) {
         await page.waitForTimeout(150);
         continue;
       }
@@ -489,7 +462,7 @@ export class ChatGptBrowserWorker extends BaseWebBrowserWorker<
           : null;
         if (currentText === null || currentText.replace(/\s/g, "") !== expectedPrompt ||
             await this.findVisibleLocator(page, CHATGPT_SELECTORS.stopButton) ||
-            this.hasInFlightGeneration(page) || tracker?.seenGenerationRequest) {
+            this.hasInFlightGeneration(page) || this.networkTracker.hasSeenRequest(page)) {
           await page.waitForTimeout(150);
           continue;
         }
@@ -546,6 +519,78 @@ export class ChatGptBrowserWorker extends BaseWebBrowserWorker<
     return !observation.isGenerating && !observation.networkInFlight;
   }
 
+  protected override resolveGeneratingStallTimeoutMs(
+    observation: ChatGptResponseObservation,
+    options?: ChatGptBrowserRunOptions,
+  ): number | undefined {
+    if (!observation.isGenerating && !observation.networkInFlight) {
+      return undefined;
+    }
+    if (observation.networkState === "finished") {
+      return CHATGPT_STALL_FINISHED_NETWORK_MS;
+    }
+    const hasAnswerText =
+      observation.text.trim().length > 0 ||
+      (observation.observedTextLength ?? 0) > 0;
+    const isHighReasoning =
+      (options?.reasoning || "").trim().toLowerCase() === "high";
+    const isLongPrompt =
+      (options?.prompt?.length ?? 0) >= CHATGPT_LONG_PROMPT_THRESHOLD_CHARS;
+    const isThinking = observation.isThinking === true;
+
+    let stallTimeoutMs = CHATGPT_STALL_NO_ACTIVITY_MS;
+    if (observation.networkState === "in_flight") {
+      if (!hasAnswerText && (isHighReasoning || (isThinking && isLongPrompt))) {
+        stallTimeoutMs = CHATGPT_STALL_IN_FLIGHT_DEEP_THINKING_MS;
+      } else if (!hasAnswerText && (isThinking || isLongPrompt)) {
+        stallTimeoutMs = CHATGPT_STALL_DEEP_THINKING_MS;
+      } else {
+        stallTimeoutMs = CHATGPT_STALL_ACTIVE_MS;
+      }
+    } else if (!hasAnswerText && (isHighReasoning || (isThinking && isLongPrompt))) {
+      stallTimeoutMs = CHATGPT_STALL_DEEP_THINKING_MS;
+    } else if (hasAnswerText || isThinking || isLongPrompt) {
+      stallTimeoutMs = CHATGPT_STALL_ACTIVE_MS;
+    }
+
+    if (
+      typeof options?.idleTimeoutMs === "number" &&
+      Number.isFinite(options.idleTimeoutMs) &&
+      options.idleTimeoutMs > stallTimeoutMs
+    ) {
+      return options.idleTimeoutMs;
+    }
+    return stallTimeoutMs;
+  }
+
+  protected override async captureFinalObservationOnTimeout(
+    page: Page,
+    baseline: ChatGptResponseBaseline,
+    lastObservation: ChatGptResponseObservation | undefined,
+  ): Promise<ChatGptResponseObservation | undefined> {
+    if (lastObservation?.text.trim()) return undefined;
+    const hasPotentialContent =
+      !lastObservation ||
+      (lastObservation.observedTextLength ?? 0) > 0 ||
+      lastObservation.hasNewResponse === true;
+    if (!hasPotentialContent) return undefined;
+    if (typeof (page as { evaluate?: unknown }).evaluate !== "function") {
+      return undefined;
+    }
+    const status = await this.domObserver.captureStatus(page, baseline, {
+      captureFullWhileGenerating: true,
+    });
+    const state = this.getRuntimeState(page);
+    const snapshot = this.networkTracker.getSnapshot(page);
+    return this.domObserver.applyStatus(
+      state,
+      baseline,
+      status,
+      snapshot.inFlight,
+      snapshot.state,
+    );
+  }
+
   protected override onWaitTimeout(
     _error: BrowserHardTimeoutError | BrowserIdleTimeoutError,
     lastObservation: ChatGptResponseObservation | undefined,
@@ -586,11 +631,13 @@ export class ChatGptBrowserWorker extends BaseWebBrowserWorker<
       throw new Error("ChatGPT observeResponse missing captured status");
     }
     state.pendingStatus = null;
+    const snapshot = this.networkTracker.getSnapshot(page);
     return this.domObserver.applyStatus(
       state,
       baseline,
       pending,
-      this.hasInFlightGeneration(page),
+      snapshot.inFlight,
+      snapshot.state,
     );
   }
 
@@ -743,17 +790,13 @@ export class ChatGptBrowserWorker extends BaseWebBrowserWorker<
     page: Page,
     signal?: AbortSignal,
   ): Promise<void> {
-    const deadline = Date.now() + 10_000;
-    while (Date.now() < deadline) {
-      if (signal?.aborted) {
-        throw new DOMException("ChatGPT turn aborted", "AbortError");
-      }
-      const stopBtn = await this.findVisibleLocator(
-        page,
-        CHATGPT_SELECTORS.stopButton,
-      );
-      if (!stopBtn) return;
-      await page.waitForTimeout(250);
-    }
+    await this.ensureComposerIdle(page, {
+      isBusy: async () =>
+        Boolean(
+          await this.findVisibleLocator(page, CHATGPT_SELECTORS.stopButton),
+        ),
+      signal,
+      providerLabel: "ChatGPT",
+    });
   }
 }

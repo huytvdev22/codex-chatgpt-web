@@ -68,6 +68,14 @@ export const CHATGPT_SELECTORS = {
   responseBodyWrapper:
     "[data-chatgpt-selection-message-id], [data-response-body]",
   turnContainer: "[data-talvt-turn-state]",
+  thinkingActivity: [
+    '[data-testid*="thought" i]',
+    '[data-testid*="reasoning" i]',
+    '[data-testid="thinking-indicator"]',
+    '[aria-label*="Thought for" i]',
+    '[aria-label*="Thinking" i]',
+    'details[data-reasoning="true"]',
+  ].join(", "),
 
   /** Khối code block trong câu trả lời */
   codeBlock: 'div[data-code-block="true"], pre',

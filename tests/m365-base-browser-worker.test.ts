@@ -146,7 +146,10 @@ describe("M365 browser worker migration contract", () => {
       "protected readonly defaultHardTimeoutMs = 20 * 60_000;",
     );
     expect(source).toContain(
-      "protected readonly defaultIdleTimeoutMs = 30_000;",
+      "protected readonly defaultIdleTimeoutMs = 90_000;",
+    );
+    expect(source).toContain(
+      "protected readonly defaultNoStartTimeoutMs = 45_000;",
     );
     expect(source).toContain(
       "protected readonly defaultPollingIntervalMs = 250;",

@@ -76,6 +76,15 @@ export function classifyRuntimeDiagnosticError(
     };
   }
 
+  if (errorName === "BrowserComposerBusyError") {
+    return {
+      category: "browser",
+      errorCode: "BROWSER_COMPOSER_BUSY",
+      errorMessage,
+      stack,
+    };
+  }
+
   if (
     lower.includes("model picker") ||
     lower.includes("không thể chuyển sang model") ||

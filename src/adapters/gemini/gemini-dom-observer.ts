@@ -1,5 +1,8 @@
 import type { Page } from "playwright-core";
-import type { BrowserObservation } from "../web/browser";
+import type {
+  BrowserGenerationNetworkState,
+  BrowserObservation,
+} from "../web/browser";
 import { webHtmlToMarkdown } from "../web/protocol";
 import { GEMINI_SELECTORS } from "./selectors";
 
@@ -613,6 +616,10 @@ export class GeminiDomObserver {
     state: GeminiObserverRuntimeState,
     baseline: GeminiResponseBaseline,
     status: GeminiDomStatus,
+    network?: {
+      inFlight: boolean;
+      state: BrowserGenerationNetworkState;
+    },
   ): GeminiResponseObservation {
     if (
       status.detectedWebError &&
@@ -621,7 +628,9 @@ export class GeminiDomObserver {
       throw new Error(`[Gemini Web Error] ${status.detectedWebError}`);
     }
 
-    if (status.isGenerating || status.isBusy) {
+    const networkInFlight = network?.inFlight === true;
+    const networkState = network?.state;
+    if (status.isGenerating || status.isBusy || networkInFlight) {
       baseline.hasSeenGenerating = true;
     }
 
@@ -662,7 +671,8 @@ export class GeminiDomObserver {
       normalizedText.includes("<webResponse>") &&
       !normalizedText.includes("</webResponse>");
 
-    const effectiveGenerating = status.isGenerating || status.isBusy;
+    const effectiveGenerating =
+      status.isGenerating || status.isBusy || networkInFlight;
     const completedWithCopy =
       status.hasNewResponse &&
       !effectiveGenerating &&
@@ -685,6 +695,10 @@ export class GeminiDomObserver {
       text: normalizedText,
       isGenerating: effectiveGenerating,
       isCompleted: completedWithCopy || completedByStability,
+      hasNewResponse: status.hasNewResponse,
+      ...(network !== undefined
+        ? { networkInFlight, networkState }
+        : {}),
       responseId: status.responseId,
       hasCopyControl: status.hasCopyControl,
       observedTextLength: observedLen,
@@ -696,6 +710,7 @@ export class GeminiDomObserver {
             ? "new-response-without-id"
             : "no-new-response"),
         effectiveGenerating,
+        ...(networkState && networkState !== "unknown" ? [`net:${networkState}`] : []),
         status.hasCopyControl,
         observedLen,
         ...(thoughtSignature ? [`thought:${thoughtSignature}`] : []),

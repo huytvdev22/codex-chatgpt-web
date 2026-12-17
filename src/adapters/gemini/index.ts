@@ -32,6 +32,7 @@ import {
 } from "./conversation-url";
 import {
   GeminiBrowserWorker,
+  isGeminiGenerationRequest,
   type GeminiBrowserRunOptions,
   type GeminiTurnResult,
 } from "./gemini-browser-worker";
@@ -73,6 +74,7 @@ import {
 
 export {
   GeminiBrowserWorker,
+  isGeminiGenerationRequest,
   type GeminiBrowserRunOptions,
   type GeminiTurnResult,
 };

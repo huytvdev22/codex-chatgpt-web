@@ -3,6 +3,8 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  BrowserComposerBusyError,
+  BrowserIdleTimeoutError,
   startLauncherBrowserTurn,
   WebProviderAdapter,
   WebTurnEngine,
@@ -2008,5 +2010,133 @@ describe("WebTurnEngine & WebProviderAdapter Contract Tests", () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  test("31. WebTurnEngine phát { type: 'heartbeat' } sang bridge và tự phục hồi 1 lần an toàn khi gặp awaiting_start timeout hoặc composer busy", async () => {
+    const events: AdapterEvent[] = [];
+    const seenReloadFlags: boolean[] = [];
+    let execCount = 0;
+
+    const engine = new WebTurnEngine({
+      id: "gemini",
+      assistantName: "Gemini",
+      logPrefix: "gemini-adapter",
+      policies: {
+        manageLauncherLeaseInEngine: false,
+      },
+      conversation: {
+        resolveConversationKey: () => `idle-recover-${Date.now()}`,
+        resolveState: () => ({
+          existingConversationId: "conv-recover-1",
+          isNewConversation: false,
+        }),
+      },
+      browser: {
+        launcherProviderId: "gemini",
+        executeTurn: async ({ heartbeat, forceReloadConversation }) => {
+          execCount += 1;
+          seenReloadFlags.push(Boolean(forceReloadConversation));
+          await heartbeat?.();
+          if (execCount === 1) {
+            throw new BrowserIdleTimeoutError(45_000, {
+              phase: "awaiting_start",
+              isGenerating: false,
+              hasNewResponse: false,
+              observedTextLength: 0,
+            });
+          }
+          return {
+            rawResponse: "````markdown\n<webResponse>\nRecovered OK\n</webResponse>\n````",
+            conversationId: "conv-recover-1",
+          };
+        },
+      },
+    });
+
+    await engine.runTurn(
+      createParsedRequest([{ role: "user", content: "hi" }]),
+      { headers: new Headers() },
+      ev => events.push(ev),
+    );
+
+    expect(execCount).toBe(2);
+    expect(seenReloadFlags).toEqual([false, true]);
+    expect(events.filter(ev => ev.type === "heartbeat").length).toBeGreaterThanOrEqual(2);
+    expect(events.some(ev => ev.type === "error")).toBe(false);
+    expect(
+      events.some(ev => ev.type === "text_delta" && ev.text.includes("Recovered OK")),
+    ).toBe(true);
+
+    // Phương án A: KHÔNG tự retry khi hasNewResponse=true để tránh gửi đúp tin nhắn
+    let noRetryExecCount = 0;
+    const noRetryEngine = new WebTurnEngine({
+      id: "gemini",
+      assistantName: "Gemini",
+      logPrefix: "gemini-adapter",
+      policies: {
+        manageLauncherLeaseInEngine: false,
+      },
+      conversation: {
+        resolveConversationKey: () => `idle-noretry-${Date.now()}`,
+      },
+      browser: {
+        launcherProviderId: "gemini",
+        executeTurn: async () => {
+          noRetryExecCount += 1;
+          throw new BrowserIdleTimeoutError(180_000, {
+            phase: "generating_stall",
+            isGenerating: true,
+            hasNewResponse: true,
+            observedTextLength: 0,
+          });
+        },
+      },
+    });
+
+    await expect(
+      noRetryEngine.runTurn(
+        createParsedRequest([{ role: "user", content: "hi" }]),
+        { headers: new Headers() },
+        () => {},
+      ),
+    ).rejects.toBeInstanceOf(BrowserIdleTimeoutError);
+    expect(noRetryExecCount).toBe(1);
+
+    // BrowserComposerBusyError cũng được tự phục hồi 1 lần an toàn
+    let busyExecCount = 0;
+    const busyEngine = new WebTurnEngine({
+      id: "gemini",
+      assistantName: "Gemini",
+      logPrefix: "gemini-adapter",
+      policies: {
+        manageLauncherLeaseInEngine: false,
+      },
+      conversation: {
+        resolveConversationKey: () => `busy-recover-${Date.now()}`,
+      },
+      browser: {
+        launcherProviderId: "gemini",
+        executeTurn: async () => {
+          busyExecCount += 1;
+          if (busyExecCount === 1) {
+            throw new BrowserComposerBusyError("[Gemini] Composer vẫn đang bận");
+          }
+          return {
+            rawResponse: "````markdown\n<webResponse>\nBusy Recovered\n</webResponse>\n````",
+          };
+        },
+      },
+    });
+
+    const busyEvents: AdapterEvent[] = [];
+    await busyEngine.runTurn(
+      createParsedRequest([{ role: "user", content: "hi" }]),
+      { headers: new Headers() },
+      ev => busyEvents.push(ev),
+    );
+    expect(busyExecCount).toBe(2);
+    expect(
+      busyEvents.some(ev => ev.type === "text_delta" && ev.text.includes("Busy Recovered")),
+    ).toBe(true);
   });
 });

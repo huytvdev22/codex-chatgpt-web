@@ -6,7 +6,10 @@ import {
   webHtmlToMarkdown,
   type SemanticMarkdownBlock,
 } from "../web/protocol";
-import type { BaseBrowserRunOptions } from "../web/browser";
+import type {
+  BaseBrowserRunOptions,
+  BrowserObservation,
+} from "../web/browser";
 
 /**
  * Chuyển đổi cây HTML của tin nhắn sang chuỗi Markdown chuẩn hóa (preset riêng cho Microsoft 365 Copilot).
@@ -64,16 +67,15 @@ export interface M365ResponseDomStatus {
   lightweight?: boolean;
   lightweightTextLength?: number;
   hasCodeBlocks?: boolean;
+  isThinking?: boolean;
+  thinkingActivitySignature?: string;
 }
 
 export interface M365CaptureStatusOptions {
   lightweightWhileGenerating?: boolean;
 }
 
-export interface M365ResponseObservation {
-  text: string;
-  isGenerating: boolean;
-  isCompleted: boolean;
+export interface M365ResponseObservation extends BrowserObservation {
   activityKey: string;
   status: M365ResponseDomStatus;
   blocks: SemanticMarkdownBlock[];
@@ -725,13 +727,27 @@ export class M365DomObserver {
         "đang tổng hợp",
       ];
 
+      const statusSnippets: string[] = [];
       const filteredBlocks = rawBlocks.filter(b => {
         const t = b.text.trim().toLowerCase();
         const isStatus = allStatusPhrases.some(
           sp => t.startsWith(sp) && t.length < sp.length + 35,
         );
+        if (isStatus && b.text.trim()) {
+          statusSnippets.push(b.text.trim().replace(/\s+/g, " "));
+        }
         return (b.text.length > 0 && !isStatus) || b.tag === "hr";
       });
+      const combinedThinkingText = statusSnippets.join(" | ");
+      let thinkingHash = 0x811c9dc5;
+      for (let i = 0; i < combinedThinkingText.length; i += 1) {
+        thinkingHash ^= combinedThinkingText.charCodeAt(i);
+        thinkingHash = Math.imul(thinkingHash, 0x01000193);
+      }
+      const thinkingActivitySignature = combinedThinkingText
+        ? `${combinedThinkingText.length}:${(thinkingHash >>> 0).toString(16)}`
+        : "";
+      const isThinking = Boolean(isGenerating && statusSnippets.length > 0);
 
       const signatureOccurrences = new Map<string, number>();
       const blocks = filteredBlocks.map((b, idx) => {
@@ -764,6 +780,8 @@ export class M365DomObserver {
         fastPathRawText,
         isInputActionsIdle,
         hasCodeBlocks: liveCodeBlocks.length > 0,
+        isThinking,
+        thinkingActivitySignature,
       };
     }, {
       before: beforeState,
@@ -795,10 +813,18 @@ export class M365DomObserver {
       ? responseState.lastFastPathText
       : responseState.lastBlocks.map(block => block.text).join("\n");
 
+    const observedLen =
+      text.length || status.lightweightTextLength || 0;
+    const isThinking = Boolean(status.isGenerating && status.isThinking);
+    const thoughtSignature = status.thinkingActivitySignature || "";
+
     return {
       text,
       isGenerating: status.isGenerating,
       isCompleted: !status.isGenerating && status.hasContent,
+      hasNewResponse: status.isNew,
+      observedTextLength: observedLen,
+      isThinking,
       activityKey: [
         status.isGenerating,
         status.lightweight === true ? status.lightweightTextLength ?? 0 : "",
@@ -807,6 +833,7 @@ export class M365DomObserver {
         responseState.lastBlocks
           .map(block => `${block.key}:${block.text.length}`)
           .join("|"),
+        ...(thoughtSignature ? [`thought:${thoughtSignature}`] : []),
       ].join(":"),
       status,
       blocks: responseState.lastBlocks,

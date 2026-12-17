@@ -1,5 +1,8 @@
 import type { Page } from "playwright-core";
-import type { BrowserObservation } from "../web/browser";
+import type {
+  BrowserGenerationNetworkState,
+  BrowserObservation,
+} from "../web/browser";
 import { webHtmlToMarkdown } from "../web/protocol";
 import { isClaudeAuthUrl } from "./conversation-url";
 import { CLAUDE_SELECTORS } from "./selectors";
@@ -306,6 +309,7 @@ export class ClaudeDomObserver {
     baseline: ClaudeResponseBaseline,
     status: ClaudeDomStatus,
     networkInFlight = false,
+    networkState?: BrowserGenerationNetworkState,
   ): ClaudeResponseObservation {
     if (status.hasCloudflareChallenge) {
       throw new Error(
@@ -390,6 +394,11 @@ export class ClaudeDomObserver {
       state.stableCycles >= 4;
 
     const observedLen = normalizedText.length || status.lightweightLength || 0;
+    const isThinking = Boolean(
+      effectiveGenerating &&
+        (status.turnStatusText.length > 0 ||
+          (observedLen === 0 && status.isStreamingAttr)),
+    );
 
     return {
       text: normalizedText,
@@ -398,12 +407,19 @@ export class ClaudeDomObserver {
         completedWithCopy ||
         completedByStability ||
         completedWithCopyDespitePersistentStream,
+      hasNewResponse: status.hasNewResponse,
+      observedTextLength: observedLen,
+      isThinking,
       hasCopyControl: status.hasCopyControl,
       networkInFlight,
+      ...(networkState !== undefined ? { networkState } : {}),
       timedOut: false,
       activityKey: [
         status.hasNewResponse ? "has-response" : "waiting-response",
         effectiveGenerating,
+        ...(networkState && networkState !== "unknown"
+          ? [`net:${networkState}`]
+          : []),
         status.isStreamingAttr,
         status.hasCopyControl,
         status.turnStatusText,

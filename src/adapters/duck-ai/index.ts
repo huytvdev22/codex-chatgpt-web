@@ -43,6 +43,7 @@ import {
   clampDuckAiPromptLength,
   DUCK_AI_COMPOSER_SAFE_MAX_CHARS,
   DuckAiBrowserWorker,
+  isDuckAiGenerationRequest,
   type DuckAiBrowserRunOptions,
   type DuckAiTurnResult,
 } from "./duck-ai-browser-worker";
@@ -83,6 +84,7 @@ export {
   clampDuckAiPromptLength,
   DUCK_AI_COMPOSER_SAFE_MAX_CHARS,
   DuckAiBrowserWorker,
+  isDuckAiGenerationRequest,
   type DuckAiBrowserRunOptions,
   type DuckAiTurnResult,
 };

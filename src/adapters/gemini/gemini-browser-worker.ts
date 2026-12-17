@@ -4,6 +4,7 @@ import {
   BaseWebBrowserWorker,
   BrowserHardTimeoutError,
   BrowserIdleTimeoutError,
+  GenerationNetworkTracker,
   type BaseBrowserRunOptions,
   type BaseBrowserTurnResult,
   type BrowserCompletionContext,
@@ -17,7 +18,6 @@ import {
   geminiHumanDriver,
   insertGeminiPrompt,
   submitGeminiPrompt,
-  waitForGeminiComposerIdle,
   waitForVisibleGeminiComposer,
 } from "./composer-input";
 import {
@@ -64,10 +64,19 @@ export interface GeminiTurnResult extends BaseBrowserTurnResult {
   conversationId?: string;
 }
 
+const GEMINI_STALL_FINISHED_NETWORK_MS = 45_000;
 const GEMINI_STALL_NO_ACTIVITY_MS = 120_000;
 const GEMINI_STALL_ACTIVE_MS = 180_000;
 const GEMINI_STALL_DEEP_THINKING_MS = 300_000;
+const GEMINI_STALL_IN_FLIGHT_DEEP_THINKING_MS = 360_000;
 const GEMINI_LONG_PROMPT_THRESHOLD_CHARS = 8_000;
+
+export function isGeminiGenerationRequest(url: string, method: string): boolean {
+  if (method.toUpperCase() !== "POST") return false;
+  return /BardFrontendService\/StreamGenerate|\/StreamGenerate(?:\?|$)/i.test(
+    url,
+  );
+}
 const GEMINI_REUSED_COOLDOWN_MAX_ENTRIES = 200;
 const GEMINI_REUSED_SHORT_COOLDOWN_MS: readonly [number, number] = [1_200, 2_000];
 const GEMINI_REUSED_LONG_COOLDOWN_MS: readonly [number, number] = [2_000, 3_200];
@@ -86,6 +95,7 @@ export class GeminiBrowserWorker extends BaseWebBrowserWorker<
   protected readonly logPrefix = "gemini-worker";
   protected readonly defaultHardTimeoutMs = 20 * 60_000;
   protected readonly defaultIdleTimeoutMs = 180_000;
+  protected readonly defaultNoStartTimeoutMs = 45_000;
   protected readonly defaultPollingIntervalMs = 250;
   protected readonly defaultHeartbeatIntervalMs = 10_000;
 
@@ -93,6 +103,9 @@ export class GeminiBrowserWorker extends BaseWebBrowserWorker<
   private readonly clipboardSalvage = new GeminiClipboardSalvage();
   private readonly capabilityPicker = new GeminiCapabilityPicker();
   private readonly attachments = new GeminiAttachments();
+  private readonly networkTracker = new GenerationNetworkTracker(
+    isGeminiGenerationRequest,
+  );
   private readonly runtimeStates = new WeakMap<
     Page,
     GeminiObserverRuntimeState
@@ -108,12 +121,14 @@ export class GeminiBrowserWorker extends BaseWebBrowserWorker<
   ): Promise<void> {
     this.extractionSources.delete(page);
     this.runtimeStates.set(page, this.domObserver.createRuntimeState());
+    this.networkTracker.attach(page);
   }
 
   protected override async cleanupTurnState(
     page: Page,
     _options: GeminiBrowserRunOptions,
   ): Promise<void> {
+    this.networkTracker.cleanup(page);
     this.runtimeStates.delete(page);
     this.extractionSources.delete(page);
   }
@@ -254,7 +269,9 @@ export class GeminiBrowserWorker extends BaseWebBrowserWorker<
     await dismissGeminiDiscoveryDialogIfVisible(page, options.signal);
 
     await measure("clipboardSetupMs", () => this.clipboardSalvage.setupHook(page));
-    await measure("composerIdleMs", () => this.waitForComposerIdle(page));
+    await measure("composerIdleMs", () =>
+      this.waitForComposerIdle(page, options.signal),
+    );
 
     if (options.retain === false && options.isNewConversation) {
       await this.capabilityPicker
@@ -345,6 +362,10 @@ export class GeminiBrowserWorker extends BaseWebBrowserWorker<
       await submitGeminiPrompt(page, {
         logPrefix: this.logPrefix,
         signal: options.signal,
+        onBeforeSubmit: () => this.networkTracker.reset(page),
+        isNetworkSubmitted: () =>
+          this.networkTracker.hasInFlight(page) ||
+          this.networkTracker.hasSeenRequest(page),
       });
     } catch (error) {
       if (!options.signal?.aborted) {
@@ -379,14 +400,16 @@ export class GeminiBrowserWorker extends BaseWebBrowserWorker<
   protected override shouldEnforceIdleTimeout(
     observation: GeminiResponseObservation,
   ): boolean {
-    return !observation.isGenerating;
+    return !observation.isGenerating && !observation.networkInFlight;
   }
 
   protected override resolveGeneratingStallTimeoutMs(
     observation: GeminiResponseObservation,
     options?: GeminiBrowserRunOptions,
   ): number | undefined {
-    if (!observation.isGenerating) return undefined;
+    if (!observation.isGenerating && !observation.networkInFlight) {
+      return undefined;
+    }
     const hasAnswerText =
       observation.text.trim().length > 0 ||
       (observation.observedTextLength ?? 0) > 0;
@@ -396,8 +419,21 @@ export class GeminiBrowserWorker extends BaseWebBrowserWorker<
       (options?.prompt?.length ?? 0) >= GEMINI_LONG_PROMPT_THRESHOLD_CHARS;
     const isThinking = observation.isThinking === true;
 
+    // HTTP stream generate đã kết thúc/đứt nhưng nút Stop vẫn kẹt trên UI → fail sớm & cứu DOM.
+    if (observation.networkState === "finished") {
+      return GEMINI_STALL_FINISHED_NETWORK_MS;
+    }
+
     let stallTimeoutMs = GEMINI_STALL_NO_ACTIVITY_MS;
-    if (!hasAnswerText && (isHighReasoning || (isThinking && isLongPrompt))) {
+    if (observation.networkState === "in_flight") {
+      if (!hasAnswerText && (isHighReasoning || (isThinking && isLongPrompt))) {
+        stallTimeoutMs = GEMINI_STALL_IN_FLIGHT_DEEP_THINKING_MS;
+      } else if (!hasAnswerText && (isThinking || isLongPrompt)) {
+        stallTimeoutMs = GEMINI_STALL_DEEP_THINKING_MS;
+      } else {
+        stallTimeoutMs = GEMINI_STALL_ACTIVE_MS;
+      }
+    } else if (!hasAnswerText && (isHighReasoning || (isThinking && isLongPrompt))) {
       stallTimeoutMs = GEMINI_STALL_DEEP_THINKING_MS;
     } else if (hasAnswerText || isThinking || isLongPrompt) {
       stallTimeoutMs = GEMINI_STALL_ACTIVE_MS;
@@ -411,6 +447,35 @@ export class GeminiBrowserWorker extends BaseWebBrowserWorker<
       return options.idleTimeoutMs;
     }
     return stallTimeoutMs;
+  }
+
+  protected override async captureFinalObservationOnTimeout(
+    page: Page,
+    baseline: GeminiResponseBaseline,
+    lastObservation: GeminiResponseObservation | undefined,
+  ): Promise<GeminiResponseObservation | undefined> {
+    if (lastObservation?.text.trim()) return undefined;
+    const hasPotentialContent =
+      !lastObservation ||
+      (lastObservation.observedTextLength ?? 0) > 0 ||
+      lastObservation.hasNewResponse === true;
+    if (!hasPotentialContent) return undefined;
+    if (typeof (page as { evaluate?: unknown }).evaluate !== "function") {
+      return undefined;
+    }
+    const status = await this.domObserver.captureStatus(page, baseline, {
+      captureFullWhileGenerating: true,
+    });
+    const state = this.getRuntimeState(page);
+    const snapshot = this.networkTracker.getSnapshot(page);
+    return this.domObserver.applyStatus(
+      state,
+      baseline,
+      status,
+      snapshot.seenGenerationRequest
+        ? { inFlight: snapshot.inFlight, state: snapshot.state }
+        : undefined,
+    );
   }
 
   protected override onWaitTimeout(
@@ -454,7 +519,15 @@ export class GeminiBrowserWorker extends BaseWebBrowserWorker<
       throw new Error("Gemini observeResponse missing captured status");
     }
     state.pendingStatus = null;
-    return this.domObserver.applyStatus(state, baseline, pending);
+    const snapshot = this.networkTracker.getSnapshot(page);
+    return this.domObserver.applyStatus(
+      state,
+      baseline,
+      pending,
+      snapshot.seenGenerationRequest
+        ? { inFlight: snapshot.inFlight, state: snapshot.state }
+        : undefined,
+    );
   }
 
   protected override async extractCompletedResponse(
@@ -723,7 +796,17 @@ export class GeminiBrowserWorker extends BaseWebBrowserWorker<
     await waitForVisibleGeminiComposer(page, timeoutMs, this.logPrefix, signal);
   }
 
-  private async waitForComposerIdle(page: Page): Promise<void> {
-    await waitForGeminiComposerIdle(page);
+  private async waitForComposerIdle(
+    page: Page,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    await this.ensureComposerIdle(page, {
+      isBusy: async () =>
+        Boolean(
+          await this.findVisibleLocator(page, GEMINI_SELECTORS.stopButton),
+        ),
+      signal,
+      providerLabel: "Gemini",
+    });
   }
 }

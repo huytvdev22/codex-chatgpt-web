@@ -85,7 +85,8 @@ export class M365BrowserWorker extends BaseWebBrowserWorker<
 > {
   protected readonly logPrefix = "m365-worker";
   protected readonly defaultHardTimeoutMs = 20 * 60_000;
-  protected readonly defaultIdleTimeoutMs = 30_000;
+  protected readonly defaultIdleTimeoutMs = 90_000;
+  protected readonly defaultNoStartTimeoutMs = 45_000;
   protected readonly defaultPollingIntervalMs = 250;
   protected readonly defaultHeartbeatIntervalMs = 10_000;
   private readonly authSettleTimeoutMs: number;
@@ -234,6 +235,57 @@ export class M365BrowserWorker extends BaseWebBrowserWorker<
   ): boolean {
     // Không ngắt idle timeout trong lúc Copilot Web vẫn đang hiển thị trạng thái generating.
     return !observation.isGenerating;
+  }
+
+  protected override resolveGeneratingStallTimeoutMs(
+    observation: M365ResponseObservation,
+    options?: M365BrowserRunOptions,
+  ): number | undefined {
+    if (!observation.isGenerating) return undefined;
+    const hasAnswerText =
+      observation.text.trim().length > 0 ||
+      (observation.observedTextLength ?? 0) > 0;
+    const isThinking = observation.isThinking === true;
+    const isLongPrompt = (options?.prompt?.length ?? 0) >= 8_000;
+    const stallTimeoutMs =
+      hasAnswerText || isThinking || isLongPrompt ? 180_000 : 120_000;
+
+    if (
+      typeof options?.idleTimeoutMs === "number" &&
+      Number.isFinite(options.idleTimeoutMs) &&
+      options.idleTimeoutMs > stallTimeoutMs
+    ) {
+      return options.idleTimeoutMs;
+    }
+    return stallTimeoutMs;
+  }
+
+  protected override async captureFinalObservationOnTimeout(
+    page: Page,
+    baseline: M365ResponseBaseline,
+    lastObservation: M365ResponseObservation | undefined,
+    options: M365BrowserRunOptions,
+  ): Promise<M365ResponseObservation | undefined> {
+    if (lastObservation?.text.trim()) return undefined;
+    const hasPotentialContent =
+      !lastObservation ||
+      (lastObservation.observedTextLength ?? 0) > 0 ||
+      lastObservation.status.hasContent ||
+      lastObservation.status.isNew;
+    if (!hasPotentialContent) return undefined;
+    if (typeof (page as { evaluate?: unknown }).evaluate !== "function") {
+      return undefined;
+    }
+    const responseState = this.getResponseRuntimeState(page);
+    const fullStatus = await this.domObserver.captureStatus(page, baseline, {
+      lightweightWhileGenerating: false,
+    });
+    return await this.domObserver.applyStatus(
+      page,
+      responseState,
+      fullStatus,
+      options,
+    );
   }
 
   protected override onWaitTimeout(

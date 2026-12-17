@@ -1,6 +1,9 @@
 import type { Page } from "playwright-core";
 import { webHtmlToMarkdown } from "../web/protocol";
-import type { BrowserObservation } from "../web/browser";
+import type {
+  BrowserGenerationNetworkState,
+  BrowserObservation,
+} from "../web/browser";
 import { CHATGPT_SELECTORS } from "./selectors";
 
 export function normalizeCopiedChatGptSnippet(raw: string): string {
@@ -40,6 +43,8 @@ export interface ChatGptDomStatus {
   rawText: string;
   singleCodeBlockText: string | null;
   lightweightLength?: number;
+  isThinking?: boolean;
+  thoughtActivitySignature?: string;
   detectedWebError?: string;
 }
 
@@ -175,7 +180,62 @@ export class ChatGptDomObserver {
           }
         }
 
+        const hashText = (input: string): string => {
+          let hash = 0x811c9dc5;
+          for (let i = 0; i < input.length; i += 1) {
+            hash ^= input.charCodeAt(i);
+            hash = Math.imul(hash, 0x01000193);
+          }
+          return (hash >>> 0).toString(16);
+        };
+
+        const collectThinkingMetrics = (
+          root: ParentNode,
+          excludedMessage?: HTMLElement | null,
+        ): { combinedText: string; hasVisibleNode: boolean } => {
+          const seen = new Set<string>();
+          const parts: string[] = [];
+          let hasVisibleNode = false;
+          for (const node of root.querySelectorAll<HTMLElement>(
+            selectors.thinkingActivity,
+          )) {
+            if (excludedMessage && excludedMessage.contains(node)) continue;
+            if (isElementVisible(node)) {
+              hasVisibleNode = true;
+            }
+            const normalized = (
+              node.textContent ||
+              node.getAttribute("aria-label") ||
+              ""
+            )
+              .replace(/\s+/g, " ")
+              .trim();
+            if (normalized && !seen.has(normalized)) {
+              seen.add(normalized);
+              parts.push(normalized);
+            }
+          }
+          return {
+            combinedText: parts.join(" | "),
+            hasVisibleNode,
+          };
+        };
+
         if (!latestMessage) {
+          let isThinking = false;
+          let thoughtActivitySignature = "";
+          if (isGenerating) {
+            const turns = Array.from(
+              document.querySelectorAll<HTMLElement>(selectors.turnContainer),
+            );
+            const scope: ParentNode = turns[turns.length - 1] || document;
+            const thinking = collectThinkingMetrics(scope);
+            thoughtActivitySignature = thinking.combinedText
+              ? `${thinking.combinedText.length}:${hashText(thinking.combinedText)}`
+              : "";
+            isThinking =
+              thinking.hasVisibleNode || thinking.combinedText.length > 0;
+          }
           return {
             isGenerating,
             hasNewResponse: false,
@@ -184,6 +244,8 @@ export class ChatGptDomObserver {
             rawText: "",
             singleCodeBlockText: null,
             lightweightLength: 0,
+            isThinking,
+            thoughtActivitySignature,
             detectedWebError,
           };
         }
@@ -208,6 +270,18 @@ export class ChatGptDomObserver {
         );
 
         const lightweightLength = (latestMessage.textContent || "").trim().length;
+        const thinking = turnWrapper
+          ? collectThinkingMetrics(turnWrapper, latestMessage)
+          : { combinedText: "", hasVisibleNode: false };
+        const thoughtActivitySignature = thinking.combinedText
+          ? `${thinking.combinedText.length}:${hashText(thinking.combinedText)}`
+          : "";
+        const isThinking = Boolean(
+          isGenerating &&
+            (thinking.hasVisibleNode ||
+              (lightweightLength === 0 && thinking.combinedText.length > 0)),
+        );
+
         if (isGenerating && turnState !== "complete" && !captureFullWhileGenerating) {
           return {
             isGenerating: true,
@@ -219,6 +293,8 @@ export class ChatGptDomObserver {
             rawText: "",
             singleCodeBlockText: null,
             lightweightLength,
+            isThinking,
+            thoughtActivitySignature,
             detectedWebError,
           };
         }
@@ -266,6 +342,8 @@ export class ChatGptDomObserver {
           rawText,
           singleCodeBlockText,
           lightweightLength,
+          isThinking,
+          thoughtActivitySignature,
           detectedWebError,
         };
       },
@@ -284,6 +362,7 @@ export class ChatGptDomObserver {
     baseline: ChatGptResponseBaseline,
     status: ChatGptDomStatus,
     networkInFlight = false,
+    networkState?: BrowserGenerationNetworkState,
   ): ChatGptResponseObservation {
     if (
       status.detectedWebError &&
@@ -358,15 +437,21 @@ export class ChatGptDomObserver {
       baseline.stableCount >= (baseline.hasSeenGenerating ? 4 : 8);
 
     const observedLen = normalizedText.length || status.lightweightLength || 0;
+    const isThinking = Boolean(effectiveGenerating && status.isThinking);
+    const thoughtSignature = status.thoughtActivitySignature || "";
 
     return {
       text: normalizedText,
       isGenerating: effectiveGenerating,
       isCompleted:
         completedWithTurnState || completedWithCopy || completedByStability,
+      hasNewResponse: status.hasNewResponse,
+      observedTextLength: observedLen,
+      isThinking,
       responseId: status.responseId,
       hasCopyControl: status.hasCopyControl,
       networkInFlight,
+      ...(networkState !== undefined ? { networkState } : {}),
       timedOut: false,
       activityKey: [
         status.responseId ||
@@ -374,9 +459,13 @@ export class ChatGptDomObserver {
             ? "new-response-without-id"
             : "no-new-response"),
         effectiveGenerating,
+        ...(networkState && networkState !== "unknown"
+          ? [`net:${networkState}`]
+          : []),
         status.turnState || "unknown",
         status.hasCopyControl,
         observedLen,
+        ...(thoughtSignature ? [`thought:${thoughtSignature}`] : []),
       ].join(":"),
     };
   }

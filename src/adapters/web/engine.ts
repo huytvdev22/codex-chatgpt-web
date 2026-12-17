@@ -34,6 +34,10 @@ import {
   usageSettingsStore,
   type ProviderReportedTokens,
 } from "../../usage";
+import {
+  BrowserComposerBusyError,
+  BrowserIdleTimeoutError,
+} from "./browser/base-browser-worker";
 import { buildWebConversationKey } from "./conversation/conversation-key";
 import type { NormalizedImageAttachment } from "./normalization/canonical-types";
 import { compileWebPrompt } from "./compile-prompt";
@@ -515,6 +519,8 @@ export class WebTurnEngine {
       let forceNewConversation = initialProfile.switchedFromStickyOrActive;
       const attemptedProfileIds = new Set<string>();
       const refreshedProfileIds = new Set<string>();
+      let idleTimeoutRecoveryCount = 0;
+      let forceReloadAfterRecovery = false;
       if (currentProfileId) {
         attemptedProfileIds.add(currentProfileId);
       }
@@ -791,7 +797,16 @@ export class WebTurnEngine {
       let retryNextProfileId: string | undefined;
       let retryFailoverReason: "quota" | "auth" | undefined;
       let retrySameProfileAfterRefresh = false;
+      let retryAfterIdleTimeout = false;
       let isAuthFailure = false;
+      const forceReloadThisAttempt = forceReloadAfterRecovery;
+      forceReloadAfterRecovery = false;
+      const turnHeartbeat = async (): Promise<void> => {
+        if (!turnRegistration.signal.aborted) {
+          trackedEmit({ type: "heartbeat" });
+        }
+        await acquired.heartbeat?.();
+      };
       try {
         const configuredMaxRetries = this.definition.policies?.maxFormatRetries;
         const maxRetries =
@@ -842,9 +857,10 @@ export class WebTurnEngine {
               try {
                 const isFirstExternalAttempt = isInitialRound && attempt === 0;
                 const forceReloadConversation =
-                  isRetry &&
-                  previousErrorCode === "CANNED_REFUSAL" &&
-                  this.definition.policies?.reloadConversationOnCannedRefusal === true;
+                  forceReloadThisAttempt ||
+                  (isRetry &&
+                    previousErrorCode === "CANNED_REFUSAL" &&
+                    this.definition.policies?.reloadConversationOnCannedRefusal === true);
                 const effectiveIsNewConversation = isFirstExternalAttempt
                   ? isNewConversation
                   : false;
@@ -887,7 +903,7 @@ export class WebTurnEngine {
                   retain: retainTurn,
                   attachments,
                   turnTraceId,
-                  heartbeat: acquired.heartbeat,
+                  heartbeat: turnHeartbeat,
                 });
                 originalMessageSubmitted = true;
                 rawWebResponseForTrace = result.rawResponse;
@@ -1580,6 +1596,24 @@ export class WebTurnEngine {
           }
 
           if (!retryNextProfileId) {
+            retryAfterIdleTimeout = this.tryScheduleIdleTimeoutRecovery({
+              error,
+              aborted: turnRegistration.signal.aborted,
+              hasEmittedOutput,
+              recoveriesUsed: idleTimeoutRecoveryCount,
+              profileId: currentProfileId,
+              traceId: turnTraceId,
+              traceFilePath: traceSession?.getFilePath(),
+              conversationId: activeConversationId,
+              attempt: failoverAttempt + 1,
+            });
+            if (retryAfterIdleTimeout) {
+              idleTimeoutRecoveryCount += 1;
+              forceReloadAfterRecovery = true;
+            }
+          }
+
+          if (!retryNextProfileId && !retryAfterIdleTimeout) {
             if (this.definition.policies?.emitErrorEventOnFailure ?? true) {
               const prefix = this.definition.policies?.errorMessagePrefix;
               emit({
@@ -1603,7 +1637,8 @@ export class WebTurnEngine {
         const prewarmProfileId =
           finalStatus === "completed" &&
           !retrySameProfileAfterRefresh &&
-          !retryNextProfileId
+          !retryNextProfileId &&
+          !retryAfterIdleTimeout
             ? this.failoverCoordinator.peekNextPrewarmProfile({
                 providerId: this.definition.id,
                 modelId: parsed.modelId,
@@ -1621,7 +1656,9 @@ export class WebTurnEngine {
           parsed,
           hasPriorAssistantReply,
           hasToolResults,
-          ...(retrySameProfileAfterRefresh || retryNextProfileId ? { retainOverride: false } : {}),
+          ...(retrySameProfileAfterRefresh || retryNextProfileId || retryAfterIdleTimeout
+            ? { retainOverride: false }
+            : {}),
           ...(isAuthFailure ? { authenticationRequired: true } : {}),
           ...(prewarmProfileId ? { prewarmProfileId } : {}),
           abortSignal: turnRegistration.signal,
@@ -1629,7 +1666,7 @@ export class WebTurnEngine {
         });
       }
 
-      if (retrySameProfileAfterRefresh) {
+      if (retrySameProfileAfterRefresh || retryAfterIdleTimeout) {
         continue;
       }
       if (retryNextProfileId) {
@@ -1713,6 +1750,8 @@ export class WebTurnEngine {
       let forceNewConversation = initialProfile.switchedFromStickyOrActive;
       const attemptedProfileIds = new Set<string>();
       const refreshedProfileIds = new Set<string>();
+      let idleTimeoutRecoveryCount = 0;
+      let forceReloadAfterRecovery = false;
       if (currentProfileId) {
         attemptedProfileIds.add(currentProfileId);
       }
@@ -1834,8 +1873,11 @@ export class WebTurnEngine {
         let retryNextProfileId: string | undefined;
         let retryFailoverReason: "quota" | "auth" | undefined;
         let retrySameProfileAfterRefresh = false;
+        let retryAfterIdleTimeout = false;
         let isAuthFailure = false;
         let traceError: unknown;
+        const forceReloadThisAttempt = forceReloadAfterRecovery;
+        forceReloadAfterRecovery = false;
         try {
           traceSession?.recordAttemptPrompt({
             attempt: failoverAttempt + 1,
@@ -1852,7 +1894,11 @@ export class WebTurnEngine {
             reasoningEffort: request.reasoning,
             conversationKey,
             existingConversationId: activeConversationId,
-            launcherReused: forceNewConversation ? false : acquired.launcherReused,
+            launcherReused:
+              forceNewConversation || forceReloadThisAttempt
+                ? false
+                : acquired.launcherReused,
+            ...(forceReloadThisAttempt ? { forceReloadConversation: true } : {}),
             isNewConversation,
             retain: true,
             attachments,
@@ -1958,6 +2004,23 @@ export class WebTurnEngine {
               retryFailoverReason = failoverOutcome.reason;
             }
             if (!retryNextProfileId) {
+              retryAfterIdleTimeout = this.tryScheduleIdleTimeoutRecovery({
+                error,
+                aborted: turnRegistration.signal.aborted,
+                hasEmittedOutput: false,
+                recoveriesUsed: idleTimeoutRecoveryCount,
+                profileId: currentProfileId,
+                traceId: turnTraceId,
+                traceFilePath: traceSession?.getFilePath(),
+                conversationId: activeConversationId,
+                attempt: failoverAttempt + 1,
+              });
+              if (retryAfterIdleTimeout) {
+                idleTimeoutRecoveryCount += 1;
+                forceReloadAfterRecovery = true;
+              }
+            }
+            if (!retryNextProfileId && !retryAfterIdleTimeout) {
               if (!turnRegistration.signal.aborted) {
                 this.diagnostics.recordRuntimeError(error, {
                   providerId: this.definition.id,
@@ -1977,7 +2040,8 @@ export class WebTurnEngine {
           const prewarmProfileId =
             finalStatus === "completed" &&
             !retrySameProfileAfterRefresh &&
-            !retryNextProfileId
+            !retryNextProfileId &&
+            !retryAfterIdleTimeout
               ? this.failoverCoordinator.peekNextPrewarmProfile({
                   providerId: this.definition.id,
                   modelId: request.modelId,
@@ -1995,7 +2059,9 @@ export class WebTurnEngine {
             parsed: syntheticParsed,
             hasPriorAssistantReply: !isNewConversation,
             hasToolResults: false,
-            ...(retrySameProfileAfterRefresh || retryNextProfileId ? { retainOverride: false } : {}),
+            ...(retrySameProfileAfterRefresh || retryNextProfileId || retryAfterIdleTimeout
+              ? { retainOverride: false }
+              : {}),
             ...(isAuthFailure ? { authenticationRequired: true } : {}),
             ...(prewarmProfileId ? { prewarmProfileId } : {}),
             abortSignal: turnRegistration.signal,
@@ -2003,7 +2069,7 @@ export class WebTurnEngine {
           });
         }
 
-        if (retrySameProfileAfterRefresh) {
+        if (retrySameProfileAfterRefresh || retryAfterIdleTimeout) {
           continue;
         }
         if (retryNextProfileId) {
@@ -2759,6 +2825,59 @@ export class WebTurnEngine {
     } finally {
       inFlightDiscoveries.delete(this.definition.id);
     }
+  }
+
+  /**
+   * Phục hồi 1 lần an toàn (Phương án A) khi gặp `BrowserIdleTimeoutError` ở pha chưa có
+   * response mới (`phase === "awaiting_start"` hoặc `hasNewResponse === false`) hoặc
+   * `BrowserComposerBusyError` (nút Stop từ lượt cũ kẹt không tắt được), trước khi emit output.
+   */
+  private tryScheduleIdleTimeoutRecovery(params: {
+    error: unknown;
+    aborted: boolean;
+    hasEmittedOutput: boolean;
+    recoveriesUsed: number;
+    profileId?: string;
+    traceId: string;
+    traceFilePath?: string;
+    conversationId?: string;
+    attempt: number;
+  }): boolean {
+    if (params.aborted || params.hasEmittedOutput || params.recoveriesUsed >= 1) {
+      return false;
+    }
+
+    const isComposerBusy = params.error instanceof BrowserComposerBusyError;
+    const isSafeIdleTimeout =
+      params.error instanceof BrowserIdleTimeoutError &&
+      (params.error.context?.phase === "awaiting_start" ||
+        params.error.context?.hasNewResponse === false);
+
+    if (!isComposerBusy && !isSafeIdleTimeout) {
+      return false;
+    }
+
+    const rawMsg =
+      params.error instanceof Error
+        ? params.error.message
+        : String(params.error);
+    console.warn(
+      `[${this.definition.logPrefix}] Tự phục hồi 1 lần (hủy tab cũ và tải sạch lại) sau lỗi an toàn chưa có phản hồi mới: ${rawMsg}`,
+    );
+    this.diagnostics.recordRuntimeEvent({
+      providerId: this.definition.id,
+      ...(params.profileId ? { profileId: params.profileId } : {}),
+      category: "browser",
+      severity: "warn",
+      errorCode: "BROWSER_IDLE_TIMEOUT_RECOVERY",
+      errorMessage: rawMsg,
+      traceId: params.traceId,
+      traceFilePath: params.traceFilePath,
+      conversationId: params.conversationId,
+      attempt: params.attempt,
+      source: "web",
+    });
+    return true;
   }
 
   /**

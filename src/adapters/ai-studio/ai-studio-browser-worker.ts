@@ -1,8 +1,9 @@
-import type { Locator, Page, Request } from "playwright-core";
+import type { Locator, Page } from "playwright-core";
 import {
   BaseWebBrowserWorker,
   BrowserHardTimeoutError,
   BrowserIdleTimeoutError,
+  GenerationNetworkTracker,
   installInPageClipboardHook,
   releaseOsClipboardSuppression,
   type BaseBrowserRunOptions,
@@ -171,17 +172,18 @@ export function isTransientAiStudioWebError(error: unknown): boolean {
   return /permission denied|failed to generate content/i.test(message);
 }
 
-interface NetworkTracker {
-  inFlight: Set<Request>;
-  seenGenerationRequest: boolean;
-  cleanup: () => void;
-}
+const AI_STUDIO_STALL_FINISHED_NETWORK_MS = 60_000;
+const AI_STUDIO_STALL_NO_ACTIVITY_MS = 120_000;
+const AI_STUDIO_STALL_ACTIVE_MS = 180_000;
+const AI_STUDIO_STALL_DEEP_THINKING_MS = 300_000;
+const AI_STUDIO_STALL_IN_FLIGHT_DEEP_THINKING_MS = 360_000;
+const AI_STUDIO_LONG_PROMPT_THRESHOLD_CHARS = 8_000;
 
 /**
  * Playwright CDP Worker cho Google AI Studio (`aistudio.google.com`):
  * - Gắn trực tiếp vào tab Launcher qua CDP (không mở Chrome ngoài).
- * - Theo dõi HTTP `GenerateContent` in-flight qua `page.on('request')` để miễn trừ
- *   idle timeout trong pha Thinking kéo dài nhiều phút.
+ * - Theo dõi HTTP `GenerateContent` in-flight qua `GenerationNetworkTracker` để phân tầng
+ *   stall timeout an toàn trong pha Thinking kéo dài và cắt sớm khi stream đã kết thúc.
  * - Giữ nhịp thao tác tự nhiên (BotGuard settle, delay trước khi fill và submit).
  */
 export class AiStudioBrowserWorker extends BaseWebBrowserWorker<
@@ -193,16 +195,19 @@ export class AiStudioBrowserWorker extends BaseWebBrowserWorker<
   protected readonly logPrefix = "ai-studio-worker";
   protected readonly defaultHardTimeoutMs = 20 * 60_000;
   protected readonly defaultIdleTimeoutMs = 180_000;
+  protected readonly defaultNoStartTimeoutMs = 45_000;
   protected readonly defaultPollingIntervalMs = 250;
   protected readonly defaultHeartbeatIntervalMs = 10_000;
 
   private readonly domObserver = new AiStudioDomObserver();
   private readonly capabilityPicker = new AiStudioCapabilityPicker();
+  private readonly networkTracker = new GenerationNetworkTracker(
+    isAiStudioGenerationRequest,
+  );
   private readonly runtimeStates = new WeakMap<Page, AiStudioResponseRuntimeState>();
   private readonly retainedConversationIds = new WeakMap<Page, string>();
   private readonly botGuardSettledPages = new WeakSet<Page>();
   private readonly botGuardSettledAt = new WeakMap<Page, number>();
-  private readonly networkTrackers = new WeakMap<Page, NetworkTracker>();
   private readonly domTokenSnapshots = new WeakMap<
     AiStudioBrowserRunOptions,
     { beforeContextTokens?: number; afterContextTokens?: number }
@@ -380,51 +385,19 @@ export class AiStudioBrowserWorker extends BaseWebBrowserWorker<
     _options: AiStudioBrowserRunOptions,
   ): Promise<void> {
     this.runtimeStates.set(page, this.domObserver.createRuntimeState());
-    this.attachNetworkTracker(page);
+    this.networkTracker.attach(page);
   }
 
   protected override async cleanupTurnState(
     page: Page,
     _options: AiStudioBrowserRunOptions,
   ): Promise<void> {
-    this.networkTrackers.get(page)?.cleanup();
-    this.networkTrackers.delete(page);
+    this.networkTracker.cleanup(page);
     this.runtimeStates.delete(page);
   }
 
-  private attachNetworkTracker(page: Page): void {
-    this.networkTrackers.get(page)?.cleanup();
-    const inFlight = new Set<Request>();
-    const tracker: NetworkTracker = {
-      inFlight,
-      seenGenerationRequest: false,
-      cleanup: () => { },
-    };
-
-    const onRequest = (req: Request) => {
-      if (!isAiStudioGenerationRequest(req.url(), req.method())) return;
-      inFlight.add(req);
-      tracker.seenGenerationRequest = true;
-    };
-    const onDone = (req: Request) => {
-      inFlight.delete(req);
-    };
-
-    page.on("request", onRequest);
-    page.on("requestfinished", onDone);
-    page.on("requestfailed", onDone);
-    tracker.cleanup = () => {
-      page.off("request", onRequest);
-      page.off("requestfinished", onDone);
-      page.off("requestfailed", onDone);
-      inFlight.clear();
-    };
-    this.networkTrackers.set(page, tracker);
-  }
-
   private hasInFlightGeneration(page: Page): boolean {
-    const tracker = this.networkTrackers.get(page);
-    return Boolean(tracker && tracker.inFlight.size > 0);
+    return this.networkTracker.hasInFlight(page);
   }
 
   protected override async navigate(
@@ -570,7 +543,7 @@ export class AiStudioBrowserWorker extends BaseWebBrowserWorker<
       );
     }
 
-    await this.waitForComposerIdle(page);
+    await this.waitForComposerIdle(page, options.signal);
 
     const lastSettledAt = this.botGuardSettledAt.get(page);
     if (!this.botGuardSettledPages.has(page)) {
@@ -819,11 +792,8 @@ export class AiStudioBrowserWorker extends BaseWebBrowserWorker<
     const runBtn = page.locator(AI_STUDIO_DOM_SELECTORS.runOrStopButton).first();
     const composer = this.getVisibleComposerLocator(page);
 
-    const tracker = this.networkTrackers.get(page);
-    if (tracker) {
-      // Xóa mọi tín hiệu RPC trước khi bấm nút Run để tránh bỏ qua bước submit
-      tracker.seenGenerationRequest = false;
-    }
+    // Xóa mọi tín hiệu RPC trước khi bấm nút Run để tránh bỏ qua bước submit
+    this.networkTracker.reset(page);
 
     let submitted = false;
     let clickedAtLeastOnce = false;
@@ -881,13 +851,20 @@ export class AiStudioBrowserWorker extends BaseWebBrowserWorker<
       );
 
       if (
-        status.isStop ||
-        status.isRunningLive ||
-        (clickedAtLeastOnce &&
-          (this.hasInFlightGeneration(page) || Boolean(tracker?.seenGenerationRequest)))
+        clickedAtLeastOnce &&
+        (status.isStop ||
+          status.isRunningLive ||
+          this.hasInFlightGeneration(page) ||
+          this.networkTracker.hasSeenRequest(page))
       ) {
         submitted = true;
         break;
+      }
+
+      // Nếu chưa bấm Run mà nút Stop/Running vẫn hiện từ lượt cũ, tuyệt đối không thoát sớm.
+      if (!clickedAtLeastOnce && (status.isStop || status.isRunningLive)) {
+        await humanPause(page, 180, 260, options.signal);
+        continue;
       }
 
       if (clickedAtLeastOnce && status.editorLength === 0) {
@@ -901,6 +878,7 @@ export class AiStudioBrowserWorker extends BaseWebBrowserWorker<
       }
 
       if (status.hasPrimaryBtn && !status.isDisabled) {
+        this.networkTracker.reset(page);
         const submitShortcut = resolveAiStudioSubmitShortcut();
         if (attempt === 0) {
           await clickResilient(runBtn, 2_500, { signal: options.signal }).catch(async () => {
@@ -962,6 +940,79 @@ export class AiStudioBrowserWorker extends BaseWebBrowserWorker<
     observation: AiStudioResponseObservation,
   ): boolean {
     return !observation.isGenerating && !observation.networkInFlight;
+  }
+
+  protected override resolveGeneratingStallTimeoutMs(
+    observation: AiStudioResponseObservation,
+    options?: AiStudioBrowserRunOptions,
+  ): number | undefined {
+    if (!observation.isGenerating && !observation.networkInFlight) {
+      return undefined;
+    }
+    if (observation.networkState === "finished") {
+      return AI_STUDIO_STALL_FINISHED_NETWORK_MS;
+    }
+    const hasAnswerText =
+      observation.text.trim().length > 0 ||
+      (observation.observedTextLength ?? 0) > 0;
+    const isHighReasoning =
+      (options?.reasoning || "").trim().toLowerCase() === "high";
+    const isLongPrompt =
+      (options?.prompt?.length ?? 0) >= AI_STUDIO_LONG_PROMPT_THRESHOLD_CHARS;
+    const isThinking = observation.isThinking === true;
+
+    let stallTimeoutMs = AI_STUDIO_STALL_NO_ACTIVITY_MS;
+    if (observation.networkState === "in_flight") {
+      if (!hasAnswerText && (isHighReasoning || (isThinking && isLongPrompt))) {
+        stallTimeoutMs = AI_STUDIO_STALL_IN_FLIGHT_DEEP_THINKING_MS;
+      } else if (!hasAnswerText && (isThinking || isLongPrompt)) {
+        stallTimeoutMs = AI_STUDIO_STALL_DEEP_THINKING_MS;
+      } else {
+        stallTimeoutMs = AI_STUDIO_STALL_ACTIVE_MS;
+      }
+    } else if (!hasAnswerText && (isHighReasoning || (isThinking && isLongPrompt))) {
+      stallTimeoutMs = AI_STUDIO_STALL_DEEP_THINKING_MS;
+    } else if (hasAnswerText || isThinking || isLongPrompt) {
+      stallTimeoutMs = AI_STUDIO_STALL_ACTIVE_MS;
+    }
+
+    if (
+      typeof options?.idleTimeoutMs === "number" &&
+      Number.isFinite(options.idleTimeoutMs) &&
+      options.idleTimeoutMs > stallTimeoutMs
+    ) {
+      return options.idleTimeoutMs;
+    }
+    return stallTimeoutMs;
+  }
+
+  protected override async captureFinalObservationOnTimeout(
+    page: Page,
+    baseline: AiStudioResponseBaseline,
+    lastObservation: AiStudioResponseObservation | undefined,
+  ): Promise<AiStudioResponseObservation | undefined> {
+    if (lastObservation?.text.trim()) return undefined;
+    const hasPotentialContent =
+      !lastObservation ||
+      (lastObservation.observedTextLength ?? 0) > 0 ||
+      lastObservation.hasNewResponse === true ||
+      lastObservation.status.hasContent;
+    if (!hasPotentialContent) return undefined;
+    if (typeof (page as { evaluate?: unknown }).evaluate !== "function") {
+      return undefined;
+    }
+    await this.scrollChatToBottom(page).catch(() => {});
+    const status = await this.domObserver.captureStatus(page, baseline, {
+      captureFullWhileGenerating: true,
+    });
+    const state = this.getRuntimeState(page);
+    const snapshot = this.networkTracker.getSnapshot(page);
+    return this.domObserver.applyStatus(
+      state,
+      status,
+      snapshot.inFlight,
+      snapshot.state,
+    );
   }
 
   protected override onWaitTimeout(
@@ -1049,10 +1100,12 @@ export class AiStudioBrowserWorker extends BaseWebBrowserWorker<
       throw new Error("AI Studio observeResponse missing captured status");
     }
     state.pendingStatus = null;
+    const snapshot = this.networkTracker.getSnapshot(page);
     return this.domObserver.applyStatus(
       state,
       pending,
-      this.hasInFlightGeneration(page),
+      snapshot.inFlight,
+      snapshot.state,
     );
   }
 
@@ -1341,20 +1394,25 @@ export class AiStudioBrowserWorker extends BaseWebBrowserWorker<
     return clean;
   }
 
-  private async waitForComposerIdle(page: Page): Promise<void> {
-    const deadline = Date.now() + 10_000;
-    while (Date.now() < deadline) {
-      const btnText = (
-        (await page
-          .locator(AI_STUDIO_DOM_SELECTORS.runOrStopButton)
-          .first()
-          .innerText({ timeout: 600 })
-          .catch(() => "")) || ""
-      )
-        .trim()
-        .toLowerCase();
-      if (!btnText.includes("stop") && !btnText.includes("cancel")) return;
-      await page.waitForTimeout(250);
-    }
+  private async waitForComposerIdle(
+    page: Page,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    await this.ensureComposerIdle(page, {
+      isBusy: async () => {
+        const btnText = (
+          (await page
+            .locator(AI_STUDIO_DOM_SELECTORS.runOrStopButton)
+            .first()
+            .innerText({ timeout: 600 })
+            .catch(() => "")) || ""
+        )
+          .trim()
+          .toLowerCase();
+        return btnText.includes("stop") || btnText.includes("cancel");
+      },
+      signal,
+      providerLabel: "AI Studio",
+    });
   }
 }

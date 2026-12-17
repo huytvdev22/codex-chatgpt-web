@@ -7,6 +7,7 @@ import {
   GeminiClipboardSalvage,
   GeminiDomObserver,
   detectGeminiLimitReachedError,
+  isGeminiGenerationRequest,
   normalizeCopiedGeminiSnippet,
   selectPreferredGeminiResponse,
   type GeminiResponseBaseline,
@@ -16,6 +17,7 @@ import { BrowserIdleTimeoutError } from "../src/adapters/web/browser/base-browse
 import {
   dismissGeminiDiscoveryDialogIfVisible,
   focusGeminiComposer,
+  submitGeminiPrompt,
 } from "../src/adapters/gemini/composer-input";
 
 class TestableGeminiWorker extends GeminiBrowserWorker {
@@ -2129,5 +2131,118 @@ describe("GeminiBrowserWorker, DomObserver & ClipboardSalvage", () => {
       g.getComputedStyle = prevStyle;
       g.navigator = prevNav;
     }
+  });
+
+  test("submitGeminiPrompt không thoát sớm khi stopVisible=true nhưng chưa click Send (ngăn chuỗi 134.8s)", async () => {
+    let sendClicks = 0;
+    let stopVisible = true;
+    let composerText = "Prompt cần gửi";
+
+    const fakePage = {
+      locator: (selector: string) => {
+        if (selector === GEMINI_SELECTORS.stopButton) {
+          return {
+            count: async () => 1,
+            nth: () => ({
+              isVisible: async () => stopVisible,
+            }),
+          };
+        }
+        if (selector === GEMINI_SELECTORS.composer) {
+          return {
+            count: async () => 1,
+            nth: () => ({
+              isVisible: async () => true,
+              textContent: async () => composerText,
+            }),
+          };
+        }
+        return {
+          count: async () => 0,
+          nth: () => ({
+            isVisible: async () => false,
+            isEnabled: async () => false,
+            click: async () => {
+              sendClicks += 1;
+            },
+          }),
+        };
+      },
+      waitForTimeout: async (ms: number) => {
+        await new Promise((resolve) => setTimeout(resolve, Math.min(ms, 10)));
+      },
+    } as unknown as Page;
+
+    await expect(
+      submitGeminiPrompt(fakePage, {
+        logPrefix: "gemini-worker",
+        timeoutMs: 60,
+      }),
+    ).rejects.toThrow(/stopVisible=true/);
+    expect(sendClicks).toBe(0);
+    expect(stopVisible).toBe(true);
+    expect(composerText.length).toBeGreaterThan(0);
+  });
+
+  test("GeminiBrowserWorker phân tầng stall theo GenerationNetworkTracker (45s khi finished, 360s khi in_flight deep thinking)", () => {
+    expect(
+      isGeminiGenerationRequest(
+        "https://gemini.google.com/_/BardChatUi/data/assistant.lamda.BardFrontendService/StreamGenerate?bl=1",
+        "POST",
+      ),
+    ).toBe(true);
+    expect(
+      isGeminiGenerationRequest(
+        "https://gemini.google.com/_/BardChatUi/data/batchexecute",
+        "POST",
+      ),
+    ).toBe(false);
+
+    const worker = new TestableGeminiWorker();
+    expect(
+      worker.callResolveGeneratingStallTimeoutMs(
+        {
+          isGenerating: true,
+          isCompleted: false,
+          text: "",
+          networkState: "finished",
+          hasCopyControl: false,
+          timedOut: false,
+        },
+        { prompt: "short", onChunk: () => {} },
+      ),
+    ).toBe(45_000);
+
+    expect(
+      worker.callResolveGeneratingStallTimeoutMs(
+        {
+          isGenerating: true,
+          isCompleted: false,
+          text: "",
+          isThinking: true,
+          networkInFlight: true,
+          networkState: "in_flight",
+          hasCopyControl: false,
+          timedOut: false,
+        },
+        { prompt: "short", reasoning: "high", onChunk: () => {} },
+      ),
+    ).toBe(360_000);
+
+    expect(
+      worker.callResolveGeneratingStallTimeoutMs(
+        {
+          isGenerating: true,
+          isCompleted: false,
+          text: "",
+          isThinking: true,
+          networkInFlight: true,
+          networkState: "in_flight",
+          hasCopyControl: false,
+          timedOut: false,
+        },
+        { prompt: "short", reasoning: "medium", onChunk: () => {} },
+      ),
+    ).toBe(300_000);
   });
 });

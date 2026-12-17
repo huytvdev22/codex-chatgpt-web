@@ -1,4 +1,8 @@
 import type { Page } from "playwright-core";
+import type {
+  BrowserGenerationNetworkState,
+  BrowserObservation,
+} from "../web/browser";
 import { SemanticMarkdownBuffer, webHtmlToMarkdown } from "../web/protocol";
 
 export interface AiStudioResponseBaseline {
@@ -23,10 +27,7 @@ export interface AiStudioDomStatus {
   detectedWebError?: string;
 }
 
-export interface AiStudioResponseObservation {
-  text: string;
-  isGenerating: boolean;
-  isCompleted: boolean;
+export interface AiStudioResponseObservation extends BrowserObservation {
   networkInFlight: boolean;
   activityKey: string;
   status: AiStudioDomStatus;
@@ -320,6 +321,7 @@ export class AiStudioDomObserver {
     state: AiStudioResponseRuntimeState,
     status: AiStudioDomStatus,
     networkInFlight = false,
+    networkState?: BrowserGenerationNetworkState,
   ): AiStudioResponseObservation {
     if (status.detectedWebError) {
       throw new Error(`[AI Studio Web Error] ${status.detectedWebError}`);
@@ -401,17 +403,27 @@ export class AiStudioDomObserver {
           : `thinking:${status.thoughtsCount}`
         : "idle";
 
+    const effectiveGenerating = status.isGenerating || effectiveNetworkInFlight;
     const answerLength =
       status.answerTextLength !== undefined && !normalizedText
         ? status.answerTextLength
         : normalizedText.length;
+    const isThinking = Boolean(
+      effectiveGenerating &&
+        !status.hasContent &&
+        (status.thoughtsCount > 0 || status.thoughtTextLength > 0),
+    );
 
     return {
       text: normalizedText,
-      isGenerating: status.isGenerating || effectiveNetworkInFlight,
+      isGenerating: effectiveGenerating,
       isCompleted,
+      hasNewResponse: status.hasNewAnswerTurn,
+      observedTextLength: answerLength,
+      isThinking,
       networkInFlight: effectiveNetworkInFlight,
-      activityKey: `${phase}:${status.thoughtsCount}:${status.thoughtTextLength}:${answerLength}:${status.hasTurnFooter ? "footer" : "stream"}`,
+      ...(networkState !== undefined ? { networkState } : {}),
+      activityKey: `${phase}:${networkState && networkState !== "unknown" ? `net:${networkState}:` : ""}${status.thoughtsCount}:${status.thoughtTextLength}:${answerLength}:${status.hasTurnFooter ? "footer" : "stream"}`,
       status,
       timedOut: false,
     };

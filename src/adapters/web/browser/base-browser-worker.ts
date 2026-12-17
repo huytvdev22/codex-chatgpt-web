@@ -1,6 +1,7 @@
 import type { Page } from "playwright-core";
 import type { ProviderReportedTokens } from "../../../usage/types";
 import { acquirePageFocusEmulation } from "./cdp-focus-emulation";
+import type { BrowserGenerationNetworkState } from "./generation-network-tracker";
 import { PerformanceTurnContext } from "../execution/performance-turn-context";
 
 export interface BaseBrowserRunOptions {
@@ -30,11 +31,39 @@ export interface BrowserObservation {
   text: string;
   isGenerating: boolean;
   isCompleted: boolean;
+  /** Đã xuất hiện response mới trên DOM so với baseline hay chưa. */
+  hasNewResponse?: boolean;
+  /** Độ dài text quan sát được kể cả khi fast-path non-streaming để `text` rỗng. */
+  observedTextLength?: number;
+  /** Model có đang ở pha suy nghĩ (thinking/reasoning) hay không. */
+  isThinking?: boolean;
+  /** HTTP request generate có đang in-flight hay không. */
+  networkInFlight?: boolean;
+  /** Trạng thái chi tiết của network tracker: unknown | in_flight | finished. */
+  networkState?: BrowserGenerationNetworkState;
   /**
    * Khóa semantic đại diện cho tiến triển của provider. Provider nên đưa vào
    * đây response identity, generation state, phase và text revision nếu có.
    */
   activityKey?: string;
+}
+
+export type BrowserTimeoutPhase =
+  | "awaiting_start"
+  | "generating_stall"
+  | "idle";
+
+export interface BrowserIdleTimeoutContext {
+  phase: BrowserTimeoutPhase;
+  isGenerating: boolean;
+  hasNewResponse?: boolean;
+  networkInFlight?: boolean;
+  networkState?: BrowserGenerationNetworkState;
+  isThinking?: boolean;
+  observedTextLength?: number;
+  activityKey?: string;
+  elapsedMs?: number;
+  polls?: number;
 }
 
 export interface BrowserCompletionContext<
@@ -45,6 +74,33 @@ export interface BrowserCompletionContext<
   observation: TObservation;
 }
 
+function formatBrowserIdleTimeoutMessage(
+  timeoutMs: number,
+  context?: BrowserIdleTimeoutContext,
+): string {
+  const base = `Browser turn had no observable activity for ${timeoutMs}ms`;
+  if (!context) return base;
+  const details: string[] = [
+    `phase=${context.phase}`,
+    `generating=${context.isGenerating}`,
+  ];
+  if (context.networkState !== undefined) {
+    details.push(`net=${context.networkState}`);
+  } else if (context.networkInFlight !== undefined) {
+    details.push(`netInFlight=${context.networkInFlight}`);
+  }
+  if (context.hasNewResponse !== undefined) {
+    details.push(`hasNewResponse=${context.hasNewResponse}`);
+  }
+  if (context.observedTextLength !== undefined) {
+    details.push(`observedLen=${context.observedTextLength}`);
+  }
+  if (context.isThinking !== undefined) {
+    details.push(`thinking=${context.isThinking}`);
+  }
+  return `${base} (${details.join(", ")})`;
+}
+
 export class BrowserHardTimeoutError extends Error {
   constructor(readonly timeoutMs: number) {
     super(`Browser turn exceeded hard deadline (${timeoutMs}ms)`);
@@ -53,9 +109,19 @@ export class BrowserHardTimeoutError extends Error {
 }
 
 export class BrowserIdleTimeoutError extends Error {
-  constructor(readonly timeoutMs: number) {
-    super(`Browser turn had no observable activity for ${timeoutMs}ms`);
+  constructor(
+    readonly timeoutMs: number,
+    readonly context?: BrowserIdleTimeoutContext,
+  ) {
+    super(formatBrowserIdleTimeoutMessage(timeoutMs, context));
     this.name = "BrowserIdleTimeoutError";
+  }
+}
+
+export class BrowserComposerBusyError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "BrowserComposerBusyError";
   }
 }
 
@@ -74,6 +140,7 @@ export abstract class BaseWebBrowserWorker<
 > {
   protected readonly defaultHardTimeoutMs = 15 * 60_000;
   protected readonly defaultIdleTimeoutMs = 2 * 60_000;
+  protected readonly defaultNoStartTimeoutMs?: number;
   protected readonly defaultPollingIntervalMs = 250;
   protected readonly defaultHeartbeatIntervalMs = 10_000;
   private readonly heartbeatStates = new WeakMap<
@@ -215,6 +282,29 @@ export abstract class BaseWebBrowserWorker<
   }
 
   /**
+   * Ngưỡng fail-fast cho pha `awaiting_start`: sau khi submit nhưng hoàn toàn không
+   * xuất hiện bất kỳ dấu hiệu khởi chạy nào (`isGenerating`, `networkInFlight`,
+   * `hasNewResponse`, `observedTextLength > 0`, `isThinking`).
+   */
+  protected resolveNoStartTimeoutMs(
+    _observation: TObservation,
+    options: TOptions,
+  ): number | undefined {
+    const base = this.defaultNoStartTimeoutMs;
+    if (base === undefined || !Number.isFinite(base) || base <= 0) {
+      return undefined;
+    }
+    if (
+      typeof options.idleTimeoutMs === "number" &&
+      Number.isFinite(options.idleTimeoutMs) &&
+      options.idleTimeoutMs > base
+    ) {
+      return undefined;
+    }
+    return base;
+  }
+
+  /**
    * Trần thời gian đứng im tối đa khi `shouldEnforceIdleTimeout` đang tạm hoãn
    * (ví dụ nút Stop còn hiển thị nhưng model hoàn toàn không sinh thêm token).
    * Trả về `undefined` để giữ nguyên hành vi miễn trừ không giới hạn đến hardTimeoutMs.
@@ -227,6 +317,20 @@ export abstract class BaseWebBrowserWorker<
   }
 
   /**
+   * Chụp lại đầy đủ DOM lần cuối sau khi `stopGeneration()` khi timeout xảy ra,
+   * giúp cứu hộ nội dung đã xuất hiện trên màn hình ở chế độ fast-path non-streaming
+   * (khi `lastObservation.text` vẫn rỗng do không capture HTML/text trong lúc generate).
+   */
+  protected async captureFinalObservationOnTimeout(
+    _page: Page,
+    _baseline: TBaseline,
+    _lastObservation: TObservation | undefined,
+    _options: TOptions,
+  ): Promise<TObservation | undefined> {
+    return undefined;
+  }
+
+  /**
    * Cho phép provider xử lý hoặc cứu hộ observation cuối cùng khi hết thời gian chờ.
    * Trả về undefined để ném lỗi timeout chuẩn mặc định.
    */
@@ -234,7 +338,7 @@ export abstract class BaseWebBrowserWorker<
     _error: BrowserHardTimeoutError | BrowserIdleTimeoutError,
     _lastObservation: TObservation | undefined,
     _options: TOptions,
-  ): TObservation | undefined {
+  ): Promise<TObservation | undefined> | TObservation | undefined {
     return undefined;
   }
 
@@ -283,6 +387,64 @@ export abstract class BaseWebBrowserWorker<
 
   protected abstract stopGeneration(page: Page): Promise<boolean>;
 
+  /**
+   * Đảm bảo composer không còn bị kẹt trạng thái generating từ lượt trước trước khi chèn prompt.
+   *
+   * - Happy path (không bận): thoát ngay lập tức (`0ms`).
+   * - Nếu còn nút Stop: chờ ngắn (`graceWaitMs`), sau đó chủ động gọi `stopGeneration(page)`
+   *   tối đa `stopAttempts` lần thay vì âm thầm return.
+   * - Nếu vẫn bận cứng đầu: ném `BrowserComposerBusyError` để tầng `WebTurnEngine` reload sạch tab.
+   */
+  protected async ensureComposerIdle(
+    page: Page,
+    options: {
+      isBusy: () => Promise<boolean>;
+      signal?: AbortSignal;
+      graceWaitMs?: number;
+      stopAttempts?: number;
+      afterStopWaitMs?: number;
+      pollIntervalMs?: number;
+      providerLabel?: string;
+    },
+  ): Promise<void> {
+    const graceWaitMs = options.graceWaitMs ?? 3_500;
+    const stopAttempts = options.stopAttempts ?? 2;
+    const afterStopWaitMs = options.afterStopWaitMs ?? 3_500;
+    const pollIntervalMs = options.pollIntervalMs ?? 250;
+    const label = options.providerLabel ?? this.logPrefix;
+
+    const waitUntilIdle = async (budgetMs: number): Promise<boolean> => {
+      const deadline = Date.now() + Math.max(0, budgetMs);
+      while (true) {
+        this.throwIfAborted(options.signal, "while waiting for composer idle");
+        const busy = await options.isBusy().catch(() => false);
+        if (!busy) return true;
+        if (Date.now() >= deadline) return false;
+        const sleepMs = Math.min(pollIntervalMs, Math.max(10, deadline - Date.now()));
+        if (typeof page.waitForTimeout === "function") {
+          await page.waitForTimeout(sleepMs);
+        } else {
+          await new Promise<void>((resolve) => setTimeout(resolve, sleepMs));
+        }
+      }
+    };
+
+    if (await waitUntilIdle(graceWaitMs)) return;
+
+    for (let attempt = 1; attempt <= stopAttempts; attempt += 1) {
+      this.throwIfAborted(options.signal, "while clearing stuck generation");
+      console.warn(
+        `[${this.logPrefix}] Phát hiện nút Stop từ lượt trước còn kẹt — chủ động bấm Stop (${attempt}/${stopAttempts}).`,
+      );
+      await this.stopGeneration(page).catch(() => false);
+      if (await waitUntilIdle(afterStopWaitMs)) return;
+    }
+
+    throw new BrowserComposerBusyError(
+      `[${label}] Composer vẫn đang bận (nút Stop từ lượt trước chưa tắt sau ${stopAttempts} lần dừng).`,
+    );
+  }
+
   protected createResult(
     result: BaseBrowserTurnResult,
     _options?: TOptions,
@@ -320,6 +482,8 @@ export abstract class BaseWebBrowserWorker<
     let lastRenderedText = "";
     let lastObservation: TObservation | undefined;
     let isFirstObservation = true;
+    let hasObservedStart = false;
+    let polls = 0;
     const heartbeatState = this.getOrCreateHeartbeatState(
       options,
       startedAt - heartbeatIntervalMs,
@@ -342,13 +506,23 @@ export abstract class BaseWebBrowserWorker<
 
       if (now - startedAt >= hardTimeoutMs) {
         await this.stopGeneration(page).catch(() => false);
-        const hardTimeoutError = new BrowserHardTimeoutError(hardTimeoutMs);
-        const fallback = this.onWaitTimeout(
-          hardTimeoutError,
+        const refreshed = await this.captureFinalObservationOnTimeout(
+          page,
+          baseline,
           lastObservation,
+          options,
+        ).catch(() => undefined);
+        const effectiveLast = refreshed ?? lastObservation;
+        const hardTimeoutError = new BrowserHardTimeoutError(hardTimeoutMs);
+        const fallback = await this.onWaitTimeout(
+          hardTimeoutError,
+          effectiveLast,
           options,
         );
         if (fallback) return fallback;
+        console.warn(
+          `[${this.logPrefix}] [timeout] ${hardTimeoutError.message} elapsedMs=${now - startedAt} polls=${polls} activityKey=${JSON.stringify(effectiveLast?.activityKey ?? lastActivityKey ?? "")}`,
+        );
         throw hardTimeoutError;
       }
 
@@ -359,6 +533,7 @@ export abstract class BaseWebBrowserWorker<
         await page.waitForTimeout(pollingIntervalMs);
       }
       isFirstObservation = false;
+      polls += 1;
 
       await this.beforeObserveResponse(page, baseline, options);
       const observation = await this.observeResponse(
@@ -370,6 +545,19 @@ export abstract class BaseWebBrowserWorker<
       if (observation.text.trim()) {
         PerformanceTurnContext.get(page)?.markFirstText();
       }
+
+      const observedLen =
+        observation.observedTextLength ?? observation.text.trim().length;
+      if (
+        observation.isGenerating ||
+        observation.networkInFlight ||
+        observation.hasNewResponse === true ||
+        observedLen > 0 ||
+        observation.isThinking === true
+      ) {
+        hasObservedStart = true;
+      }
+
       const activityKey =
         observation.activityKey ??
         `${observation.isGenerating}:${observation.text}`;
@@ -379,7 +567,8 @@ export abstract class BaseWebBrowserWorker<
         lastProgressAt = now;
       }
 
-      if (activityKey !== lastActivityKey || !this.shouldEnforceIdleTimeout(observation, options)) {
+      const enforceIdle = this.shouldEnforceIdleTimeout(observation, options);
+      if (activityKey !== lastActivityKey || !enforceIdle) {
         lastActivityKey = activityKey;
         lastActivityAt = now;
       }
@@ -404,28 +593,80 @@ export abstract class BaseWebBrowserWorker<
         return observation;
       }
 
+      const noStartTimeoutMs =
+        !hasObservedStart && enforceIdle
+          ? this.resolveNoStartTimeoutMs(observation, options)
+          : undefined;
       const generatingStallTimeoutMs = this.resolveGeneratingStallTimeoutMs(
         observation,
         options,
       );
-      const stalledTimeoutMs =
-        this.shouldEnforceIdleTimeout(observation, options) &&
-        now - lastActivityAt >= idleTimeoutMs
-          ? idleTimeoutMs
-          : generatingStallTimeoutMs !== undefined &&
-              now - lastProgressAt >= generatingStallTimeoutMs
-            ? generatingStallTimeoutMs
-            : undefined;
 
-      if (stalledTimeoutMs !== undefined) {
+      let stalledTimeoutMs: number | undefined;
+      let timeoutPhase: BrowserTimeoutPhase | undefined;
+      if (
+        noStartTimeoutMs !== undefined &&
+        now - startedAt >= noStartTimeoutMs
+      ) {
+        stalledTimeoutMs = noStartTimeoutMs;
+        timeoutPhase = "awaiting_start";
+      } else if (enforceIdle && now - lastActivityAt >= idleTimeoutMs) {
+        stalledTimeoutMs = idleTimeoutMs;
+        timeoutPhase = hasObservedStart ? "idle" : "awaiting_start";
+      } else if (
+        generatingStallTimeoutMs !== undefined &&
+        now - lastProgressAt >= generatingStallTimeoutMs
+      ) {
+        stalledTimeoutMs = generatingStallTimeoutMs;
+        timeoutPhase = "generating_stall";
+      }
+
+      if (stalledTimeoutMs !== undefined && timeoutPhase !== undefined) {
         await this.stopGeneration(page).catch(() => false);
-        const idleTimeoutError = new BrowserIdleTimeoutError(stalledTimeoutMs);
-        const fallback = this.onWaitTimeout(
-          idleTimeoutError,
+        const refreshed = await this.captureFinalObservationOnTimeout(
+          page,
+          baseline,
           lastObservation,
+          options,
+        ).catch(() => undefined);
+        const effectiveLast = refreshed ?? lastObservation;
+        const effectiveObservedLen =
+          effectiveLast?.observedTextLength ??
+          effectiveLast?.text.trim().length ??
+          0;
+        const timeoutContext: BrowserIdleTimeoutContext = {
+          phase: timeoutPhase,
+          isGenerating: effectiveLast?.isGenerating ?? observation.isGenerating,
+          ...(effectiveLast?.hasNewResponse !== undefined
+            ? { hasNewResponse: effectiveLast.hasNewResponse }
+            : {}),
+          ...(effectiveLast?.networkInFlight !== undefined
+            ? { networkInFlight: effectiveLast.networkInFlight }
+            : {}),
+          ...(effectiveLast?.networkState !== undefined
+            ? { networkState: effectiveLast.networkState }
+            : {}),
+          ...(effectiveLast?.isThinking !== undefined
+            ? { isThinking: effectiveLast.isThinking }
+            : {}),
+          observedTextLength: effectiveObservedLen,
+          activityKey: effectiveLast?.activityKey ?? activityKey,
+          elapsedMs: now - startedAt,
+          polls,
+        };
+        const idleTimeoutError = new BrowserIdleTimeoutError(
+          stalledTimeoutMs,
+          timeoutContext,
+        );
+        const fallback = await this.onWaitTimeout(
+          idleTimeoutError,
+          effectiveLast,
           options,
         );
         if (fallback) return fallback;
+        console.warn(
+          `[${this.logPrefix}] [timeout] ${idleTimeoutError.message} elapsedMs=${now - startedAt} polls=${polls} activityKey=${JSON.stringify(timeoutContext.activityKey ?? "")}`,
+        );
         throw idleTimeoutError;
       }
 
