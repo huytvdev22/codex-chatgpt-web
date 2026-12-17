@@ -563,6 +563,12 @@ export class WebPromptCompiler {
     const hasReadFileTool = normalized.activeCodingTools.some(
       (t) => (t.identity.qualifiedName || t.identity.name) === "read_file",
     );
+    const hasApplyPatchTool = normalized.activeCodingTools.some(
+      (t) => (t.identity.qualifiedName || t.identity.name) === "apply_patch",
+    );
+    const recentToolNames = normalized.trailingToolResults
+      .map((res) => res.toolName)
+      .filter((name): name is string => Boolean(name && name.trim().length > 0));
     const applyPatchErrorRecoveryHint = hasApplyPatchError
       ? buildApplyPatchErrorRecoveryHint({ isWindowsShell, hasReadFileTool })
       : undefined;
@@ -711,6 +717,8 @@ export class WebPromptCompiler {
         isPlanMode,
         isImplementingPlan,
         hasToolResults,
+        recentToolNames,
+        hasApplyPatchTool,
         hasToolErrors,
         hasApplyPatchError,
         applyPatchErrorRecoveryHint,

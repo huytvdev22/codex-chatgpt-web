@@ -95,10 +95,10 @@ describe("McpToolCatalogRenderer & Lean Turn 2+ Tests", () => {
     expect(catalog).toContain("- `exec_command` (`cmd*`):");
     expect(catalog).toContain("- `apply_patch` (`<custom_tool_call name=\"apply_patch\">`");
     expect(catalog).toContain("- `tool_search` (`query*`, `limit`):");
-    expect(catalog).toContain("- Nhóm khác (gọi `tools.describe` để xem danh sách & tham số khi cần): `create_goal`, `web.run`.");
+    expect(catalog).toContain("- Lệnh mở rộng đơn lẻ (gọi `tools.describe` với `{\"names\":[\"...\"]}` để xem tham số): `create_goal`, `web.run`.");
     expect(catalog).toContain("- Nhóm lệnh ẩn (mở khóa qua `tool_search`): `multi_agent_v1` (Subagent tools).");
     expect(catalog).toContain('{"name":"exec_command","arguments":{"cmd":"git status --short","workdir":"/repo/demo"}}');
-    expect(catalog).toContain('{"name":"tools.describe","arguments":{"list":1}}');
+    expect(catalog).toContain('{"name":"tools.describe","arguments":{"names":["create_goal"]}}');
     expect(catalog).not.toContain('"core_tools"');
     expect(catalog).not.toContain('"inputSchema"');
   });

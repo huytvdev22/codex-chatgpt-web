@@ -236,6 +236,75 @@ export class InternalBridgeToolHandler {
         mcpSettings: effectiveSettings,
       });
 
+      // Fallback thông minh: nếu AI truyền server="<tên-tool>" (vd: server="web.run") không khớp server nào,
+      // hoặc lọc server chỉ trả về đúng 1 lệnh duy nhất, trả thẳng full inputSchema để tránh tốn thêm 1 vòng web.
+      if (server && summary.tools.length === 0) {
+        const directLookup = WebToolRegistry.describeTools([server], visibleTools, {
+          allowMcpShortNameFallback: effectiveSettings.shortNameFallback,
+        });
+        let fallbackFound = directLookup.found;
+        if (fallbackFound.length === 0) {
+          const lowerServer = server.toLowerCase();
+          const prefixMatches = visibleTools
+            .map((tool) => tool.identity.qualifiedName || tool.identity.name)
+            .filter((wireName) => {
+              const lower = wireName.toLowerCase();
+              return (
+                lower === lowerServer ||
+                lower.startsWith(`${lowerServer}.`) ||
+                lower.startsWith(`${lowerServer}__`)
+              );
+            });
+          if (prefixMatches.length > 0 && prefixMatches.length <= 3) {
+            fallbackFound = WebToolRegistry.describeTools(prefixMatches, visibleTools, {
+              allowMcpShortNameFallback: effectiveSettings.shortNameFallback,
+            }).found;
+          }
+        }
+        if (fallbackFound.length > 0) {
+          const cappedPayload = this.capToolDescribePayload(
+            fallbackFound,
+            [],
+            maxChars,
+            false,
+            context.deferredNamespaces,
+          );
+          const describedNames = (
+            Array.isArray(cappedPayload.found)
+              ? (cappedPayload.found as Array<{ name?: string }>)
+              : []
+          )
+            .map((item) => item.name)
+            .filter((name): name is string => Boolean(name));
+          return {
+            toolName: INTERNAL_TOOL_DESCRIBE_NAME,
+            requestedSummary: [`server->names:${server}`],
+            payload: cappedPayload,
+            describedToolNames: describedNames,
+          };
+        }
+      } else if (server && summary.tools.length === 1 && !summary.truncated) {
+        const singleToolName = summary.tools[0]!.name;
+        const singleLookup = WebToolRegistry.describeTools([singleToolName], visibleTools, {
+          allowMcpShortNameFallback: effectiveSettings.shortNameFallback,
+        });
+        if (singleLookup.found.length > 0) {
+          const cappedPayload = this.capToolDescribePayload(
+            singleLookup.found,
+            [],
+            maxChars,
+            false,
+            context.deferredNamespaces,
+          );
+          return {
+            toolName: INTERNAL_TOOL_DESCRIBE_NAME,
+            requestedSummary: [`server:${server}->${singleToolName}`],
+            payload: cappedPayload,
+            describedToolNames: [singleToolName],
+          };
+        }
+      }
+
       const capped = this.capToolSummaryPayload(summary, maxChars);
       return {
         toolName: INTERNAL_TOOL_DESCRIBE_NAME,

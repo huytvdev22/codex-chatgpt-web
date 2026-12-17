@@ -12,7 +12,10 @@ import {
 } from "../src/adapters/web";
 import { sanitizeCodexBoilerplate } from "../src/adapters/web/normalization/instruction-sanitizer";
 import { taskAnchorBuilder } from "../src/adapters/web/prompt/task-anchor-builder";
-import { buildApplyPatchErrorRecoveryHint } from "../src/adapters/web/prompt/templates";
+import {
+  buildApplyPatchErrorRecoveryHint,
+  buildToolReminderPrompt,
+} from "../src/adapters/web/prompt/templates";
 import {
   internalBridgeToolHandler,
   validateWebToolCall,
@@ -78,13 +81,90 @@ describe("On-Demand Discovery, Lean Turn 2+ & Protocol Hardening", () => {
       cwd: "/repo/demo",
     });
 
-    expect(catalog).toContain("`mcp__agent_desktop` (3 lệnh)");
-    expect(catalog).toContain("`web.run`");
+    expect(catalog).toContain("- Nhóm mở rộng (gọi `tools.describe` với `{\"server\":\"...\"}` để liệt kê lệnh): `mcp__agent_desktop` (3 lệnh).");
+    expect(catalog).toContain("- Lệnh mở rộng đơn lẻ (gọi `tools.describe` với `{\"names\":[\"...\"]}` để xem tham số): `web.run`.");
     expect(catalog).not.toContain("mcp__agent_desktop__click");
     expect(catalog).not.toContain("mcp__agent_desktop__snapshot");
     expect(catalog).toContain('{"name":"tools.describe","arguments":{"server":"mcp__agent_desktop"}}');
+    expect(catalog).toContain('{"name":"tools.describe","arguments":{"names":["web.run"]}}');
     expect(catalog).toContain("`goals`");
     expect(catalog).not.toContain("CRDT state");
+  });
+
+  test("tools.describe tự fallback server -> names khi AI truyền tên tool đơn lẻ hoặc server chỉ có 1 tool", () => {
+    const tools: any[] = [
+      {
+        kind: "function",
+        identity: { namespace: "web", name: "run", qualifiedName: "web.run" },
+        description: "Browse live web",
+        rawParameters: {
+          type: "object",
+          properties: { open: { type: "array" } },
+        },
+      },
+      {
+        kind: "function",
+        identity: { name: "list_agent_models", qualifiedName: "list_agent_models" },
+        description: "List available models",
+        rawParameters: { type: "object", properties: {} },
+      },
+    ];
+
+    // Case 1: AI nhầm truyền server="web.run" -> tự fallback sang describeTools(["web.run"]) kèm inputSchema
+    const byToolName = internalBridgeToolHandler.dispatch(
+      [{ name: "tools.describe", arguments: { server: "web.run" } }],
+      { activeTools: tools },
+    );
+    const foundByToolName = byToolName.results[0]?.payload.found as Array<{
+      name: string;
+      inputSchema?: Record<string, unknown>;
+    }>;
+    expect(foundByToolName).toHaveLength(1);
+    expect(foundByToolName[0]?.name).toBe("web.run");
+    expect(foundByToolName[0]?.inputSchema).toBeDefined();
+
+    // Case 2: AI truyền server="web" (server chỉ có 1 tool duy nhất) -> trả thẳng inputSchema trong 1 vòng
+    const bySingleServer = internalBridgeToolHandler.dispatch(
+      [{ name: "tools.describe", arguments: { server: "web" } }],
+      { activeTools: tools },
+    );
+    const foundBySingleServer = bySingleServer.results[0]?.payload.found as Array<{
+      name: string;
+      inputSchema?: Record<string, unknown>;
+    }>;
+    expect(foundBySingleServer).toHaveLength(1);
+    expect(foundBySingleServer[0]?.name).toBe("web.run");
+    expect(foundBySingleServer[0]?.inputSchema).toBeDefined();
+  });
+
+  test("buildToolReminderPrompt điều chỉnh lời nhắc theo loại tool vừa chạy (shell vs coding vs web/MCP)", () => {
+    const webReminder = buildToolReminderPrompt({
+      recentToolNames: ["web.run"],
+      hasApplyPatchTool: true,
+    });
+    expect(webReminder).toContain("Kết quả công cụ lượt trước");
+    expect(webReminder).not.toContain("mã thoát");
+    expect(webReminder).not.toContain("mỗi lượt 1 file");
+
+    const shortRunReminder = buildToolReminderPrompt({
+      recentToolNames: ["run"],
+      hasApplyPatchTool: true,
+    });
+    expect(shortRunReminder).not.toContain("mã thoát");
+
+    const shellReminder = buildToolReminderPrompt({
+      recentToolNames: ["exec_command"],
+      hasApplyPatchTool: true,
+    });
+    expect(shellReminder).toContain("mã thoát `0` hoặc output trống = thành công");
+    expect(shellReminder).toContain("mỗi lượt 1 file");
+
+    const patchReminder = buildToolReminderPrompt({
+      recentToolNames: ["apply_patch"],
+      hasApplyPatchTool: true,
+    });
+    expect(patchReminder).not.toContain("mã thoát");
+    expect(patchReminder).toContain("mỗi lượt 1 file");
   });
 
   test("SkillPromptBuilder bỏ path plugin cache, gom nhóm gọn và hỗ trợ cả $skill lẫn /skill", () => {

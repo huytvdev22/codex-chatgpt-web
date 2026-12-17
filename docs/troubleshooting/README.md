@@ -5,6 +5,7 @@
 
 | ID | Vấn đề / Lỗi | Providers | Trạng thái | File chi tiết |
 | :--- | :--- | :--- | :--- | :--- |
+| **206** | Fallback `tools.describe` (`server -> names`), tách nhóm mở rộng Turn 1 & `TOOL_REMINDER_PROMPT` động theo loại tool (`ConvId: 3a44037b33ae0444`) | `all-providers`, `web`, `prompt`, `tools` | ✅ Đã Confirm | [206-tools-describe-server-fallback-and-contextual-reminder.md](./206-tools-describe-server-fallback-and-contextual-reminder.md) |
 | **205** | Tra cứu On-Demand (`tools.describe` / `skills.describe`), làm gọn Turn 1 & fix lặp môi trường / `MEMORY.md` / `TaskAnchor` ở Turn 2+ | `all-providers`, `web`, `prompt`, `protocol`, `tools`, `skills` | ✅ Đã Confirm | [205-on-demand-discovery-and-lean-turn2-prompts.md](./205-on-demand-discovery-and-lean-turn2-prompts.md) |
 | **204** | Truyền ngữ cảnh Permission & Approval 2 lớp (`Ask for approval`, `Approve for me`, `Full access`, `granular`/`never`) giọng "mình – bạn" cho Web Chatbot (`rp_3b4706ce`) | `all-providers`, `web`, `normalization`, `prompt` | ✅ Đã Confirm | [204-web-prompt-permission-and-approval-modes.md](./204-web-prompt-permission-and-approval-modes.md) |
 | **203** | Lỗi `Browser is busy with <Provider> Chrome sign-in` (self-deadlock) khi `completeExternalLogin` gọi `switchProviderProfile` bên trong `withManualOperation` | `all-providers`, `launcher`, `electron` | ✅ Đã Confirm | [203-complete-external-login-self-deadlock-browser-busy.md](./203-complete-external-login-self-deadlock-browser-busy.md) |

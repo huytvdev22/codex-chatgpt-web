@@ -53,8 +53,10 @@ function compactDeferredNamespaceEntry(raw: string): string {
 }
 
 function summarizeExtendedToolsForTurn1(tools: NormalizedTool[]): {
-  displayItems: string[];
+  groupItems: string[];
+  singleItems: string[];
   firstGroupServer?: string;
+  firstSingleTool?: string;
 } {
   const grouped = new Map<string, string[]>();
   const orderedKeys: string[] = [];
@@ -73,25 +75,31 @@ function summarizeExtendedToolsForTurn1(tools: NormalizedTool[]): {
     }
   }
 
-  const displayItems: string[] = [];
+  const groupItems: string[] = [];
+  const singleItems: string[] = [];
   let firstGroupServer: string | undefined;
+  let firstSingleTool: string | undefined;
 
   for (const token of orderedKeys) {
     if (token.startsWith("single:")) {
-      displayItems.push(`\`${token.slice("single:".length)}\``);
+      const singleName = token.slice("single:".length);
+      if (!firstSingleTool) firstSingleTool = singleName;
+      singleItems.push(`\`${singleName}\``);
       continue;
     }
     const groupKey = token.slice("group:".length);
     const members = grouped.get(groupKey) ?? [];
     if (members.length >= 2) {
       if (!firstGroupServer) firstGroupServer = groupKey;
-      displayItems.push(`\`${groupKey}\` (${members.length} lệnh)`);
+      groupItems.push(`\`${groupKey}\` (${members.length} lệnh)`);
     } else if (members.length === 1) {
-      displayItems.push(`\`${members[0]}\``);
+      const singleName = members[0]!;
+      if (!firstSingleTool) firstSingleTool = singleName;
+      singleItems.push(`\`${singleName}\``);
     }
   }
 
-  return { displayItems, firstGroupServer };
+  return { groupItems, singleItems, firstGroupServer, firstSingleTool };
 }
 
 /** Tham số thiết yếu cần hiển thị cho các lệnh core hay dùng (chỉ lộ sandbox_permissions/justification khi phiên cho phép escalation). */
@@ -231,7 +239,7 @@ function formatParamList(
 function buildExampleSnippet(
   tools: NormalizedTool[],
   cwd?: string,
-  discoveryExampleArgs?: Record<string, unknown>,
+  discoveryExamples: readonly Record<string, unknown>[] = [],
 ): string {
   const snippets: string[] = [];
   const execTool = tools.find(
@@ -255,9 +263,9 @@ function buildExampleSnippet(
     }
   }
 
-  if (discoveryExampleArgs) {
+  for (const exampleArgs of discoveryExamples) {
     snippets.push(
-      `<tool_call>${JSON.stringify({ name: INTERNAL_TOOL_DESCRIBE_NAME, arguments: discoveryExampleArgs })}</tool_call>`,
+      `<tool_call>${JSON.stringify({ name: INTERNAL_TOOL_DESCRIBE_NAME, arguments: exampleArgs })}</tool_call>`,
     );
   }
 
@@ -311,12 +319,21 @@ export class McpToolCatalogRenderer {
     }
 
     let firstGroupServer: string | undefined;
+    let firstSingleTool: string | undefined;
     if (describeNeededTools.length > 0) {
       const summary = summarizeExtendedToolsForTurn1(describeNeededTools);
       firstGroupServer = summary.firstGroupServer;
-      lines.push(
-        `- Nhóm khác (gọi \`${INTERNAL_TOOL_DESCRIBE_NAME}\` để xem danh sách & tham số khi cần): ${summary.displayItems.join(", ")}.`,
-      );
+      firstSingleTool = summary.firstSingleTool;
+      if (summary.groupItems.length > 0) {
+        lines.push(
+          `- Nhóm mở rộng (gọi \`${INTERNAL_TOOL_DESCRIBE_NAME}\` với \`{"server":"..."}\` để liệt kê lệnh): ${summary.groupItems.join(", ")}.`,
+        );
+      }
+      if (summary.singleItems.length > 0) {
+        lines.push(
+          `- Lệnh mở rộng đơn lẻ (gọi \`${INTERNAL_TOOL_DESCRIBE_NAME}\` với \`{"names":["..."]}\` để xem tham số): ${summary.singleItems.join(", ")}.`,
+        );
+      }
     }
 
     if (deferredNamespaces.length > 0) {
@@ -330,13 +347,19 @@ export class McpToolCatalogRenderer {
       }
     }
 
-    const discoveryExampleArgs =
-      describeNeededTools.length > 0
-        ? firstGroupServer
-          ? { server: firstGroupServer }
-          : { list: 1 }
-        : undefined;
-    const example = buildExampleSnippet(visibleTools, cwd, discoveryExampleArgs);
+    const discoveryExamples: Record<string, unknown>[] = [];
+    if (describeNeededTools.length > 0) {
+      if (firstGroupServer) {
+        discoveryExamples.push({ server: firstGroupServer });
+      }
+      if (firstSingleTool) {
+        discoveryExamples.push({ names: [firstSingleTool] });
+      }
+      if (discoveryExamples.length === 0) {
+        discoveryExamples.push({ list: 1 });
+      }
+    }
+    const example = buildExampleSnippet(visibleTools, cwd, discoveryExamples);
     if (example) {
       lines.push("", example);
     }

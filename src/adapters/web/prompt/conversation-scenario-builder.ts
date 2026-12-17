@@ -3,7 +3,7 @@ import {
   PLAN_MODE_PROMPT,
   IMPLEMENT_PLAN_PROMPT,
   IMPLEMENT_PLAN_CONTINUATION_PROMPT,
-  TOOL_REMINDER_PROMPT,
+  buildToolReminderPrompt,
   TOOL_ERROR_FEEDBACK_PROMPT,
   APPLY_PATCH_ERROR_RECOVERY_HINT,
   PLAN_USER_INPUT_ANSWER_PROMPT,
@@ -38,6 +38,8 @@ export interface ScenarioBuilderInput {
   isPlanMode: boolean;
   isImplementingPlan: boolean;
   hasToolResults: boolean;
+  recentToolNames?: string[];
+  hasApplyPatchTool?: boolean;
   hasToolErrors?: boolean;
   hasApplyPatchError?: boolean;
   applyPatchErrorRecoveryHint?: string;
@@ -80,6 +82,8 @@ export function detectConversationScenario(input: {
   isPlanMode: boolean;
   isImplementingPlan: boolean;
   hasToolResults: boolean;
+  recentToolNames?: string[];
+  hasApplyPatchTool?: boolean;
   hasToolErrors?: boolean;
   hasApplyPatchError?: boolean;
   applyPatchErrorRecoveryHint?: string;
@@ -298,7 +302,10 @@ export class ConversationScenarioBuilder {
       }
 
       case "TOOL_RESULT_CONTINUATION": {
-        openingSection = TOOL_REMINDER_PROMPT;
+        openingSection = buildToolReminderPrompt({
+          recentToolNames: input.recentToolNames,
+          hasApplyPatchTool: input.hasApplyPatchTool,
+        });
         sections.push(openingSection);
         this.appendContinuationSections(sections, input, {
           includeToolResults: true,

@@ -101,6 +101,71 @@ Bản kế hoạch bạn vừa lên rất chi tiết và hợp lý, mình duyệ
  * Lời nhắc thực thi công cụ trong quá trình trao đổi để AI tập trung vào kết quả <tool_result>
  */
 export const TOOL_REMINDER_PROMPT = `Kết quả chạy lệnh lượt trước (mã thoát \`0\` hoặc output trống = thành công). Tiếp tục gọi lệnh (sửa file mỗi lượt 1 file; có thể kèm \`<step_note>\` ngắn khi chạy nhiều bước) hoặc tổng kết Markdown (kèm link [tên_file](đường_dẫn)) nếu đã xong.`;
+
+const SHELL_RESULT_TOOL_NAMES = new Set([
+  "exec_command",
+  "write_stdin",
+  "shell",
+  "bash",
+  "run_command",
+]);
+
+const CODING_RESULT_TOOL_NAMES = new Set([
+  ...SHELL_RESULT_TOOL_NAMES,
+  "apply_patch",
+  "read_file",
+  "write_file",
+  "edit_file",
+  "grep_search",
+  "find_by_name",
+  "list_dir",
+]);
+
+/**
+ * Xây dựng lời nhắc continuation phù hợp với loại công cụ vừa chạy ở lượt trước:
+ * - Lệnh shell (`exec_command` / `write_stdin`): giữ lưu ý `mã thoát 0 hoặc output trống = thành công`.
+ * - Lệnh đọc/sửa code (`apply_patch`, `read_file`...): bỏ lưu ý mã thoát shell, giữ lưu ý sửa file / link mã nguồn.
+ * - Công cụ phi-shell (`web.run`, MCP, `view_image`, `tool_search`...): dùng câu dẫn trung tính gọn nhẹ.
+ */
+export function buildToolReminderPrompt(options?: {
+  recentToolNames?: readonly string[];
+  hasApplyPatchTool?: boolean;
+}): string {
+  const recentToolNames = (options?.recentToolNames ?? [])
+    .map((name) => name.trim().toLowerCase())
+    .filter(Boolean);
+
+  if (recentToolNames.length === 0) {
+    return TOOL_REMINDER_PROMPT;
+  }
+
+  const normalizeShortName = (raw: string): string => {
+    const dotIdx = raw.lastIndexOf(".");
+    return dotIdx >= 0 ? raw.slice(dotIdx + 1) : raw;
+  };
+
+  const hasShellResult = recentToolNames.some(
+    (name) => SHELL_RESULT_TOOL_NAMES.has(name) || SHELL_RESULT_TOOL_NAMES.has(normalizeShortName(name)),
+  );
+  const hasCodingResult =
+    hasShellResult ||
+    recentToolNames.some(
+      (name) => CODING_RESULT_TOOL_NAMES.has(name) || CODING_RESULT_TOOL_NAMES.has(normalizeShortName(name)),
+    );
+  const includePatchRule = options?.hasApplyPatchTool !== false;
+
+  if (hasShellResult) {
+    const patchNote = includePatchRule ? "sửa file mỗi lượt 1 file; " : "";
+    return `Kết quả chạy lệnh lượt trước (mã thoát \`0\` hoặc output trống = thành công). Tiếp tục gọi lệnh (${patchNote}có thể kèm \`<step_note>\` ngắn khi chạy nhiều bước) hoặc tổng kết Markdown (kèm link [tên_file](đường_dẫn)) nếu đã xong.`;
+  }
+
+  if (hasCodingResult) {
+    const patchNote = includePatchRule ? "sửa file mỗi lượt 1 file; " : "";
+    return `Kết quả thao tác lượt trước. Tiếp tục gọi lệnh (${patchNote}có thể kèm \`<step_note>\` ngắn khi chạy nhiều bước) hoặc tổng kết Markdown (kèm link [tên_file](đường_dẫn)) nếu đã xong.`;
+  }
+
+  return `Kết quả công cụ lượt trước. Tiếp tục gọi lệnh (có thể kèm \`<step_note>\` ngắn khi chạy nhiều bước) hoặc tổng kết Markdown nếu đã xong.`;
+}
 /**
  * Các lời nhắc kèm theo kết quả tool_result
  */
