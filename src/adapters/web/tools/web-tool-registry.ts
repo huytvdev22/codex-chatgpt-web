@@ -86,6 +86,7 @@ const CORE_TIER_TOOL_NAMES: ReadonlySet<string> = new Set([
   "exec",
   "write_stdin",
   "request_user_input",
+  "request_permissions",
   "read_file",
   "write_file",
   "list_dir",
@@ -114,6 +115,8 @@ const CANONICAL_CURATED_DESCRIPTIONS: Readonly<Record<string, string>> = {
     "Đọc một MCP resource bằng server và URI chính xác.",
   request_user_input:
     "Mở hộp thoại wizard hỏi người dùng chốt lựa chọn/thông tin quan trọng.",
+  request_permissions:
+    "Xin thêm quyền mạng hoặc đọc/ghi ngoài thư mục dự án trước khi chạy lệnh (khi phiên hỗ trợ).",
   apply_patch:
     "Tạo hoặc sửa 1 file mỗi lượt bằng raw patch (freeform *** Begin Patch ... *** End Patch, không bọc JSON).",
   view_image:

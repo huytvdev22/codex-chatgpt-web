@@ -1,5 +1,8 @@
 import { mcpSettingsStore, type McpBridgeSettings } from "../../../mcp";
-import type { NormalizedTool } from "../normalization/canonical-types";
+import type {
+  NormalizedPermissionContext,
+  NormalizedTool,
+} from "../normalization/canonical-types";
 import {
   INTERNAL_TOOL_DESCRIBE_NAME,
   WebToolRegistry,
@@ -12,6 +15,7 @@ export interface McpInitialCatalogOptions {
   assistantName?: string;
   cwd?: string;
   mcpSettings?: McpBridgeSettings;
+  permissionContext?: NormalizedPermissionContext;
 }
 
 export interface McpToolDeltaOptions {
@@ -27,13 +31,22 @@ export interface McpToolDeltaOptions {
 
 const MAX_PARAM_DESC_CHARS = 120;
 
-/** Tham số thiết yếu cần hiển thị cho các lệnh core hay dùng (ẩn bớt các tham số sandbox nội bộ). */
+/** Tham số thiết yếu cần hiển thị cho các lệnh core hay dùng (chỉ lộ sandbox_permissions/justification khi phiên cho phép escalation). */
 const PREFERRED_PARAM_ORDER: Record<string, readonly string[]> = {
   exec_command: ["cmd", "workdir", "yield_time_ms", "max_output_tokens"],
   write_stdin: ["session_id", "chars", "yield_time_ms"],
   view_image: ["path"],
   tool_search: ["query", "limit"],
 };
+
+const EXEC_COMMAND_ESCALATION_PARAM_ORDER: readonly string[] = [
+  "cmd",
+  "workdir",
+  "yield_time_ms",
+  "max_output_tokens",
+  "sandbox_permissions",
+  "justification",
+];
 
 /** Các lệnh có object/array lồng nhau nhiều cấp nên tra schema qua tools.describe trước khi dùng. */
 const COMPLEX_CORE_TOOL_NAMES = new Set(["request_user_input"]);
@@ -105,7 +118,17 @@ function buildCompactCoreSpec(tool: NormalizedTool): Record<string, unknown> {
   };
 }
 
-function formatParamList(tool: NormalizedTool): string {
+function supportsExecEscalation(permissionContext?: NormalizedPermissionContext): boolean {
+  return (
+    permissionContext?.approvalMechanism === "escalate_user" ||
+    permissionContext?.approvalMechanism === "escalate_auto_review"
+  );
+}
+
+function formatParamList(
+  tool: NormalizedTool,
+  permissionContext?: NormalizedPermissionContext,
+): string {
   const wireName = tool.identity.qualifiedName || tool.identity.name;
   if (tool.kind === "custom") {
     return wireName === "apply_patch"
@@ -125,7 +148,10 @@ function formatParamList(tool: NormalizedTool): string {
   );
 
   const allKeys = Object.keys(propertiesRaw);
-  const preferred = PREFERRED_PARAM_ORDER[wireName];
+  const preferred =
+    wireName === "exec_command" && supportsExecEscalation(permissionContext)
+      ? EXEC_COMMAND_ESCALATION_PARAM_ORDER
+      : PREFERRED_PARAM_ORDER[wireName];
   const selectedKeys = preferred
     ? preferred.filter((key) => allKeys.includes(key))
     : [
@@ -164,7 +190,7 @@ function buildExampleSnippet(tools: NormalizedTool[], cwd?: string): string {
  */
 export class McpToolCatalogRenderer {
   renderInitialCatalog(options: McpInitialCatalogOptions): string {
-    const { tools, deferredNamespaces = [], cwd, mcpSettings } = options;
+    const { tools, deferredNamespaces = [], cwd, mcpSettings, permissionContext } = options;
     const effectiveMcpSettings = mcpSettings ?? mcpSettingsStore.getSnapshot().settings;
     const visibleTools = mcpSettingsStore.filterVisibleTools(tools, effectiveMcpSettings);
 
@@ -194,7 +220,7 @@ export class McpToolCatalogRenderer {
     for (const tool of coreTools) {
       const wireName = tool.identity.qualifiedName || tool.identity.name;
       const desc = WebToolRegistry.getCuratedDescription(tool, true);
-      const paramText = formatParamList(tool);
+      const paramText = formatParamList(tool, permissionContext);
       lines.push(
         paramText
           ? `- \`${wireName}\` (${paramText}): ${desc}`

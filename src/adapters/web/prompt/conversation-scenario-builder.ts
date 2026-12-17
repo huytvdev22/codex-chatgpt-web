@@ -40,6 +40,7 @@ export interface ScenarioBuilderInput {
   hasToolResults: boolean;
   hasToolErrors?: boolean;
   hasApplyPatchError?: boolean;
+  permissionRecoveryHint?: string;
   hasUserInputAnswer?: boolean;
   userInputAnswersText?: string;
   includeEnvironment?: boolean;
@@ -80,6 +81,7 @@ export function detectConversationScenario(input: {
   hasToolResults: boolean;
   hasToolErrors?: boolean;
   hasApplyPatchError?: boolean;
+  permissionRecoveryHint?: string;
   hasUserInputAnswer?: boolean;
 }): ConversationScenario {
   if (input.isStructuredJsonOutput) {
@@ -183,6 +185,9 @@ export class ConversationScenarioBuilder {
           if (input.hasApplyPatchError) {
             projectContext.push(APPLY_PATCH_ERROR_RECOVERY_HINT);
           }
+          if (input.permissionRecoveryHint) {
+            projectContext.push(input.permissionRecoveryHint);
+          }
           projectContext.push(input.toolResultsText);
         }
 
@@ -249,11 +254,16 @@ export class ConversationScenarioBuilder {
       }
 
       case "PLAN_CONTINUATION": {
-        openingSection = input.hasApplyPatchError
-          ? `${TOOL_ERROR_FEEDBACK_PROMPT}\n\n${APPLY_PATCH_ERROR_RECOVERY_HINT}`
-          : input.hasToolErrors
-            ? TOOL_ERROR_FEEDBACK_PROMPT
-            : IMPLEMENT_PLAN_CONTINUATION_PROMPT;
+        const planErrorHints = [
+          input.hasApplyPatchError ? APPLY_PATCH_ERROR_RECOVERY_HINT : "",
+          input.permissionRecoveryHint || "",
+        ].filter(Boolean);
+        openingSection =
+          planErrorHints.length > 0
+            ? [TOOL_ERROR_FEEDBACK_PROMPT, ...planErrorHints].join("\n\n")
+            : input.hasToolErrors
+              ? TOOL_ERROR_FEEDBACK_PROMPT
+              : IMPLEMENT_PLAN_CONTINUATION_PROMPT;
         sections.push(openingSection);
         this.appendContinuationSections(sections, input, {
           includeToolResults: true,
@@ -263,9 +273,14 @@ export class ConversationScenarioBuilder {
       }
 
       case "TOOL_ERROR_FEEDBACK": {
-        openingSection = input.hasApplyPatchError
-          ? `${TOOL_ERROR_FEEDBACK_PROMPT}\n\n${APPLY_PATCH_ERROR_RECOVERY_HINT}`
-          : TOOL_ERROR_FEEDBACK_PROMPT;
+        const errorHints = [
+          input.hasApplyPatchError ? APPLY_PATCH_ERROR_RECOVERY_HINT : "",
+          input.permissionRecoveryHint || "",
+        ].filter(Boolean);
+        openingSection =
+          errorHints.length > 0
+            ? [TOOL_ERROR_FEEDBACK_PROMPT, ...errorHints].join("\n\n")
+            : TOOL_ERROR_FEEDBACK_PROMPT;
         sections.push(openingSection);
         this.appendContinuationSections(sections, input, {
           includeToolResults: true,

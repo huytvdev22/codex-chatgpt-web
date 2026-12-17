@@ -172,6 +172,26 @@ export const APPLY_PATCH_ERROR_RECOVERY_HINT = `[LỖI ĐỐI CHIẾU apply_patc
 - Nhờ bạn đọc lại chính xác vùng cần sửa trong file thật (dùng \`read_file\` hoặc \`exec_command\` với \`Get-Content -Encoding UTF8 -LiteralPath ...\` kèm đánh số dòng) để đối chiếu đúng từng ký tự/dòng trống, hoặc thu nhỏ phạm vi hunk trước khi gọi lại \`apply_patch\`.`;
 
 /**
+ * Gợi ý động khi lệnh bị sandbox chặn ở chế độ cho phép xin quyền nâng cao (Ask for approval / Approve for me)
+ */
+export const SANDBOX_ESCALATION_HINT = `Mình thấy lệnh vừa rồi có vẻ bị sandbox trên máy chặn quyền hoặc mạng rồi. Nếu lệnh đó cần thiết để làm tiếp, bạn gọi lại \`exec_command\` kèm \`"sandbox_permissions": "require_escalated"\` và \`"justification": "<câu hỏi ngắn xin phép mình>"\` để app trên máy mình bật nút cho mình duyệt nha.`;
+
+/**
+ * Gợi ý động khi lệnh bị sandbox chặn ở chế độ granular có tool request_permissions
+ */
+export const SANDBOX_REQUEST_PERMISSIONS_HINT = `Mình thấy lệnh vừa rồi bị sandbox chặn quyền/mạng, mà phiên này tắt xin quyền trực tiếp trên \`exec_command\`. Bạn gọi tool \`request_permissions\` để xin đúng quyền mạng hoặc thư mục cần thiết trước rồi hãy chạy lại lệnh nhé.`;
+
+/**
+ * Gợi ý động khi lệnh bị sandbox chặn nhưng phiên đang khóa xin quyền (never / granular_blocked)
+ */
+export const SANDBOX_BLOCKED_NO_ESCALATION_HINT = `Lệnh vừa rồi bị sandbox chặn và phiên này đang khóa hộp thoại xin quyền, nên bạn đừng truyền \`sandbox_permissions\` (sẽ bị từ chối lệnh). Hãy thử cách làm trong phạm vi thư mục dự án hoặc báo lại giới hạn này để mình tự xử lý nhé.`;
+
+/**
+ * Gợi ý động khi lệnh require_escalated bị từ chối duyệt bởi user hoặc auto_review
+ */
+export const APPROVAL_REJECTED_HINT = `Lệnh vừa rồi không được duyệt rồi, bạn đừng tự chạy lại y hệt nhé — hãy thử phương án an toàn hơn hoặc nhắn giải thích ngắn để mình xem và tự quyết nha.`;
+
+/**
  * Tạo prompt nhắc nội bộ khi model web vừa lặp lại đúng công cụ + tham số vừa thất bại ở lượt trước.
  */
 export function buildRepeatedFailedToolRecoveryPrompt(options: {
