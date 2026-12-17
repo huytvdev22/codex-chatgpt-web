@@ -592,6 +592,77 @@ export class CodexPayloadNormalizer {
   }
 
   /**
+   * Trích tóm tắt ngắn (tối đa 72 ký tự, 1 dòng) cho lệnh hoặc đường dẫn đích của tool_call
+   * để đính vào nhãn `Kết quả #N`, giúp model không lẫn lệnh khi chạy song song hoặc khi output trống.
+   */
+  private static extractToolCallSummary(
+    name: string,
+    rawArgsOrInput: unknown,
+  ): string | undefined {
+    const sanitize = (raw: string): string | undefined => {
+      const cleaned = raw.replace(/[`\r\n\t]+/g, " ").replace(/\s+/g, " ").trim();
+      if (!cleaned) return undefined;
+      return cleaned.length > 72 ? `${cleaned.slice(0, 69).trimEnd()}...` : cleaned;
+    };
+
+    if (name === "apply_patch" && typeof rawArgsOrInput === "string") {
+      const matches = Array.from(
+        rawArgsOrInput.matchAll(/^\*\*\*\s+(?:Update|Add|Delete)\s+File:\s*(.+)$/gm),
+      )
+        .map((m) => (m[1] || "").trim())
+        .filter(Boolean);
+      if (matches.length > 0) {
+        const suffix = matches.length > 1 ? ` (+${matches.length - 1})` : "";
+        return sanitize(`${matches[0]}${suffix}`);
+      }
+      return undefined;
+    }
+
+    let parsedObj: Record<string, unknown> | null = null;
+    if (typeof rawArgsOrInput === "string") {
+      const trimmed = rawArgsOrInput.trim();
+      if (trimmed.startsWith("{")) {
+        try {
+          const parsed = JSON.parse(trimmed);
+          if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+            parsedObj = parsed as Record<string, unknown>;
+          }
+        } catch {
+          // Bỏ qua nếu arguments không phải JSON hoàn chỉnh
+        }
+      }
+    } else if (
+      rawArgsOrInput &&
+      typeof rawArgsOrInput === "object" &&
+      !Array.isArray(rawArgsOrInput)
+    ) {
+      parsedObj = rawArgsOrInput as Record<string, unknown>;
+    }
+
+    if (!parsedObj) return undefined;
+
+    const preferredKeys = [
+      "cmd",
+      "command",
+      "path",
+      "file_path",
+      "AbsolutePath",
+      "TargetFile",
+      "query",
+      "q",
+      "pattern",
+      "url",
+    ];
+    for (const key of preferredKeys) {
+      const value = parsedObj[key];
+      if (typeof value === "string" && value.trim()) {
+        return sanitize(value);
+      }
+    }
+    return undefined;
+  }
+
+  /**
    * Trích xuất nhóm kết quả công cụ ở cuối turn (Trailing Tool Results).
    * Thuật toán:
    * - Quét ngược từ cuối input lên đầu.
@@ -599,24 +670,44 @@ export class CodexPayloadNormalizer {
    * - Bỏ qua các item control/harness trong suốt (`compaction_trigger`, `context_compaction`,
    *   `additional_tools`, message `developer`/`system`, internal system message của Codex như `<command_sessions>`).
    * - Dừng lại ngay khi gặp item thuộc về turn trước đó sau khi đã thu được ít nhất 1 output.
-   * - Ghép nối call_id ngược về tool call tương ứng để xác định tên tool và kind.
+   * - Ghép nối call_id ngược về tool call tương ứng để xác định tên tool, tóm tắt lệnh và kind.
    */
   static extractTrailingToolResults(rawPayload: CodexRawPayload): NormalizedToolResult[] {
     const input = rawPayload.input || [];
     const trailingResults: NormalizedToolResult[] = [];
 
-    // Tạo map call_id -> { name, kind } từ toàn bộ input để tra cứu
-    const callMap = new Map<string, { name: string; kind: "function" | "custom" }>();
+    // Tạo map call_id -> { name, kind, summary } từ toàn bộ input để tra cứu
+    const callMap = new Map<
+      string,
+      { name: string; kind: "function" | "custom"; summary?: string }
+    >();
     for (const item of input) {
       if (!item) continue;
       if (item.type === "function_call" && item.call_id) {
-        callMap.set(String(item.call_id), { name: String(item.name || ""), kind: "function" });
+        const name = String(item.name || "");
+        callMap.set(String(item.call_id), {
+          name,
+          kind: "function",
+          summary: this.extractToolCallSummary(name, (item as any).arguments),
+        });
       } else if (item.type === "custom_tool_call" && item.call_id) {
-        callMap.set(String(item.call_id), { name: String(item.name || ""), kind: "custom" });
+        const name = String(item.name || "");
+        callMap.set(String(item.call_id), {
+          name,
+          kind: "custom",
+          summary: this.extractToolCallSummary(name, (item as any).input),
+        });
       } else if (item.type === "tool_search_call") {
         const callId = String((item as any).call_id || (item as any).id || "");
         if (callId) {
-          callMap.set(callId, { name: "tool_search", kind: "function" });
+          callMap.set(callId, {
+            name: "tool_search",
+            kind: "function",
+            summary: this.extractToolCallSummary(
+              "tool_search",
+              (item as any).arguments,
+            ),
+          });
         }
       }
     }
@@ -631,6 +722,7 @@ export class CodexPayloadNormalizer {
         trailingResults.unshift({
           callId,
           toolName: callInfo?.name,
+          ...(callInfo?.summary ? { callSummary: callInfo.summary } : {}),
           kind: callInfo?.kind || (item.type === "custom_tool_call_output" ? "custom" : "function"),
           output: this.stringifyToolOutput(item.output),
         });

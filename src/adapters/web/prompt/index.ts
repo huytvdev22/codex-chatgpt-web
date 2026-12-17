@@ -44,6 +44,7 @@ export {
   promptCompiler,
   truncateToolResult,
   isApplyPatchVerificationError,
+  isSilentExitCodeOneOutput,
   isToolResultError,
   isImplementingPlanRequest,
   isStructuredJsonOutputTurn,
