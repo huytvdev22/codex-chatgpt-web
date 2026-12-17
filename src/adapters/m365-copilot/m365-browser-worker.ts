@@ -674,14 +674,40 @@ export class M365BrowserWorker extends BaseWebBrowserWorker<
         options.existingConversationId ||
         this.retainedConversationIds.get(page) ||
         currentConversationId;
+      const normalizedTargetId = targetId
+        ? normalizeM365ConversationId(targetId) ?? targetId.toLowerCase()
+        : undefined;
       const targetUrl = targetId
         ? buildM365ConversationUrl(targetId, resolveM365Origin(currentUrl))
         : `${resolveM365Origin(currentUrl)}/chat`;
       await this.reloadOrGotoUrl(page, targetUrl, 30_000);
-      if (targetId) {
-        const normalizedId =
-          normalizeM365ConversationId(targetId) ?? targetId.toLowerCase();
-        this.retainedConversationIds.set(page, normalizedId);
+      if (isM365LoginUrl(page.url())) {
+        await this.waitForM365AuthSettle(page, options.signal);
+        const postAuthUrl = targetId
+          ? buildM365ConversationUrl(targetId, resolveM365Origin(page.url()))
+          : `${resolveM365Origin(page.url())}/chat`;
+        const isTargetReady = (url: string) =>
+          normalizedTargetId
+            ? parseM365ConversationId(url) === normalizedTargetId
+            : isM365ChatHomeUrl(url);
+        if (!isTargetReady(page.url())) {
+          await this.gotoM365Url(
+            page,
+            postAuthUrl,
+            isTargetReady,
+            options.signal,
+            settledUrl =>
+              targetId
+                ? buildM365ConversationUrl(
+                    targetId,
+                    resolveM365Origin(settledUrl),
+                  )
+                : `${resolveM365Origin(settledUrl)}/chat`,
+          );
+        }
+      }
+      if (normalizedTargetId) {
+        this.retainedConversationIds.set(page, normalizedTargetId);
       }
       return;
     }
@@ -774,23 +800,27 @@ export class M365BrowserWorker extends BaseWebBrowserWorker<
       isBusy: async () =>
         await page
           .evaluate(({ editorSelector, stopSelector }) => {
-            const stopButton = document.querySelector(stopSelector);
-            const editors = Array.from(
-              document.querySelectorAll<HTMLElement>(editorSelector),
-            );
-            const visibleEditor = editors.find(editor => {
-              const style = window.getComputedStyle(editor);
-              const rect = editor.getBoundingClientRect();
+            const isElementVisible = (el: HTMLElement): boolean => {
+              const style = window.getComputedStyle(el);
+              const rect = el.getBoundingClientRect();
               return (
                 style.display !== "none" &&
                 style.visibility !== "hidden" &&
                 rect.width > 0 &&
                 rect.height > 0
               );
-            });
+            };
+            const stopButtons = Array.from(
+              document.querySelectorAll<HTMLElement>(stopSelector),
+            );
+            const hasVisibleStop = stopButtons.some(isElementVisible);
+            const editors = Array.from(
+              document.querySelectorAll<HTMLElement>(editorSelector),
+            );
+            const visibleEditor = editors.find(isElementVisible);
             const editorDisabled =
               visibleEditor?.getAttribute("aria-disabled") === "true";
-            return Boolean(stopButton) || editorDisabled;
+            return hasVisibleStop || editorDisabled;
           }, {
             editorSelector: M365_CHAT_EDITOR_SELECTOR,
             stopSelector: CHAT_SELECTORS.stopButton,

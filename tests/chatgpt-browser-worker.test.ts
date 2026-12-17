@@ -11,7 +11,10 @@ import {
   selectPreferredChatGptResponse,
   type ChatGptResponseBaseline,
 } from "../src/adapters/chatgpt";
-import { BaseWebBrowserWorker } from "../src/adapters/web/browser";
+import {
+  BaseWebBrowserWorker,
+  BrowserComposerBusyError,
+} from "../src/adapters/web/browser";
 import { PerformanceTurnContext } from "../src/adapters/web/execution/performance-turn-context";
 
 class TestableChatGptWorker extends ChatGptBrowserWorker {
@@ -1464,6 +1467,21 @@ describe("ChatGptBrowserWorker, DomObserver, ClipboardSalvage & CapabilityPicker
           isGenerating: true,
           isCompleted: false,
           hasCopyControl: false,
+          networkInFlight: false,
+          networkState: "finished",
+          timedOut: false,
+        },
+        { prompt: "short", idleTimeoutMs: 120_000 },
+      ),
+    ).toBe(120_000);
+
+    expect(
+      worker.callResolveStall(
+        {
+          text: "",
+          isGenerating: true,
+          isCompleted: false,
+          hasCopyControl: false,
           isThinking: true,
           networkInFlight: true,
           networkState: "in_flight",
@@ -1472,5 +1490,34 @@ describe("ChatGptBrowserWorker, DomObserver, ClipboardSalvage & CapabilityPicker
         { prompt: "short", reasoning: "high" },
       ),
     ).toBe(360_000);
+  });
+
+  test("submitPrompt ném BrowserComposerBusyError nếu nút Stop kẹt suốt 15s và chưa từng bấm Send", async () => {
+    const worker = new TestableChatGptWorker();
+    const realNow = Date.now;
+    let fakeNow = 1_000_000;
+    Date.now = () => fakeNow;
+    try {
+      const stopLoc = {
+        isVisible: async () => true,
+      };
+      const fakePage = {
+        waitForTimeout: async () => {
+          fakeNow += 20_000;
+        },
+        locator: (selector: string) => {
+          if (selector.includes("stop-button")) {
+            return { count: async () => 1, nth: () => stopLoc };
+          }
+          return { count: async () => 0 };
+        },
+      } as unknown as Page;
+
+      await expect(
+        worker.callSubmitPrompt(fakePage, { prompt: "hello" }),
+      ).rejects.toBeInstanceOf(BrowserComposerBusyError);
+    } finally {
+      Date.now = realNow;
+    }
   });
 });

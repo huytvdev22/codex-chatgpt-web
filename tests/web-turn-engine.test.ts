@@ -2221,6 +2221,7 @@ describe("WebTurnEngine & WebProviderAdapter Contract Tests", () => {
     expect(reloadPerCall).toEqual([false, true, false]);
 
     // runManagedTurn cũng hỗ trợ safe 1-shot recovery khi !hasEmittedOutput
+    // (kể cả khi trước đó chỉ phát chunk toàn khoảng trắng)
     let managedCalls = 0;
     const managedReloads: boolean[] = [];
     const managedEngine = new WebTurnEngine({
@@ -2235,10 +2236,11 @@ describe("WebTurnEngine & WebProviderAdapter Contract Tests", () => {
       },
       browser: {
         launcherProviderId: "claude",
-        executeTurn: async ({ forceReloadConversation }) => {
+        executeTurn: async ({ forceReloadConversation, onChunk }) => {
           managedCalls += 1;
           managedReloads.push(Boolean(forceReloadConversation));
           if (managedCalls === 1) {
+            onChunk?.("   \n ");
             throw new BrowserComposerBusyError("[Claude] Composer vẫn đang bận");
           }
           return { rawResponse: "Managed OK" };
@@ -2246,7 +2248,12 @@ describe("WebTurnEngine & WebProviderAdapter Contract Tests", () => {
       },
     });
     const managedRes = await managedEngine.runManagedTurn(
-      { modelId: "claude/auto", prompt: "hi", conversationKey: "m-1" },
+      {
+        modelId: "claude/auto",
+        prompt: "hi",
+        conversationKey: "m-1",
+        onChunk: () => {},
+      },
       { headers: new Headers() },
     );
     expect(managedCalls).toBe(2);

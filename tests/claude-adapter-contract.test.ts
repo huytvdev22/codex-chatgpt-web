@@ -20,6 +20,7 @@ import {
   parseClaudeTriggerLabel,
   selectPreferredClaudeResponse,
 } from "../src/adapters/claude";
+import { BrowserComposerBusyError } from "../src/adapters/web/browser";
 import type { WebProviderDefinition } from "../src/adapters/web/definition";
 import { WebTurnEngine } from "../src/adapters/web/engine";
 import type { CodexParsedRequest } from "../src/types";
@@ -831,5 +832,44 @@ describe("ClaudeAdapter contract, URL helpers, discovery & response selection", 
         { prompt: "hi", reasoning: "high" },
       ),
     ).toBe(360_000);
+  });
+
+  test("ClaudeBrowserWorker submitPrompt ném BrowserComposerBusyError khi Stop/streaming kẹt và chưa bấm Send", async () => {
+    class SubmitInspectableClaudeWorker extends ClaudeBrowserWorker {
+      public async callSubmit(
+        page: Page,
+        options: Parameters<ClaudeBrowserWorker["submitPrompt"]>[1],
+      ): Promise<void> {
+        return this.submitPrompt(page, options);
+      }
+    }
+
+    const worker = new SubmitInspectableClaudeWorker();
+    const realNow = Date.now;
+    let fakeNow = 2_000_000;
+    Date.now = () => fakeNow;
+    try {
+      const stopLoc = { isVisible: async () => true };
+      const fakePage = {
+        waitForTimeout: async () => {
+          fakeNow += 20_000;
+        },
+        locator: (selector: string) => {
+          if (selector === CLAUDE_SELECTORS.stopButton) {
+            return { count: async () => 1, nth: () => stopLoc };
+          }
+          return {
+            count: async () => 0,
+            first: () => ({ isVisible: async () => false }),
+          };
+        },
+      } as unknown as Page;
+
+      await expect(
+        worker.callSubmit(fakePage, { prompt: "hello" }),
+      ).rejects.toBeInstanceOf(BrowserComposerBusyError);
+    } finally {
+      Date.now = realNow;
+    }
   });
 });

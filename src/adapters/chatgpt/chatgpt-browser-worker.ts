@@ -2,6 +2,7 @@ import type { Locator, Page } from "playwright-core";
 import { PerformanceTurnContext } from "../web/execution/performance-turn-context";
 import {
   BaseWebBrowserWorker,
+  BrowserComposerBusyError,
   BrowserHardTimeoutError,
   BrowserIdleTimeoutError,
   GenerationNetworkTracker,
@@ -408,6 +409,7 @@ export class ChatGptBrowserWorker extends BaseWebBrowserWorker<
     let trialFailures = 0;
     let clickOutcome = "not-attempted";
     let lastComposerLength: number | null = null;
+    let lastStopVisible = false;
 
     while (Date.now() < submitDeadline) {
       if (options.signal?.aborted) {
@@ -420,6 +422,7 @@ export class ChatGptBrowserWorker extends BaseWebBrowserWorker<
         page,
         CHATGPT_SELECTORS.stopButton,
       );
+      lastStopVisible = Boolean(stopVisible);
       if (
         clickAttempted &&
         (Boolean(stopVisible) ||
@@ -506,9 +509,11 @@ export class ChatGptBrowserWorker extends BaseWebBrowserWorker<
       await page.waitForTimeout(150);
     }
 
-    throw new Error(
-      `[chatgpt-worker] Không thể xác nhận prompt đã được gửi trong 15 giây (clickAttempted=${clickAttempted}, clickOutcome=${clickOutcome}, trialFailures=${trialFailures}, composerLength=${lastComposerLength ?? "unreadable"}).`,
-    );
+    const errorMessage = `[chatgpt-worker] Không thể xác nhận prompt đã được gửi trong 15 giây (clickAttempted=${clickAttempted}, clickOutcome=${clickOutcome}, trialFailures=${trialFailures}, composerLength=${lastComposerLength ?? "unreadable"}, stopVisible=${lastStopVisible}).`;
+    if (!clickAttempted && lastStopVisible) {
+      throw new BrowserComposerBusyError(errorMessage);
+    }
+    throw new Error(errorMessage);
   }
 
   protected override shouldDelayFirstObservation(): boolean {

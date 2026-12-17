@@ -2,6 +2,7 @@ import type { Locator, Page } from "playwright-core";
 import { PerformanceTurnContext } from "../web/execution/performance-turn-context";
 import {
   BaseWebBrowserWorker,
+  BrowserComposerBusyError,
   BrowserHardTimeoutError,
   BrowserIdleTimeoutError,
   GenerationNetworkTracker,
@@ -716,9 +717,11 @@ export class ClaudeBrowserWorker extends BaseWebBrowserWorker<
       await page.waitForTimeout(150);
     }
 
-    throw new Error(
-      `[claude-worker] Không thể xác nhận prompt đã được gửi trong 15 giây (clickAttempted=${clickAttempted}, clickOutcome=${clickOutcome}, trialFailures=${trialFailures}, composerLength=${lastComposerLength ?? "unreadable"}, domBusy=${lastDomBusy}, inFlight=${this.hasInFlightGeneration(page)}${lastErrorDetail ? `, detail=${lastErrorDetail}` : ""}).`,
-    );
+    const errorMessage = `[claude-worker] Không thể xác nhận prompt đã được gửi trong 15 giây (clickAttempted=${clickAttempted}, clickOutcome=${clickOutcome}, trialFailures=${trialFailures}, composerLength=${lastComposerLength ?? "unreadable"}, domBusy=${lastDomBusy}, inFlight=${this.hasInFlightGeneration(page)}${lastErrorDetail ? `, detail=${lastErrorDetail}` : ""}).`;
+    if (!clickAttempted && lastDomBusy) {
+      throw new BrowserComposerBusyError(errorMessage);
+    }
+    throw new Error(errorMessage);
   }
 
   protected override shouldDelayFirstObservation(): boolean {

@@ -361,42 +361,43 @@ export abstract class BaseWebBrowserWorker<
     if (!observation.isGenerating && !observation.networkInFlight) {
       return undefined;
     }
+    let stallTimeoutMs: number;
     if (
       observation.networkState === "finished" &&
       config.finishedNetworkMs !== undefined
     ) {
-      return config.finishedNetworkMs;
-    }
+      stallTimeoutMs = config.finishedNetworkMs;
+    } else {
+      const hasAnswerText =
+        observation.text.trim().length > 0 ||
+        (observation.observedTextLength ?? 0) > 0;
+      const isHighReasoning =
+        (config.reasoning || "").trim().toLowerCase() === "high";
+      const isLongPrompt =
+        (options?.prompt?.length ?? 0) >=
+        (config.longPromptThresholdChars ?? 8_000);
+      const isThinking = observation.isThinking === true;
+      const deepThinkingMs = config.deepThinkingMs ?? config.activeMs;
+      const inFlightDeepThinkingMs =
+        config.inFlightDeepThinkingMs ?? deepThinkingMs;
 
-    const hasAnswerText =
-      observation.text.trim().length > 0 ||
-      (observation.observedTextLength ?? 0) > 0;
-    const isHighReasoning =
-      (config.reasoning || "").trim().toLowerCase() === "high";
-    const isLongPrompt =
-      (options?.prompt?.length ?? 0) >=
-      (config.longPromptThresholdChars ?? 8_000);
-    const isThinking = observation.isThinking === true;
-    const deepThinkingMs = config.deepThinkingMs ?? config.activeMs;
-    const inFlightDeepThinkingMs =
-      config.inFlightDeepThinkingMs ?? deepThinkingMs;
-
-    let stallTimeoutMs = config.noActivityMs;
-    if (observation.networkState === "in_flight") {
-      if (!hasAnswerText && (isHighReasoning || (isThinking && isLongPrompt))) {
-        stallTimeoutMs = inFlightDeepThinkingMs;
-      } else if (!hasAnswerText && (isThinking || isLongPrompt)) {
+      stallTimeoutMs = config.noActivityMs;
+      if (observation.networkState === "in_flight") {
+        if (!hasAnswerText && (isHighReasoning || (isThinking && isLongPrompt))) {
+          stallTimeoutMs = inFlightDeepThinkingMs;
+        } else if (!hasAnswerText && (isThinking || isLongPrompt)) {
+          stallTimeoutMs = deepThinkingMs;
+        } else {
+          stallTimeoutMs = config.activeMs;
+        }
+      } else if (
+        !hasAnswerText &&
+        (isHighReasoning || (isThinking && isLongPrompt))
+      ) {
         stallTimeoutMs = deepThinkingMs;
-      } else {
+      } else if (hasAnswerText || isThinking || isLongPrompt) {
         stallTimeoutMs = config.activeMs;
       }
-    } else if (
-      !hasAnswerText &&
-      (isHighReasoning || (isThinking && isLongPrompt))
-    ) {
-      stallTimeoutMs = deepThinkingMs;
-    } else if (hasAnswerText || isThinking || isLongPrompt) {
-      stallTimeoutMs = config.activeMs;
     }
 
     if (

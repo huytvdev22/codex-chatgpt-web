@@ -1405,16 +1405,52 @@ export class AiStudioBrowserWorker extends BaseWebBrowserWorker<
   ): Promise<void> {
     await this.ensureComposerIdle(page, {
       isBusy: async () => {
-        const btnText = (
-          (await page
-            .locator(AI_STUDIO_DOM_SELECTORS.runOrStopButton)
-            .first()
-            .innerText({ timeout: 600 })
-            .catch(() => "")) || ""
-        )
-          .trim()
-          .toLowerCase();
-        return btnText.includes("stop") || btnText.includes("cancel");
+        const result = await page
+          .evaluate(
+            ({ btnSelector, liveSelector }) => {
+              const buttons = Array.from(
+                document.querySelectorAll<HTMLButtonElement>(btnSelector),
+              );
+              const isStop = buttons.some((btn) => {
+                const style = window.getComputedStyle(btn);
+                const rect = btn.getBoundingClientRect();
+                if (
+                  style.display === "none" ||
+                  style.visibility === "hidden" ||
+                  rect.width <= 0 ||
+                  rect.height <= 0
+                ) {
+                  return false;
+                }
+                const txt = (
+                  btn.getAttribute("aria-label") ||
+                  btn.getAttribute("mattooltip") ||
+                  btn.textContent ||
+                  ""
+                )
+                  .trim()
+                  .toLowerCase();
+                return txt.includes("stop") || txt.includes("cancel");
+              });
+              const liveText = Array.from(
+                document.querySelectorAll<HTMLElement>(liveSelector),
+              )
+                .map((el) =>
+                  (el.textContent || el.getAttribute("aria-label") || "").trim(),
+                )
+                .join(" ");
+              return {
+                isStop,
+                isRunningLive: /running/i.test(liveText),
+              };
+            },
+            {
+              btnSelector: AI_STUDIO_DOM_SELECTORS.runOrStopButton,
+              liveSelector: AI_STUDIO_DOM_SELECTORS.liveStatus,
+            },
+          )
+          .catch(() => ({ isStop: false, isRunningLive: false }));
+        return Boolean(result?.isStop || result?.isRunningLive);
       },
       signal,
       providerLabel: "AI Studio",

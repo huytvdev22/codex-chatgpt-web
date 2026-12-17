@@ -346,9 +346,15 @@ export class M365DomObserver {
             lastMsg.closest("[data-codex-turn-baseline]")),
       );
       // Tin nhắn đã được đánh dấu baseline ở lượt trước tuyệt đối luôn là tin nhắn cũ;
-      // không mở khóa chỉ vì innerHTML/textContent thay đổi do virtual scroll hay Code View.
+      // đồng thời giữ chốt fallback theo số lượng + text nếu virtual scroll remount mất attribute.
+      const isSameAsBaselineWithoutMark =
+        baselineCount > 0 &&
+        aiMessages.length <= baselineCount &&
+        Boolean(before.lastText) &&
+        currentLastText === before.lastText;
       const isLastMsgOld =
         (baselineCount > 0 && isMarkedBaseline) ||
+        isSameAsBaselineWithoutMark ||
         isCancellationMessage;
 
       if (isLastMsgOld) {
@@ -514,7 +520,7 @@ export class M365DomObserver {
         return {
           isGenerating: true,
           blocks: [],
-          isNew: true,
+          isNew: !isLastMsgOld,
           hasContent:
             (currentLastText.length > 0 || liveCodeBlocks.length > 0) &&
             !isCancellationMessage,

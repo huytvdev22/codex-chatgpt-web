@@ -746,5 +746,36 @@ describe("M365 browser worker migration contract", () => {
         { prompt: "short" },
       ),
     ).toBe(180_000);
+
+    // forceReloadConversation bị SSO redirect sang login.microsoftonline.com phải settle auth rồi về đúng hội thoại
+    let currentUrl = `https://m365.cloud.microsoft/chat/conversation/${convId}`;
+    let authSettled = false;
+    const gotoUrls: string[] = [];
+    const ssoPage: any = {
+      url: () => currentUrl,
+      reload: async () => {
+        currentUrl = "https://login.microsoftonline.com/common/oauth2/authorize";
+      },
+      goto: async (url: string) => {
+        gotoUrls.push(url);
+        currentUrl = url;
+      },
+      evaluate: async () => {
+        // Giả lập silent SSO tự chuyển về trang chat M365 ngay trong quá trình settle
+        authSettled = true;
+        currentUrl = "https://m365.cloud.microsoft/chat";
+        return false;
+      },
+      waitForLoadState: async () => {},
+    };
+    await worker.callNavigate(ssoPage, {
+      prompt: "hi",
+      existingConversationId: convId,
+      forceReloadConversation: true,
+    });
+    expect(authSettled).toBe(true);
+    expect(gotoUrls).toContain(
+      `https://m365.cloud.microsoft/chat/conversation/${convId}`,
+    );
   });
 });

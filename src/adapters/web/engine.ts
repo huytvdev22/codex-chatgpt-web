@@ -1685,6 +1685,7 @@ export class WebTurnEngine {
         currentProfileId = retryNextProfileId;
         attemptedProfileIds.add(retryNextProfileId);
         forceNewConversation = true;
+        forceReloadAfterRecovery = false;
         continue;
       }
       break;
@@ -2088,6 +2089,7 @@ export class WebTurnEngine {
           currentProfileId = retryNextProfileId;
           attemptedProfileIds.add(retryNextProfileId);
           forceNewConversation = true;
+          forceReloadAfterRecovery = false;
           continue;
         }
         throw new Error(`[${this.definition.logPrefix}] Raw turn exited unexpectedly without result`);
@@ -2254,13 +2256,13 @@ export class WebTurnEngine {
             streamIncremental: request.streamIncremental === true,
             onChunk: request.onChunk
               ? (chunk: string) => {
-                  if (chunk) hasEmittedOutput = true;
+                  if (chunk.trim().length > 0) hasEmittedOutput = true;
                   request.onChunk?.(chunk);
                 }
               : undefined,
             onTextSnapshot: request.onTextSnapshot
               ? (snapshot: string) => {
-                  if (snapshot) hasEmittedOutput = true;
+                  if (snapshot.trim().length > 0) hasEmittedOutput = true;
                   request.onTextSnapshot?.(snapshot);
                 }
               : undefined,
@@ -2406,6 +2408,7 @@ export class WebTurnEngine {
           currentProfileId = retryNextProfileId;
           attemptedProfileIds.add(retryNextProfileId);
           forceNewConversation = true;
+          forceReloadAfterRecovery = false;
           continue;
         }
         throw new Error(`[${this.definition.logPrefix}] Raw turn exited unexpectedly without result`);
