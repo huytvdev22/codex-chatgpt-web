@@ -8,6 +8,7 @@ import {
 } from "../src/adapters/web";
 import {
   APPROVAL_REJECTED_HINT,
+  SANDBOX_AUTO_REVIEW_ESCALATION_HINT,
   SANDBOX_BLOCKED_NO_ESCALATION_HINT,
   SANDBOX_ESCALATION_HINT,
   SANDBOX_REQUEST_PERMISSIONS_HINT,
@@ -207,6 +208,18 @@ describe("Web Permission & Approval Two-Layer Prompt Tests", () => {
     });
     expect(catalog).toContain("- `request_permissions` (`permissions*`, `scope`):");
     expect(catalog).not.toContain("`sandbox_permissions`");
+
+    // Nếu request có danh sách tool thực tế nhưng KHÔNG có request_permissions -> không xúi gọi tool ảo
+    const withoutToolWire: any = {
+      ...rawWire,
+      tools: [makeExecTool()],
+    };
+    const normWithoutTool = CodexPayloadNormalizer.normalize(CodexRawPayload.from(withoutToolWire), {
+      parsed: parseRequest(withoutToolWire),
+    });
+    expect(normWithoutTool.permissionContext?.approvalMechanism).toBe("granular_blocked");
+    expect(normWithoutTool.permissionContext?.hasRequestPermissionsTool).toBeUndefined();
+    expect(normWithoutTool.environmentContext).not.toContain("gọi tool request_permissions");
   });
 
   test("Đổi mode giữa phiên (Full access -> Approve for me): lấy block <permissions instructions> mới nhất và WebPromptSessionStore tự bật includeEnvironment", () => {
@@ -260,11 +273,17 @@ describe("Web Permission & Approval Two-Layer Prompt Tests", () => {
     expect(dirChanged.includeEnvironment).toBe(true);
   });
 
-  test("Lớp động (Just-in-Time Hint): nhắc đúng nhánh khi bị sandbox chặn, khi bị reject, và không false-positive với exit code 0", () => {
-    const buildToolResultTurn = (permBody: string, toolOutput: string) => {
+  test("Lớp động (Just-in-Time Hint): phân biệt auto_review vs Ask for approval, khi bị reject, granular và chống false-positive exit code 0", () => {
+    const requestPermTool = {
+      type: "function",
+      name: "request_permissions",
+      description: "Request extra permissions",
+      parameters: { type: "object", properties: { permissions: { type: "object" } }, required: ["permissions"] },
+    };
+    const buildToolResultTurn = (permBody: string, toolOutput: string, extraTools: any[] = []) => {
       const rawWire: any = {
         model: "gemini/4-hydrogen",
-        tools: [makeExecTool()],
+        tools: [makeExecTool(), ...extraTools],
         input: [
           makePermMessage(permBody),
           makeEnvMessage("/repo/demo", false),
@@ -293,12 +312,21 @@ describe("Web Permission & Approval Two-Layer Prompt Tests", () => {
       });
     };
 
-    // 1. Sandbox chặn ở Approve for me -> SANDBOX_ESCALATION_HINT
-    const escalated = buildToolResultTurn(
+    // 1a. Sandbox chặn ở Approve for me (auto_review) -> SANDBOX_AUTO_REVIEW_ESCALATION_HINT
+    const escalatedAutoReview = buildToolResultTurn(
       "`sandbox_mode` is `workspace-write`.\n# Escalation Requests\n`approvals_reviewer` is `auto_review`.",
       "Process exited with code 6\ncurl: (6) Could not resolve host: example.com",
     );
-    expect(escalated.finalPrompt).toContain(SANDBOX_ESCALATION_HINT);
+    expect(escalatedAutoReview.finalPrompt).toContain(SANDBOX_AUTO_REVIEW_ESCALATION_HINT);
+    expect(escalatedAutoReview.finalPrompt).not.toContain(SANDBOX_ESCALATION_HINT);
+
+    // 1b. Sandbox chặn ở Ask for approval (escalate_user) -> SANDBOX_ESCALATION_HINT
+    const escalatedUser = buildToolResultTurn(
+      "`sandbox_mode` is `workspace-write`.\n# Escalation Requests",
+      "Process exited with code 6\ncurl: (6) Could not resolve host: example.com",
+    );
+    expect(escalatedUser.finalPrompt).toContain(SANDBOX_ESCALATION_HINT);
+    expect(escalatedUser.finalPrompt).not.toContain(SANDBOX_AUTO_REVIEW_ESCALATION_HINT);
 
     // 2. Bị từ chối duyệt -> APPROVAL_REJECTED_HINT (ưu tiên cao nhất, chống loop)
     const rejected = buildToolResultTurn(
@@ -306,14 +334,22 @@ describe("Web Permission & Approval Two-Layer Prompt Tests", () => {
       "exec command rejected by user: Operation not permitted",
     );
     expect(rejected.finalPrompt).toContain(APPROVAL_REJECTED_HINT);
-    expect(rejected.finalPrompt).not.toContain(SANDBOX_ESCALATION_HINT);
+    expect(rejected.finalPrompt).not.toContain(SANDBOX_AUTO_REVIEW_ESCALATION_HINT);
 
-    // 3. Sandbox chặn ở granular + request_permissions -> SANDBOX_REQUEST_PERMISSIONS_HINT
+    // 3a. Sandbox chặn ở granular + có tool request_permissions thật -> SANDBOX_REQUEST_PERMISSIONS_HINT
     const granular = buildToolResultTurn(
       "`sandbox_mode` is `workspace-write`.\nApproval policy is `granular`.\n# request_permissions Tool",
       "Process exited with code 1\nError: EROFS: read-only file system",
+      [requestPermTool],
     );
     expect(granular.finalPrompt).toContain(SANDBOX_REQUEST_PERMISSIONS_HINT);
+
+    // 3b. Sandbox chặn ở granular nhưng activeCodingTools không có request_permissions -> SANDBOX_BLOCKED_NO_ESCALATION_HINT
+    const granularMissingTool = buildToolResultTurn(
+      "`sandbox_mode` is `workspace-write`.\nApproval policy is `granular`.\n# request_permissions Tool",
+      "Process exited with code 1\nError: EROFS: read-only file system",
+    );
+    expect(granularMissingTool.finalPrompt).toContain(SANDBOX_BLOCKED_NO_ESCALATION_HINT);
 
     // 4. Sandbox chặn ở workspace-write + never -> SANDBOX_BLOCKED_NO_ESCALATION_HINT
     const neverMode = buildToolResultTurn(

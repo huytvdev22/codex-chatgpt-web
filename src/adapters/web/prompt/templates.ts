@@ -172,9 +172,14 @@ export const APPLY_PATCH_ERROR_RECOVERY_HINT = `[LỖI ĐỐI CHIẾU apply_patc
 - Nhờ bạn đọc lại chính xác vùng cần sửa trong file thật (dùng \`read_file\` hoặc \`exec_command\` với \`Get-Content -Encoding UTF8 -LiteralPath ...\` kèm đánh số dòng) để đối chiếu đúng từng ký tự/dòng trống, hoặc thu nhỏ phạm vi hunk trước khi gọi lại \`apply_patch\`.`;
 
 /**
- * Gợi ý động khi lệnh bị sandbox chặn ở chế độ cho phép xin quyền nâng cao (Ask for approval / Approve for me)
+ * Gợi ý động khi lệnh bị sandbox chặn ở chế độ Ask for approval (hỏi người dùng duyệt trực tiếp)
  */
 export const SANDBOX_ESCALATION_HINT = `Mình thấy lệnh vừa rồi có vẻ bị sandbox trên máy chặn quyền hoặc mạng rồi. Nếu lệnh đó cần thiết để làm tiếp, bạn gọi lại \`exec_command\` kèm \`"sandbox_permissions": "require_escalated"\` và \`"justification": "<câu hỏi ngắn xin phép mình>"\` để app trên máy mình bật nút cho mình duyệt nha.`;
+
+/**
+ * Gợi ý động khi lệnh bị sandbox chặn ở chế độ Approve for me (auto_review tự duyệt hoặc bật hỏi người dùng)
+ */
+export const SANDBOX_AUTO_REVIEW_ESCALATION_HINT = `Mình thấy lệnh vừa rồi có vẻ bị sandbox trên máy chặn quyền hoặc mạng rồi. Nếu lệnh đó cần thiết để làm tiếp, bạn gọi lại \`exec_command\` kèm \`"sandbox_permissions": "require_escalated"\` và \`"justification": "<câu hỏi ngắn xin phép mình>"\` để hệ thống tự duyệt hoặc bật hỏi mình nha.`;
 
 /**
  * Gợi ý động khi lệnh bị sandbox chặn ở chế độ granular có tool request_permissions

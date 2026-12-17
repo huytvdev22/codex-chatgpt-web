@@ -1,6 +1,6 @@
 # 204 — Truyền ngữ cảnh Permission & Approval hai lớp (giọng "mình – bạn") cho Web Chatbot
 
-- **Trạng thái:** ⏳ Chờ User Test & Confirm
+- **Trạng thái:** ✅ Đã Confirm
 - **Phạm vi:** `all-providers`, `web`, `normalization`, `prompt`
 - **Bản ghi liên quan:** `rp_3b4706ce-9514-4482-acfc-fa1a57d77e74`
 
@@ -18,5 +18,5 @@
    - Chỉ mở `sandbox_permissions`, `justification` trên chữ ký `exec_command` khi `approvalMechanism` là `escalate_user` hoặc `escalate_auto_review`; ẩn tuyệt đối khi `never` / `granular_*`.
    - Đưa `request_permissions` lên `CORE_TIER_TOOL_NAMES` kèm mô tả tiếng Việt gọn.
 4. **`src/adapters/web/prompt/templates.ts`, `compiler.ts`, `conversation-scenario-builder.ts`**:
-   - Bổ sung lớp động Just-in-Time Hint (`SANDBOX_ESCALATION_HINT`, `SANDBOX_REQUEST_PERMISSIONS_HINT`, `SANDBOX_BLOCKED_NO_ESCALATION_HINT`, `APPROVAL_REJECTED_HINT`), ưu tiên bắt lỗi reject để chống vòng lặp retry và loại bỏ false-positive khi `exit code 0`.
-5. **Kiểm chứng:** Thêm `tests/web-permissions-prompt.test.ts` (6 test case / 31 assertions pass), chạy lại `check:architecture` (0 cycles) và xác minh trực tiếp trên trace thật `rp_3b4706ce-9514-4482-acfc-fa1a57d77e74`.
+   - Bổ sung lớp động Just-in-Time Hint (`SANDBOX_ESCALATION_HINT`, `SANDBOX_AUTO_REVIEW_ESCALATION_HINT`, `SANDBOX_REQUEST_PERMISSIONS_HINT`, `SANDBOX_BLOCKED_NO_ESCALATION_HINT`, `APPROVAL_REJECTED_HINT`), tách riêng câu nhắc cho `Approve for me` (`auto_review`), chỉ bật `granular_request_permissions` khi tool `request_permissions` thực sự có trong `activeCodingTools`, ưu tiên bắt lỗi reject để chống vòng lặp retry và loại bỏ false-positive khi `exit code 0`.
+5. **Kiểm chứng:** Thêm `tests/web-permissions-prompt.test.ts` (6 test case pass), chạy `bun run check:architecture` (0 cycles) và xác minh thực tế qua Codex Desktop + Codex CLI.

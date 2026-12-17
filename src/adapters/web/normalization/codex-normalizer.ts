@@ -186,7 +186,10 @@ export class CodexPayloadNormalizer {
   private static extractPermissionContext(
     rawPermText: string,
     protectedReadOnlySubpaths?: string[],
-    hasRequestPermissionsTool = false,
+    options?: {
+      hasActiveToolCatalog?: boolean;
+      hasRequestPermissionsTool?: boolean;
+    },
   ): NormalizedPermissionContext | undefined {
     const text = rawPermText.trim();
     if (!text) return undefined;
@@ -206,6 +209,9 @@ export class CodexPayloadNormalizer {
 
     if (!sandboxMode) return undefined;
 
+    const hasActiveToolCatalog = options?.hasActiveToolCatalog === true;
+    const hasRequestPermissionsTool = options?.hasRequestPermissionsTool === true;
+
     let approvalMechanism: NormalizedApprovalMechanism;
     if (
       /Approval policy is currently\s+`?never`?/i.test(text) ||
@@ -214,10 +220,13 @@ export class CodexPayloadNormalizer {
       approvalMechanism = "never";
     } else if (/Approval policy is\s+`?granular`?/i.test(text)) {
       const promptableSection = text.split(/automatically rejected instead of prompting/i)[0] || "";
-      const supportsRequestPermissions =
-        hasRequestPermissionsTool ||
+      const mentionedInText =
         /#\s*request_permissions\s+Tool/i.test(text) ||
         /-\s*`?request_permissions`?/i.test(promptableSection);
+      // Nếu request đã gửi danh sách tool thực tế, chỉ cho gọi request_permissions khi tool này thực sự có mặt.
+      const supportsRequestPermissions = hasActiveToolCatalog
+        ? hasRequestPermissionsTool
+        : hasRequestPermissionsTool || mentionedInText;
       approvalMechanism = supportsRequestPermissions
         ? "granular_request_permissions"
         : "granular_blocked";
@@ -238,9 +247,7 @@ export class CodexPayloadNormalizer {
       sandboxMode,
       approvalMechanism,
       ...(cleanedSubpaths ? { protectedReadOnlySubpaths: cleanedSubpaths } : {}),
-      ...(approvalMechanism === "granular_request_permissions" || hasRequestPermissionsTool
-        ? { hasRequestPermissionsTool: true }
-        : {}),
+      ...(hasRequestPermissionsTool ? { hasRequestPermissionsTool: true } : {}),
     };
   }
 
@@ -1065,7 +1072,10 @@ export class CodexPayloadNormalizer {
       ? this.extractPermissionContext(
           latestRawPermissionsText,
           latestEnvFields?.protectedReadOnlySubpaths,
-          hasRequestPermissionsTool,
+          {
+            hasActiveToolCatalog: activeCodingTools.length > 0,
+            hasRequestPermissionsTool,
+          },
         )
       : undefined;
     const formattedEnvironmentContext = this.formatEnvironmentFields(

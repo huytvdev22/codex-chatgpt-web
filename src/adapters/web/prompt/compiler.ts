@@ -9,6 +9,7 @@ import {
   APPROVAL_REJECTED_HINT,
   PLAN_MODE_PROMPT,
   IMPLEMENT_PLAN_PROMPT,
+  SANDBOX_AUTO_REVIEW_ESCALATION_HINT,
   SANDBOX_BLOCKED_NO_ESCALATION_HINT,
   SANDBOX_ESCALATION_HINT,
   SANDBOX_REQUEST_PERMISSIONS_HINT,
@@ -344,10 +345,11 @@ export function resolvePermissionRecoveryHint(
     return undefined;
   }
 
-  if (
-    permissionContext.approvalMechanism === "escalate_user" ||
-    permissionContext.approvalMechanism === "escalate_auto_review"
-  ) {
+  if (permissionContext.approvalMechanism === "escalate_auto_review") {
+    return SANDBOX_AUTO_REVIEW_ESCALATION_HINT;
+  }
+
+  if (permissionContext.approvalMechanism === "escalate_user") {
     return SANDBOX_ESCALATION_HINT;
   }
 
