@@ -283,8 +283,8 @@ describe("Native Codex Skills Bridge", () => {
     });
     const idxSkill = compiledTurn2.finalPrompt.indexOf("[Skill được người dùng kích hoạt trực tiếp cho lượt này]:");
     const idxUser = compiledTurn2.finalPrompt.indexOf("Turn 2 chay $e2e-codex-cli-test");
-    expect(idxSkill).toBeGreaterThan(-1);
-    expect(idxUser).toBeGreaterThan(idxSkill);
+    expect(idxUser).toBe(0);
+    expect(idxSkill).toBeGreaterThan(idxUser);
     expect(compiledTurn2.finalPrompt).toContain("CODEX_WEB_TURN_TRACE=1 npm run launcher:start");
 
     sessionStore.commitTurnPrompt("conv-1", normTurn2, [], undefined, {

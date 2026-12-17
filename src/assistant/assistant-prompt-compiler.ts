@@ -278,9 +278,9 @@ export class AssistantPromptCompiler {
         if (historyOverride) parts.push(historyOverride);
         if (toolResultsText) parts.push(toolResultsText);
       } else if (scenario === "CONVERSATION") {
-        // Đặt tin nhắn thật của người dùng lên đầu tiên kèm 1 dòng nhắc mở ngoặc cực gọn.
-        if (selectedSkillsText) parts.push(selectedSkillsText);
+        // Đặt tin nhắn thật của người dùng lên đầu tiên trước selectedSkills.
         if (userInstructionText) parts.push(userInstructionText);
+        if (selectedSkillsText) parts.push(selectedSkillsText);
         parts.push(ASSISTANT_CONVERSATION_HINT);
         if (availableSkillsText) parts.push(availableSkillsText);
         if (toolCatalogText) parts.push(toolCatalogText);
@@ -299,8 +299,8 @@ export class AssistantPromptCompiler {
         if (availableSkillsText) parts.push(availableSkillsText);
         if (toolCatalogText) parts.push(toolCatalogText);
         if (toolResultsText) parts.push(toolResultsText);
-        if (selectedSkillsText) parts.push(selectedSkillsText);
         if (userInstructionText) parts.push(userInstructionText);
+        if (selectedSkillsText) parts.push(selectedSkillsText);
         parts.push(ASSISTANT_TOOL_TURN_ANCHOR);
       }
 

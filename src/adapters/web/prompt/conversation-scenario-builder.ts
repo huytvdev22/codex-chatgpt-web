@@ -310,13 +310,13 @@ export class ConversationScenarioBuilder {
       case "PURE_CONVERSATION":
       default: {
         openingSection = "";
-        // Đặt lời nhắn thật của người dùng lên đầu tiên (ngay sau selectedSkills nếu có)
-        // để cuộc trò chuyện tự nhiên, không bị chôn dưới metadata hệ thống.
-        if (input.selectedSkillsText) {
-          sections.push(input.selectedSkillsText);
-        }
+        // Đặt lời nhắn thật của người dùng lên trên cùng trước selectedSkills
+        // để cuộc trò chuyện tự nhiên, không bị chôn dưới nội dung skill dài.
         if (input.includeUserInstruction !== false && input.userInstructionText) {
           sections.push(input.userInstructionText);
+        }
+        if (input.selectedSkillsText) {
+          sections.push(input.selectedSkillsText);
         }
         if (input.hasImages) {
           sections.push(WEB_IMAGE_ATTACHMENT_HINT);
@@ -377,11 +377,11 @@ export class ConversationScenarioBuilder {
     if (options.includeToolResults && input.toolResultsText) {
       sections.push(input.toolResultsText);
     }
-    if (input.selectedSkillsText) {
-      sections.push(input.selectedSkillsText);
-    }
     if (input.includeUserInstruction !== false && input.userInstructionText) {
       sections.push(input.userInstructionText);
+    }
+    if (input.selectedSkillsText) {
+      sections.push(input.selectedSkillsText);
     }
     if (input.hasImages) {
       sections.push(WEB_IMAGE_ATTACHMENT_HINT);
