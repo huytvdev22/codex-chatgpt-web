@@ -41,6 +41,7 @@ export interface ChatGptBrowserRunOptions extends BaseBrowserRunOptions {
   conversationKey?: string;
   existingConversationId?: string;
   launcherReused?: boolean;
+  forceReloadConversation?: boolean;
   modelSlug?: string;
   reasoning?: string;
   images?: NormalizedImageAttachment[];
@@ -80,6 +81,7 @@ export class ChatGptBrowserWorker extends BaseWebBrowserWorker<
   protected readonly defaultHardTimeoutMs = 20 * 60_000;
   protected readonly defaultIdleTimeoutMs = 180_000;
   protected readonly defaultNoStartTimeoutMs = 45_000;
+  protected readonly defaultFinishedNetworkIdleTimeoutMs = 60_000;
   protected readonly defaultPollingIntervalMs = 250;
   protected readonly defaultHeartbeatIntervalMs = 10_000;
 
@@ -157,6 +159,24 @@ export class ChatGptBrowserWorker extends BaseWebBrowserWorker<
     const initialUrl = page.url();
     this.assertNotAuthRedirect(initialUrl);
     const currentConversationId = parseChatGptConversationId(initialUrl);
+
+    if (options.forceReloadConversation === true) {
+      const convId =
+        options.existingConversationId ||
+        this.retainedConversationIds.get(page) ||
+        currentConversationId;
+      const targetUrl = convId
+        ? buildChatGptConversationUrl(convId)
+        : CHATGPT_HOME_URL;
+      this.capabilityPicker.clearCache(page);
+      await this.capabilityPicker.invalidateDocumentCache(page).catch(() => {});
+      await this.reloadOrGotoUrl(page, targetUrl, 30_000);
+      this.assertNotAuthRedirect(page.url());
+      if (convId) {
+        this.retainedConversationIds.set(page, convId);
+      }
+      return;
+    }
 
     if (options.existingConversationId) {
       if (
@@ -523,44 +543,15 @@ export class ChatGptBrowserWorker extends BaseWebBrowserWorker<
     observation: ChatGptResponseObservation,
     options?: ChatGptBrowserRunOptions,
   ): number | undefined {
-    if (!observation.isGenerating && !observation.networkInFlight) {
-      return undefined;
-    }
-    if (observation.networkState === "finished") {
-      return CHATGPT_STALL_FINISHED_NETWORK_MS;
-    }
-    const hasAnswerText =
-      observation.text.trim().length > 0 ||
-      (observation.observedTextLength ?? 0) > 0;
-    const isHighReasoning =
-      (options?.reasoning || "").trim().toLowerCase() === "high";
-    const isLongPrompt =
-      (options?.prompt?.length ?? 0) >= CHATGPT_LONG_PROMPT_THRESHOLD_CHARS;
-    const isThinking = observation.isThinking === true;
-
-    let stallTimeoutMs = CHATGPT_STALL_NO_ACTIVITY_MS;
-    if (observation.networkState === "in_flight") {
-      if (!hasAnswerText && (isHighReasoning || (isThinking && isLongPrompt))) {
-        stallTimeoutMs = CHATGPT_STALL_IN_FLIGHT_DEEP_THINKING_MS;
-      } else if (!hasAnswerText && (isThinking || isLongPrompt)) {
-        stallTimeoutMs = CHATGPT_STALL_DEEP_THINKING_MS;
-      } else {
-        stallTimeoutMs = CHATGPT_STALL_ACTIVE_MS;
-      }
-    } else if (!hasAnswerText && (isHighReasoning || (isThinking && isLongPrompt))) {
-      stallTimeoutMs = CHATGPT_STALL_DEEP_THINKING_MS;
-    } else if (hasAnswerText || isThinking || isLongPrompt) {
-      stallTimeoutMs = CHATGPT_STALL_ACTIVE_MS;
-    }
-
-    if (
-      typeof options?.idleTimeoutMs === "number" &&
-      Number.isFinite(options.idleTimeoutMs) &&
-      options.idleTimeoutMs > stallTimeoutMs
-    ) {
-      return options.idleTimeoutMs;
-    }
-    return stallTimeoutMs;
+    return this.computeTieredGeneratingStallTimeoutMs(observation, options, {
+      finishedNetworkMs: CHATGPT_STALL_FINISHED_NETWORK_MS,
+      noActivityMs: CHATGPT_STALL_NO_ACTIVITY_MS,
+      activeMs: CHATGPT_STALL_ACTIVE_MS,
+      deepThinkingMs: CHATGPT_STALL_DEEP_THINKING_MS,
+      inFlightDeepThinkingMs: CHATGPT_STALL_IN_FLIGHT_DEEP_THINKING_MS,
+      longPromptThresholdChars: CHATGPT_LONG_PROMPT_THRESHOLD_CHARS,
+      reasoning: options?.reasoning,
+    });
   }
 
   protected override async captureFinalObservationOnTimeout(

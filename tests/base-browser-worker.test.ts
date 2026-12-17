@@ -594,4 +594,116 @@ describe("BaseWebBrowserWorker", () => {
     tracker.cleanup(fakePage);
     expect(listeners.get("request")?.size ?? 0).toBe(0);
   });
+
+  test("resolveIdleTimeoutMs cắt sớm bằng defaultFinishedNetworkIdleTimeoutMs khi HTTP rớt rỗng sau khi đã in_flight", async () => {
+    class FinishedNetIdleWorker extends TestBrowserWorker {
+      protected override readonly defaultIdleTimeoutMs = 10_000;
+      protected override readonly defaultNoStartTimeoutMs = 40;
+      protected override readonly defaultFinishedNetworkIdleTimeoutMs = 30;
+    }
+
+    const worker = new FinishedNetIdleWorker();
+    let caught: unknown;
+    try {
+      await worker.executeTurn(createFakePage(), {
+        prompt: "Dropped stream",
+        pollingIntervalMs: 5,
+        observations: [
+          {
+            text: "",
+            isGenerating: true,
+            isCompleted: false,
+            hasNewResponse: false,
+            networkInFlight: true,
+            networkState: "in_flight",
+            observedTextLength: 0,
+            activityKey: "net:in_flight",
+          },
+          {
+            text: "",
+            isGenerating: false,
+            isCompleted: false,
+            hasNewResponse: false,
+            networkInFlight: false,
+            networkState: "finished",
+            observedTextLength: 0,
+            activityKey: "net:finished",
+          },
+        ],
+      });
+    } catch (err) {
+      caught = err;
+    }
+
+    expect(caught).toBeInstanceOf(BrowserIdleTimeoutError);
+    const err = caught as BrowserIdleTimeoutError;
+    expect(err.timeoutMs).toBe(30);
+    expect(err.context?.phase).toBe("idle");
+    expect(err.context?.networkState).toBe("finished");
+    expect(err.context?.hasNewResponse).toBe(false);
+  });
+
+  test("timeoutContext giữ nguyên trạng thái thực lúc chạm timeout thay vì bị ghi đè sau stopGeneration()", async () => {
+    class SnapshotPreservingWorker extends TestBrowserWorker {
+      protected override shouldEnforceIdleTimeout(
+        observation: BrowserObservation,
+      ): boolean {
+        return !observation.isGenerating;
+      }
+
+      protected override resolveGeneratingStallTimeoutMs(): number {
+        return 25;
+      }
+
+      protected override async captureFinalObservationOnTimeout(): Promise<
+        BrowserObservation | undefined
+      > {
+        // Sau khi stopGeneration() chạy, DOM tắt Stop và network chuyển finished, vẫn không có text
+        return {
+          text: "",
+          isGenerating: false,
+          isCompleted: false,
+          hasNewResponse: false,
+          networkInFlight: false,
+          networkState: "finished",
+          isThinking: false,
+          observedTextLength: 0,
+          activityKey: "after-stop",
+        };
+      }
+    }
+
+    const worker = new SnapshotPreservingWorker();
+    let caught: unknown;
+    try {
+      await worker.executeTurn(createFakePage(), {
+        prompt: "Stall while thinking",
+        pollingIntervalMs: 5,
+        observations: [
+          {
+            text: "",
+            isGenerating: true,
+            isCompleted: false,
+            hasNewResponse: false,
+            networkInFlight: true,
+            networkState: "in_flight",
+            isThinking: true,
+            observedTextLength: 0,
+            activityKey: "thinking:static",
+          },
+        ],
+      });
+    } catch (err) {
+      caught = err;
+    }
+
+    expect(caught).toBeInstanceOf(BrowserIdleTimeoutError);
+    const err = caught as BrowserIdleTimeoutError;
+    expect(err.context?.phase).toBe("generating_stall");
+    expect(err.context?.isGenerating).toBe(true);
+    expect(err.context?.networkInFlight).toBe(true);
+    expect(err.context?.networkState).toBe("in_flight");
+    expect(err.context?.isThinking).toBe(true);
+    expect(err.context?.activityKey).toBe("thinking:static");
+  });
 });

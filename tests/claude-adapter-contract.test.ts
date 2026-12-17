@@ -765,4 +765,71 @@ describe("ClaudeAdapter contract, URL helpers, discovery & response selection", 
       expect(obs.isCompleted).toBe(false);
     }
   });
+
+  test("ClaudeBrowserWorker hỗ trợ forceReloadConversation trong navigate và phân tầng stall chống treo 20m", async () => {
+    class InspectableClaudeWorker extends ClaudeBrowserWorker {
+      public async callNavigate(
+        page: Page,
+        options: Parameters<ClaudeBrowserWorker["navigate"]>[1],
+      ): Promise<void> {
+        return this.navigate(page, options);
+      }
+
+      public callResolveStall(
+        observation: Parameters<ClaudeBrowserWorker["resolveGeneratingStallTimeoutMs"]>[0],
+        options?: Parameters<ClaudeBrowserWorker["resolveGeneratingStallTimeoutMs"]>[1],
+      ): number | undefined {
+        return this.resolveGeneratingStallTimeoutMs(observation, options);
+      }
+    }
+
+    const worker = new InspectableClaudeWorker();
+    let reloadCalls = 0;
+    const fakePage = {
+      url: () => "https://claude.ai/chat/11111111-1111-1111-1111-111111111111",
+      reload: async () => {
+        reloadCalls += 1;
+      },
+      goto: async () => {},
+      evaluate: async () => true,
+    } as unknown as Page;
+
+    await worker.callNavigate(fakePage, {
+      prompt: "hi",
+      existingConversationId: "11111111-1111-1111-1111-111111111111",
+      forceReloadConversation: true,
+    });
+    expect(reloadCalls).toBe(1);
+
+    expect(
+      worker.callResolveStall(
+        {
+          text: "",
+          isGenerating: true,
+          isCompleted: false,
+          hasCopyControl: false,
+          networkInFlight: false,
+          networkState: "finished",
+          timedOut: false,
+        },
+        { prompt: "hi" },
+      ),
+    ).toBe(60_000);
+
+    expect(
+      worker.callResolveStall(
+        {
+          text: "",
+          isGenerating: true,
+          isCompleted: false,
+          hasCopyControl: false,
+          isThinking: true,
+          networkInFlight: true,
+          networkState: "in_flight",
+          timedOut: false,
+        },
+        { prompt: "hi", reasoning: "high" },
+      ),
+    ).toBe(360_000);
+  });
 });

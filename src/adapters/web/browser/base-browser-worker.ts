@@ -66,6 +66,23 @@ export interface BrowserIdleTimeoutContext {
   polls?: number;
 }
 
+export interface GeneratingStallTierConfig {
+  /** Ngưỡng cắt sớm khi HTTP stream đã kết thúc nhưng UI vẫn kẹt nút Stop. */
+  finishedNetworkMs?: number;
+  /** Ngưỡng khi chưa có chữ, không thinking và prompt ngắn. */
+  noActivityMs: number;
+  /** Ngưỡng khi đã có chữ, đang thinking hoặc prompt dài. */
+  activeMs: number;
+  /** Ngưỡng khi thinking sâu / reasoning high (chưa ra chữ). */
+  deepThinkingMs?: number;
+  /** Ngưỡng khi HTTP stream đang in-flight & thinking sâu / reasoning high. */
+  inFlightDeepThinkingMs?: number;
+  /** Ngưỡng số ký tự prompt được coi là prompt dài (mặc định 8_000). */
+  longPromptThresholdChars?: number;
+  /** Mức reasoning hiện tại của turn (vd: "high"). */
+  reasoning?: string;
+}
+
 export interface BrowserCompletionContext<
   TBaseline,
   TObservation extends BrowserObservation,
@@ -141,6 +158,7 @@ export abstract class BaseWebBrowserWorker<
   protected readonly defaultHardTimeoutMs = 15 * 60_000;
   protected readonly defaultIdleTimeoutMs = 2 * 60_000;
   protected readonly defaultNoStartTimeoutMs?: number;
+  protected readonly defaultFinishedNetworkIdleTimeoutMs?: number;
   protected readonly defaultPollingIntervalMs = 250;
   protected readonly defaultHeartbeatIntervalMs = 10_000;
   private readonly heartbeatStates = new WeakMap<
@@ -302,6 +320,118 @@ export abstract class BaseWebBrowserWorker<
       return undefined;
     }
     return base;
+  }
+
+  /**
+   * Ngưỡng idle timeout động theo observation hiện tại.
+   * Khi HTTP request generate đã kết thúc (`networkState === "finished"`) nhưng không có
+   * response mới và nút Stop cũng tắt (`!isGenerating`), rút ngắn về
+   * `defaultFinishedNetworkIdleTimeoutMs` thay vì ngồi chờ đủ 180s.
+   */
+  protected resolveIdleTimeoutMs(
+    observation: TObservation,
+    options: TOptions,
+    defaultIdleTimeoutMs: number,
+  ): number {
+    if (
+      options.idleTimeoutMs === undefined &&
+      this.defaultFinishedNetworkIdleTimeoutMs !== undefined &&
+      observation.networkState === "finished" &&
+      observation.hasNewResponse === false &&
+      (observation.observedTextLength ?? observation.text.trim().length) === 0
+    ) {
+      return Math.min(
+        defaultIdleTimeoutMs,
+        this.defaultFinishedNetworkIdleTimeoutMs,
+      );
+    }
+    return defaultIdleTimeoutMs;
+  }
+
+  /**
+   * Helper Template Method tính ngưỡng generating stall phân tầng theo trạng thái
+   * HTTP stream (`networkState`), text đã quan sát (`observedTextLength`), `isThinking`,
+   * mức `reasoning` và độ dài prompt.
+   */
+  protected computeTieredGeneratingStallTimeoutMs(
+    observation: TObservation,
+    options: TOptions | undefined,
+    config: GeneratingStallTierConfig,
+  ): number | undefined {
+    if (!observation.isGenerating && !observation.networkInFlight) {
+      return undefined;
+    }
+    if (
+      observation.networkState === "finished" &&
+      config.finishedNetworkMs !== undefined
+    ) {
+      return config.finishedNetworkMs;
+    }
+
+    const hasAnswerText =
+      observation.text.trim().length > 0 ||
+      (observation.observedTextLength ?? 0) > 0;
+    const isHighReasoning =
+      (config.reasoning || "").trim().toLowerCase() === "high";
+    const isLongPrompt =
+      (options?.prompt?.length ?? 0) >=
+      (config.longPromptThresholdChars ?? 8_000);
+    const isThinking = observation.isThinking === true;
+    const deepThinkingMs = config.deepThinkingMs ?? config.activeMs;
+    const inFlightDeepThinkingMs =
+      config.inFlightDeepThinkingMs ?? deepThinkingMs;
+
+    let stallTimeoutMs = config.noActivityMs;
+    if (observation.networkState === "in_flight") {
+      if (!hasAnswerText && (isHighReasoning || (isThinking && isLongPrompt))) {
+        stallTimeoutMs = inFlightDeepThinkingMs;
+      } else if (!hasAnswerText && (isThinking || isLongPrompt)) {
+        stallTimeoutMs = deepThinkingMs;
+      } else {
+        stallTimeoutMs = config.activeMs;
+      }
+    } else if (
+      !hasAnswerText &&
+      (isHighReasoning || (isThinking && isLongPrompt))
+    ) {
+      stallTimeoutMs = deepThinkingMs;
+    } else if (hasAnswerText || isThinking || isLongPrompt) {
+      stallTimeoutMs = config.activeMs;
+    }
+
+    if (
+      typeof options?.idleTimeoutMs === "number" &&
+      Number.isFinite(options.idleTimeoutMs) &&
+      options.idleTimeoutMs > stallTimeoutMs
+    ) {
+      return options.idleTimeoutMs;
+    }
+    return stallTimeoutMs;
+  }
+
+  /**
+   * Reload lại URL hiện tại (nếu đang đứng đúng URL đích) hoặc điều hướng mới sang `targetUrl`.
+   * Dùng chung khi `forceReloadConversation === true` để xóa sạch DOM zombie / nút Stop kẹt.
+   */
+  protected async reloadOrGotoUrl(
+    page: Page,
+    targetUrl: string,
+    timeoutMs = 30_000,
+  ): Promise<void> {
+    const initialUrl = typeof page.url === "function" ? page.url() : "";
+    const initialBase = initialUrl.split("#")[0];
+    const targetBase = targetUrl.split("#")[0];
+    if (initialBase === targetBase && typeof page.reload === "function") {
+      await page.reload({
+        waitUntil: "domcontentloaded",
+        timeout: timeoutMs,
+      });
+      return;
+    }
+    await page.goto(targetUrl, {
+      waitUntil: "domcontentloaded",
+      timeout: timeoutMs,
+    });
   }
 
   /**
@@ -597,6 +727,11 @@ export abstract class BaseWebBrowserWorker<
         !hasObservedStart && enforceIdle
           ? this.resolveNoStartTimeoutMs(observation, options)
           : undefined;
+      const effectiveIdleTimeoutMs = this.resolveIdleTimeoutMs(
+        observation,
+        options,
+        idleTimeoutMs,
+      );
       const generatingStallTimeoutMs = this.resolveGeneratingStallTimeoutMs(
         observation,
         options,
@@ -610,8 +745,8 @@ export abstract class BaseWebBrowserWorker<
       ) {
         stalledTimeoutMs = noStartTimeoutMs;
         timeoutPhase = "awaiting_start";
-      } else if (enforceIdle && now - lastActivityAt >= idleTimeoutMs) {
-        stalledTimeoutMs = idleTimeoutMs;
+      } else if (enforceIdle && now - lastActivityAt >= effectiveIdleTimeoutMs) {
+        stalledTimeoutMs = effectiveIdleTimeoutMs;
         timeoutPhase = hasObservedStart ? "idle" : "awaiting_start";
       } else if (
         generatingStallTimeoutMs !== undefined &&
@@ -630,27 +765,34 @@ export abstract class BaseWebBrowserWorker<
           options,
         ).catch(() => undefined);
         const effectiveLast = refreshed ?? lastObservation;
-        const effectiveObservedLen =
-          effectiveLast?.observedTextLength ??
-          effectiveLast?.text.trim().length ??
+        const refreshedObservedLen =
+          refreshed?.observedTextLength ??
+          refreshed?.text.trim().length ??
           0;
+        const effectiveObservedLen = Math.max(observedLen, refreshedObservedLen);
+        const effectiveHasNewResponse =
+          observation.hasNewResponse === true ||
+          refreshed?.hasNewResponse === true
+            ? true
+            : observation.hasNewResponse ?? refreshed?.hasNewResponse;
+        // Giữ nguyên trạng thái thực tại thời điểm timeout (trước khi stopGeneration() làm đổi DOM/network).
         const timeoutContext: BrowserIdleTimeoutContext = {
           phase: timeoutPhase,
-          isGenerating: effectiveLast?.isGenerating ?? observation.isGenerating,
-          ...(effectiveLast?.hasNewResponse !== undefined
-            ? { hasNewResponse: effectiveLast.hasNewResponse }
+          isGenerating: observation.isGenerating,
+          ...(effectiveHasNewResponse !== undefined
+            ? { hasNewResponse: effectiveHasNewResponse }
             : {}),
-          ...(effectiveLast?.networkInFlight !== undefined
-            ? { networkInFlight: effectiveLast.networkInFlight }
+          ...(observation.networkInFlight !== undefined
+            ? { networkInFlight: observation.networkInFlight }
             : {}),
-          ...(effectiveLast?.networkState !== undefined
-            ? { networkState: effectiveLast.networkState }
+          ...(observation.networkState !== undefined
+            ? { networkState: observation.networkState }
             : {}),
-          ...(effectiveLast?.isThinking !== undefined
-            ? { isThinking: effectiveLast.isThinking }
+          ...(observation.isThinking !== undefined
+            ? { isThinking: observation.isThinking }
             : {}),
           observedTextLength: effectiveObservedLen,
-          activityKey: effectiveLast?.activityKey ?? activityKey,
+          activityKey,
           elapsedMs: now - startedAt,
           polls,
         };

@@ -1,4 +1,5 @@
 import type { Locator, Page } from "playwright-core";
+import { BrowserComposerBusyError } from "../web/browser/base-browser-worker";
 import {
   HUMAN_INTERACTION_PROFILES,
   HumanInteractionDriver,
@@ -550,7 +551,9 @@ export async function submitGeminiPrompt(
     await page.waitForTimeout(300);
   }
 
-  throw new Error(
-    `[${options.logPrefix}] Không thể xác nhận prompt đã được gửi trong ${Math.round(submitTimeoutMs / 1000)} giây (clickAttempted=${clickAttempted}, clickOutcome=${clickOutcome}, trialFailures=${trialFailures}, stopVisible=${lastStopVisible}, composerLength=${lastComposerLength ?? "unreadable"}).`,
-  );
+  const errorMessage = `[${options.logPrefix}] Không thể xác nhận prompt đã được gửi trong ${Math.round(submitTimeoutMs / 1000)} giây (clickAttempted=${clickAttempted}, clickOutcome=${clickOutcome}, trialFailures=${trialFailures}, stopVisible=${lastStopVisible}, composerLength=${lastComposerLength ?? "unreadable"}).`;
+  if (!clickAttempted && lastStopVisible) {
+    throw new BrowserComposerBusyError(errorMessage);
+  }
+  throw new Error(errorMessage);
 }

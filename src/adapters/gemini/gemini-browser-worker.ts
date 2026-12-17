@@ -96,6 +96,7 @@ export class GeminiBrowserWorker extends BaseWebBrowserWorker<
   protected readonly defaultHardTimeoutMs = 20 * 60_000;
   protected readonly defaultIdleTimeoutMs = 180_000;
   protected readonly defaultNoStartTimeoutMs = 45_000;
+  protected readonly defaultFinishedNetworkIdleTimeoutMs = 45_000;
   protected readonly defaultPollingIntervalMs = 250;
   protected readonly defaultHeartbeatIntervalMs = 10_000;
 
@@ -174,19 +175,7 @@ export class GeminiBrowserWorker extends BaseWebBrowserWorker<
       this.capabilityPicker.clearCache(page);
       await this.capabilityPicker.invalidateDocumentCache(page).catch(() => {});
 
-      const initialBase = initialUrl.split("#")[0];
-      const targetBase = targetUrl.split("#")[0];
-      if (initialBase === targetBase && typeof page.reload === "function") {
-        await page.reload({
-          waitUntil: "domcontentloaded",
-          timeout: 30_000,
-        });
-      } else {
-        await page.goto(targetUrl, {
-          waitUntil: "domcontentloaded",
-          timeout: 30_000,
-        });
-      }
+      await this.reloadOrGotoUrl(page, targetUrl, 30_000);
       this.assertNotAuthRedirect(page.url());
       if (convId) {
         this.retainedConversationIds.set(page, convId);
@@ -407,46 +396,15 @@ export class GeminiBrowserWorker extends BaseWebBrowserWorker<
     observation: GeminiResponseObservation,
     options?: GeminiBrowserRunOptions,
   ): number | undefined {
-    if (!observation.isGenerating && !observation.networkInFlight) {
-      return undefined;
-    }
-    const hasAnswerText =
-      observation.text.trim().length > 0 ||
-      (observation.observedTextLength ?? 0) > 0;
-    const isHighReasoning =
-      (options?.reasoning || "").trim().toLowerCase() === "high";
-    const isLongPrompt =
-      (options?.prompt?.length ?? 0) >= GEMINI_LONG_PROMPT_THRESHOLD_CHARS;
-    const isThinking = observation.isThinking === true;
-
-    // HTTP stream generate đã kết thúc/đứt nhưng nút Stop vẫn kẹt trên UI → fail sớm & cứu DOM.
-    if (observation.networkState === "finished") {
-      return GEMINI_STALL_FINISHED_NETWORK_MS;
-    }
-
-    let stallTimeoutMs = GEMINI_STALL_NO_ACTIVITY_MS;
-    if (observation.networkState === "in_flight") {
-      if (!hasAnswerText && (isHighReasoning || (isThinking && isLongPrompt))) {
-        stallTimeoutMs = GEMINI_STALL_IN_FLIGHT_DEEP_THINKING_MS;
-      } else if (!hasAnswerText && (isThinking || isLongPrompt)) {
-        stallTimeoutMs = GEMINI_STALL_DEEP_THINKING_MS;
-      } else {
-        stallTimeoutMs = GEMINI_STALL_ACTIVE_MS;
-      }
-    } else if (!hasAnswerText && (isHighReasoning || (isThinking && isLongPrompt))) {
-      stallTimeoutMs = GEMINI_STALL_DEEP_THINKING_MS;
-    } else if (hasAnswerText || isThinking || isLongPrompt) {
-      stallTimeoutMs = GEMINI_STALL_ACTIVE_MS;
-    }
-
-    if (
-      typeof options?.idleTimeoutMs === "number" &&
-      Number.isFinite(options.idleTimeoutMs) &&
-      options.idleTimeoutMs > stallTimeoutMs
-    ) {
-      return options.idleTimeoutMs;
-    }
-    return stallTimeoutMs;
+    return this.computeTieredGeneratingStallTimeoutMs(observation, options, {
+      finishedNetworkMs: GEMINI_STALL_FINISHED_NETWORK_MS,
+      noActivityMs: GEMINI_STALL_NO_ACTIVITY_MS,
+      activeMs: GEMINI_STALL_ACTIVE_MS,
+      deepThinkingMs: GEMINI_STALL_DEEP_THINKING_MS,
+      inFlightDeepThinkingMs: GEMINI_STALL_IN_FLIGHT_DEEP_THINKING_MS,
+      longPromptThresholdChars: GEMINI_LONG_PROMPT_THRESHOLD_CHARS,
+      reasoning: options?.reasoning,
+    });
   }
 
   protected override async captureFinalObservationOnTimeout(

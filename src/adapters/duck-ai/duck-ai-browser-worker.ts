@@ -3,6 +3,7 @@ import type { ProviderReportedTokens } from "../../usage/types";
 import { PerformanceTurnContext } from "../web/execution/performance-turn-context";
 import {
   BaseWebBrowserWorker,
+  BrowserComposerBusyError,
   BrowserHardTimeoutError,
   BrowserIdleTimeoutError,
   GenerationNetworkTracker,
@@ -67,6 +68,7 @@ export interface DuckAiBrowserRunOptions extends BaseBrowserRunOptions {
   conversationKey?: string;
   existingConversationId?: string;
   launcherReused?: boolean;
+  forceReloadConversation?: boolean;
   modelSlug?: string;
   reasoning?: string;
   images?: NormalizedImageAttachment[];
@@ -104,6 +106,7 @@ export class DuckAiBrowserWorker extends BaseWebBrowserWorker<
   protected readonly defaultHardTimeoutMs = 20 * 60_000;
   protected readonly defaultIdleTimeoutMs = 180_000;
   protected readonly defaultNoStartTimeoutMs = 45_000;
+  protected readonly defaultFinishedNetworkIdleTimeoutMs = 45_000;
   protected readonly defaultPollingIntervalMs = 250;
   protected readonly defaultHeartbeatIntervalMs = 10_000;
 
@@ -337,6 +340,21 @@ export class DuckAiBrowserWorker extends BaseWebBrowserWorker<
     const initialUrl = page.url();
     const currentConversationId = parseDuckAiConversationId(initialUrl);
 
+    if (options.forceReloadConversation === true) {
+      const convId =
+        options.existingConversationId ||
+        this.retainedConversationIds.get(page) ||
+        currentConversationId;
+      const targetUrl = convId
+        ? buildDuckAiConversationUrl(convId)
+        : DUCK_AI_HOME_URL;
+      await this.reloadOrGotoUrl(page, targetUrl, 30_000);
+      if (convId) {
+        this.retainedConversationIds.set(page, convId);
+      }
+      return;
+    }
+
     if (options.existingConversationId) {
       if (
         currentConversationId &&
@@ -540,6 +558,7 @@ export class DuckAiBrowserWorker extends BaseWebBrowserWorker<
     let clickAttempted = false;
     let clickOutcome = "not-attempted";
     let lastComposerLength: number | null = null;
+    let lastStopVisible = false;
     let lastErrorDetail = "";
 
     const readComposerTrimmed = async (): Promise<string> =>
@@ -556,11 +575,16 @@ export class DuckAiBrowserWorker extends BaseWebBrowserWorker<
       const stopVisible = Boolean(
         await this.findVisibleLocator(page, DUCK_AI_SELECTORS.stopButton),
       );
+      lastStopVisible = stopVisible;
       const composerValue = await readComposerTrimmed();
       lastComposerLength = composerValue.length;
       return {
         stopVisible,
-        submitted: stopVisible || composerValue.length === 0,
+        submitted:
+          composerValue.length === 0 ||
+          this.networkTracker.hasInFlight(page) ||
+          this.networkTracker.hasSeenRequest(page) ||
+          (clickAttempted && stopVisible),
         composerLength: composerValue.length,
       };
     };
@@ -611,9 +635,19 @@ export class DuckAiBrowserWorker extends BaseWebBrowserWorker<
 
       if (sendLocator && canClickSend) {
         const remainingMs = Math.max(1, submitDeadline - Date.now());
+        // `readClickState` chỉ chạy sau khi clickWithVerifiedCdpFallback đã dispatch click chính
+        // (hoặc ngay trước CDP fallback) → chỉ coi là satisfied khi composer trống, có network request
+        // hoặc nút Stop xuất hiện sau khi đã thử click.
+        let dispatchedClick = false;
         const readClickState = async (): Promise<VerifiedClickState> => {
           const current = await isPromptSubmitted();
-          if (current.submitted) return "satisfied";
+          const satisfied =
+            current.composerLength === 0 ||
+            this.networkTracker.hasInFlight(page) ||
+            this.networkTracker.hasSeenRequest(page) ||
+            (dispatchedClick && current.stopVisible);
+          if (satisfied) return "satisfied";
+          if (!dispatchedClick && current.stopVisible) return "unsafe";
           const currentSend = await this.findVisibleLocator(
             page,
             DUCK_AI_SELECTORS.sendButton,
@@ -625,7 +659,10 @@ export class DuckAiBrowserWorker extends BaseWebBrowserWorker<
         };
 
         try {
-          this.networkTracker.reset(page);
+          if (!clickAttempted) {
+            this.networkTracker.reset(page);
+          }
+          dispatchedClick = true;
           clickOutcome = await clickWithVerifiedCdpFallback(page, sendLocator, {
             timeoutMs: Math.min(2_500, remainingMs),
             fallbackTimeoutMs: Math.min(3_500, remainingMs),
@@ -644,7 +681,12 @@ export class DuckAiBrowserWorker extends BaseWebBrowserWorker<
             error instanceof Error ? error.message : String(error);
 
           const afterError = await isPromptSubmitted();
-          if (afterError.submitted) {
+          const confirmedAfterError =
+            afterError.composerLength === 0 ||
+            this.networkTracker.hasInFlight(page) ||
+            this.networkTracker.hasSeenRequest(page) ||
+            (dispatchedClick && afterError.stopVisible);
+          if (confirmedAfterError) {
             clickAttempted = true;
             clickOutcome = "already-satisfied";
             return;
@@ -652,7 +694,6 @@ export class DuckAiBrowserWorker extends BaseWebBrowserWorker<
 
           clickOutcome = "enter-fallback";
           clickAttempted = true;
-          this.networkTracker.reset(page);
           await composerLocator.focus({ timeout: 1_000 }).catch(() => {});
           await composerLocator.press("Enter").catch(() => {});
         }
@@ -669,9 +710,11 @@ export class DuckAiBrowserWorker extends BaseWebBrowserWorker<
           );
         }
         await this.assertNotAtDailyLimit(page);
+        if (!clickAttempted) {
+          this.networkTracker.reset(page);
+        }
         clickOutcome = "enter-fallback";
         clickAttempted = true;
-        this.networkTracker.reset(page);
         await composerLocator.focus({ timeout: 1_000 }).catch(() => {});
         await composerLocator.press("Enter").catch(() => {});
       }
@@ -679,9 +722,11 @@ export class DuckAiBrowserWorker extends BaseWebBrowserWorker<
       await page.waitForTimeout(250);
     }
 
-    throw new Error(
-      `[duck-ai-worker] Không thể xác nhận prompt đã được gửi trong 15 giây (clickAttempted=${clickAttempted}, clickOutcome=${clickOutcome}, composerLength=${lastComposerLength ?? "unreadable"}${lastErrorDetail ? `, detail=${lastErrorDetail}` : ""}).`,
-    );
+    const errorMessage = `[duck-ai-worker] Không thể xác nhận prompt đã được gửi trong 15 giây (clickAttempted=${clickAttempted}, clickOutcome=${clickOutcome}, stopVisible=${lastStopVisible}, composerLength=${lastComposerLength ?? "unreadable"}${lastErrorDetail ? `, detail=${lastErrorDetail}` : ""}).`;
+    if (!clickAttempted && lastStopVisible) {
+      throw new BrowserComposerBusyError(errorMessage);
+    }
+    throw new Error(errorMessage);
   }
 
   protected override shouldDelayFirstObservation(): boolean {
@@ -716,36 +761,15 @@ export class DuckAiBrowserWorker extends BaseWebBrowserWorker<
     observation: DuckAiResponseObservation,
     options?: DuckAiBrowserRunOptions,
   ): number | undefined {
-    if (!observation.isGenerating && !observation.networkInFlight) {
-      return undefined;
-    }
-    if (observation.networkState === "finished") {
-      return DUCK_AI_STALL_FINISHED_NETWORK_MS;
-    }
-    const hasAnswerText =
-      observation.text.trim().length > 0 ||
-      (observation.observedTextLength ?? 0) > 0;
-    const isLongPrompt =
-      (options?.prompt?.length ?? 0) >= DUCK_AI_LONG_PROMPT_THRESHOLD_CHARS;
-
-    let stallTimeoutMs = DUCK_AI_STALL_NO_ACTIVITY_MS;
-    if (observation.networkState === "in_flight") {
-      stallTimeoutMs =
-        !hasAnswerText && isLongPrompt
-          ? DUCK_AI_STALL_IN_FLIGHT_LONG_MS
-          : DUCK_AI_STALL_ACTIVE_MS;
-    } else if (hasAnswerText || isLongPrompt) {
-      stallTimeoutMs = DUCK_AI_STALL_ACTIVE_MS;
-    }
-
-    if (
-      typeof options?.idleTimeoutMs === "number" &&
-      Number.isFinite(options.idleTimeoutMs) &&
-      options.idleTimeoutMs > stallTimeoutMs
-    ) {
-      return options.idleTimeoutMs;
-    }
-    return stallTimeoutMs;
+    return this.computeTieredGeneratingStallTimeoutMs(observation, options, {
+      finishedNetworkMs: DUCK_AI_STALL_FINISHED_NETWORK_MS,
+      noActivityMs: DUCK_AI_STALL_NO_ACTIVITY_MS,
+      activeMs: DUCK_AI_STALL_ACTIVE_MS,
+      deepThinkingMs: DUCK_AI_STALL_IN_FLIGHT_LONG_MS,
+      inFlightDeepThinkingMs: DUCK_AI_STALL_IN_FLIGHT_LONG_MS,
+      longPromptThresholdChars: DUCK_AI_LONG_PROMPT_THRESHOLD_CHARS,
+      reasoning: options?.reasoning,
+    });
   }
 
   protected override async captureFinalObservationOnTimeout(

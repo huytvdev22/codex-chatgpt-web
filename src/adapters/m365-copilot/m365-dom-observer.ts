@@ -447,11 +447,67 @@ export class M365DomObserver {
       );
       const isInputActionsIdle = Boolean(actionsEl) && !hasSubmitBtn && !stopBtn;
 
+      const allStatusPhrases = [
+        "checking that now",
+        "taking a look",
+        "getting things ready",
+        "digging in",
+        "working on it",
+        "searching the web",
+        "searching work data",
+        "searching",
+        "thinking",
+        "generating response",
+        "putting it together",
+        "putting things together",
+        "gathering thoughts",
+        "looking through your files",
+        "đang xem xét",
+        "đang kiểm tra",
+        "đang chuẩn bị",
+        "đang tìm kiếm",
+        "đang đào sâu",
+        "đang xử lý",
+        "đang suy nghĩ",
+        "đang tạo câu trả lời",
+        "đang tổng hợp",
+      ];
+
+      const computeThinkingSignature = (snippets: string[]): string => {
+        const combined = snippets.join(" | ");
+        if (!combined) return "";
+        let hash = 0x811c9dc5;
+        for (let i = 0; i < combined.length; i += 1) {
+          hash ^= combined.charCodeAt(i);
+          hash = Math.imul(hash, 0x01000193);
+        }
+        return `${combined.length}:${(hash >>> 0).toString(16)}`;
+      };
+
+      const isStatusPhraseLine = (rawLine: string): boolean => {
+        const t = rawLine.trim().toLowerCase();
+        if (!t) return false;
+        return allStatusPhrases.some(
+          sp => t.startsWith(sp) && t.length < sp.length + 35,
+        );
+      };
+
       if (lightweightMode && isGenerating) {
         let codeLineCacheSize = 0;
         liveCodeBlocks.forEach((block) => {
           codeLineCacheSize += collectBlockLines(block).size;
         });
+
+        const statusSnippets: string[] = [];
+        for (const line of currentLastText.split(/\r?\n+/)) {
+          const cleaned = line.replace(/\s+/g, " ").trim();
+          if (cleaned && isStatusPhraseLine(cleaned)) {
+            statusSnippets.push(cleaned);
+          }
+        }
+        const thinkingActivitySignature =
+          computeThinkingSignature(statusSnippets);
+        const isThinking = statusSnippets.length > 0;
 
         const lightweightTextLength =
           currentLastText.length + codeLineCacheSize * 16;
@@ -468,6 +524,8 @@ export class M365DomObserver {
           lightweight: true,
           lightweightTextLength,
           hasCodeBlocks: liveCodeBlocks.length > 0,
+          isThinking,
+          thinkingActivitySignature,
         };
       }
 
@@ -701,52 +759,16 @@ export class M365DomObserver {
       Array.from(clone.childNodes).forEach(child => processNode(child));
       flushInline();
 
-      const allStatusPhrases = [
-        "checking that now",
-        "taking a look",
-        "getting things ready",
-        "digging in",
-        "working on it",
-        "searching the web",
-        "searching work data",
-        "searching",
-        "thinking",
-        "generating response",
-        "putting it together",
-        "putting things together",
-        "gathering thoughts",
-        "looking through your files",
-        "đang xem xét",
-        "đang kiểm tra",
-        "đang chuẩn bị",
-        "đang tìm kiếm",
-        "đang đào sâu",
-        "đang xử lý",
-        "đang suy nghĩ",
-        "đang tạo câu trả lời",
-        "đang tổng hợp",
-      ];
-
       const statusSnippets: string[] = [];
       const filteredBlocks = rawBlocks.filter(b => {
-        const t = b.text.trim().toLowerCase();
-        const isStatus = allStatusPhrases.some(
-          sp => t.startsWith(sp) && t.length < sp.length + 35,
-        );
+        const isStatus = isStatusPhraseLine(b.text);
         if (isStatus && b.text.trim()) {
           statusSnippets.push(b.text.trim().replace(/\s+/g, " "));
         }
         return (b.text.length > 0 && !isStatus) || b.tag === "hr";
       });
-      const combinedThinkingText = statusSnippets.join(" | ");
-      let thinkingHash = 0x811c9dc5;
-      for (let i = 0; i < combinedThinkingText.length; i += 1) {
-        thinkingHash ^= combinedThinkingText.charCodeAt(i);
-        thinkingHash = Math.imul(thinkingHash, 0x01000193);
-      }
-      const thinkingActivitySignature = combinedThinkingText
-        ? `${combinedThinkingText.length}:${(thinkingHash >>> 0).toString(16)}`
-        : "";
+      const thinkingActivitySignature =
+        computeThinkingSignature(statusSnippets);
       const isThinking = Boolean(isGenerating && statusSnippets.length > 0);
 
       const signatureOccurrences = new Map<string, number>();

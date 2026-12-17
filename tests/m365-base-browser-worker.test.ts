@@ -667,4 +667,84 @@ describe("M365 browser worker migration contract", () => {
     expect(bringToFrontCalled).toBe(false);
     expect(recordedTimeouts).toEqual([1_500, 1_500]);
   });
+
+  test("M365BrowserWorker hỗ trợ forceReloadConversation và phân tầng stall timeout (120s/180s)", async () => {
+    class InspectableM365Worker extends M365BrowserWorker {
+      public async callNavigate(
+        page: any,
+        options: Parameters<M365BrowserWorker["navigate"]>[1],
+      ): Promise<void> {
+        return this.navigate(page, options);
+      }
+
+      public callResolveStall(
+        observation: Parameters<M365BrowserWorker["resolveGeneratingStallTimeoutMs"]>[0],
+        options?: Parameters<M365BrowserWorker["resolveGeneratingStallTimeoutMs"]>[1],
+      ): number | undefined {
+        return this.resolveGeneratingStallTimeoutMs(observation, options);
+      }
+    }
+
+    const worker = new InspectableM365Worker();
+    let reloadCalls = 0;
+    const convId = "12345678-1234-4234-8234-1234567890ab";
+    const fakePage = {
+      url: () => `https://m365.cloud.microsoft/chat/conversation/${convId}`,
+      reload: async () => {
+        reloadCalls += 1;
+      },
+      goto: async () => {},
+    };
+
+    await worker.callNavigate(fakePage, {
+      prompt: "hi",
+      existingConversationId: convId,
+      forceReloadConversation: true,
+    });
+    expect(reloadCalls).toBe(1);
+
+    const baseStatus = {
+      isGenerating: true,
+      blocks: [],
+      isNew: true,
+      hasContent: false,
+      detectedWebError: "",
+      fastPathRawText: null,
+    };
+    expect(
+      worker.callResolveStall(
+        {
+          text: "",
+          isGenerating: true,
+          isCompleted: false,
+          observedTextLength: 0,
+          isThinking: false,
+          activityKey: "k",
+          status: baseStatus,
+          blocks: [],
+          fastPathActive: false,
+          timedOut: false,
+        },
+        { prompt: "short" },
+      ),
+    ).toBe(120_000);
+
+    expect(
+      worker.callResolveStall(
+        {
+          text: "",
+          isGenerating: true,
+          isCompleted: false,
+          observedTextLength: 0,
+          isThinking: true,
+          activityKey: "k",
+          status: baseStatus,
+          blocks: [],
+          fastPathActive: false,
+          timedOut: false,
+        },
+        { prompt: "short" },
+      ),
+    ).toBe(180_000);
+  });
 });

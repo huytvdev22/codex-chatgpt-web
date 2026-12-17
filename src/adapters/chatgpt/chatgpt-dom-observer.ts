@@ -189,20 +189,46 @@ export class ChatGptDomObserver {
           return (hash >>> 0).toString(16);
         };
 
+        const isPastThoughtSummary = (text: string): boolean =>
+          /^thought\s+for\b/i.test(text);
+
+        const isBaselineTurn = (turn: HTMLElement): boolean => {
+          if (turn.getAttribute("data-talvt-turn-state") === "complete") {
+            return true;
+          }
+          const wrappers = Array.from(
+            turn.querySelectorAll<HTMLElement>(selectors.responseBodyWrapper),
+          );
+          for (const wrapper of wrappers) {
+            const id =
+              wrapper.getAttribute("data-chatgpt-selection-message-id") ||
+              wrapper.getAttribute("data-response-body");
+            if (id && knownIds.has(id)) return true;
+          }
+          const msg = turn.querySelector<HTMLElement>(selectors.assistantMessage);
+          if (msg) {
+            const msgText = (msg.textContent || "").trim();
+            if (msgText && msgText === baselineLatestText) return true;
+          }
+          return false;
+        };
+
         const collectThinkingMetrics = (
           root: ParentNode,
           excludedMessage?: HTMLElement | null,
-        ): { combinedText: string; hasVisibleNode: boolean } => {
+        ): {
+          combinedText: string;
+          hasActiveVisibleNode: boolean;
+          hasActiveText: boolean;
+        } => {
           const seen = new Set<string>();
           const parts: string[] = [];
-          let hasVisibleNode = false;
+          let hasActiveVisibleNode = false;
+          let hasActiveText = false;
           for (const node of root.querySelectorAll<HTMLElement>(
             selectors.thinkingActivity,
           )) {
             if (excludedMessage && excludedMessage.contains(node)) continue;
-            if (isElementVisible(node)) {
-              hasVisibleNode = true;
-            }
             const normalized = (
               node.textContent ||
               node.getAttribute("aria-label") ||
@@ -210,14 +236,22 @@ export class ChatGptDomObserver {
             )
               .replace(/\s+/g, " ")
               .trim();
+            const pastSummary = normalized ? isPastThoughtSummary(normalized) : false;
+            if (isElementVisible(node) && !pastSummary) {
+              hasActiveVisibleNode = true;
+            }
             if (normalized && !seen.has(normalized)) {
               seen.add(normalized);
               parts.push(normalized);
+              if (!pastSummary) {
+                hasActiveText = true;
+              }
             }
           }
           return {
             combinedText: parts.join(" | "),
-            hasVisibleNode,
+            hasActiveVisibleNode,
+            hasActiveText,
           };
         };
 
@@ -228,13 +262,16 @@ export class ChatGptDomObserver {
             const turns = Array.from(
               document.querySelectorAll<HTMLElement>(selectors.turnContainer),
             );
-            const scope: ParentNode = turns[turns.length - 1] || document;
-            const thinking = collectThinkingMetrics(scope);
-            thoughtActivitySignature = thinking.combinedText
-              ? `${thinking.combinedText.length}:${hashText(thinking.combinedText)}`
-              : "";
-            isThinking =
-              thinking.hasVisibleNode || thinking.combinedText.length > 0;
+            const candidateTurn = turns[turns.length - 1];
+            // Chỉ quét thinking trong turn mới (không quét turn đã thuộc baseline hoặc fallback sang cả document).
+            if (candidateTurn && !isBaselineTurn(candidateTurn)) {
+              const thinking = collectThinkingMetrics(candidateTurn);
+              thoughtActivitySignature = thinking.combinedText
+                ? `${thinking.combinedText.length}:${hashText(thinking.combinedText)}`
+                : "";
+              isThinking =
+                thinking.hasActiveVisibleNode || thinking.hasActiveText;
+            }
           }
           return {
             isGenerating,
@@ -272,14 +309,19 @@ export class ChatGptDomObserver {
         const lightweightLength = (latestMessage.textContent || "").trim().length;
         const thinking = turnWrapper
           ? collectThinkingMetrics(turnWrapper, latestMessage)
-          : { combinedText: "", hasVisibleNode: false };
+          : {
+              combinedText: "",
+              hasActiveVisibleNode: false,
+              hasActiveText: false,
+            };
         const thoughtActivitySignature = thinking.combinedText
           ? `${thinking.combinedText.length}:${hashText(thinking.combinedText)}`
           : "";
+        // Khi đã có answer text (lightweightLength > 0), không coi header "Thought for X s" là đang thinking.
         const isThinking = Boolean(
           isGenerating &&
-            (thinking.hasVisibleNode ||
-              (lightweightLength === 0 && thinking.combinedText.length > 0)),
+            lightweightLength === 0 &&
+            (thinking.hasActiveVisibleNode || thinking.hasActiveText),
         );
 
         if (isGenerating && turnState !== "complete" && !captureFullWhileGenerating) {

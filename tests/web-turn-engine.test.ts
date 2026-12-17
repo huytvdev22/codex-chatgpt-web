@@ -2138,5 +2138,119 @@ describe("WebTurnEngine & WebProviderAdapter Contract Tests", () => {
     expect(
       busyEvents.some(ev => ev.type === "text_delta" && ev.text.includes("Busy Recovered")),
     ).toBe(true);
+
+    // Chống gửi đúp (Claude review Cao #1): generating_stall + hasNewResponse=false + in_flight KHÔNG được retry
+    let thinkingStallCount = 0;
+    const thinkingStallEngine = new WebTurnEngine({
+      id: "gemini",
+      assistantName: "Gemini",
+      logPrefix: "gemini-adapter",
+      policies: {
+        manageLauncherLeaseInEngine: false,
+      },
+      conversation: {
+        resolveConversationKey: () => `thinking-stall-noretry-${Date.now()}`,
+      },
+      browser: {
+        launcherProviderId: "gemini",
+        executeTurn: async () => {
+          thinkingStallCount += 1;
+          throw new BrowserIdleTimeoutError(300_000, {
+            phase: "generating_stall",
+            isGenerating: true,
+            networkInFlight: true,
+            networkState: "in_flight",
+            hasNewResponse: false,
+            isThinking: true,
+            observedTextLength: 0,
+          });
+        },
+      },
+    });
+    await expect(
+      thinkingStallEngine.runTurn(
+        createParsedRequest([{ role: "user", content: "hi" }]),
+        { headers: new Headers() },
+        () => {},
+      ),
+    ).rejects.toBeInstanceOf(BrowserIdleTimeoutError);
+    expect(thinkingStallCount).toBe(1);
+
+    // forceReloadConversation chỉ áp dụng cho attempt đầu sau recovery, không dính sang format-retry
+    const reloadPerCall: boolean[] = [];
+    let formatCall = 0;
+    const formatAfterRecoveryEngine = new WebTurnEngine({
+      id: "gemini",
+      assistantName: "Gemini",
+      logPrefix: "gemini-adapter",
+      policies: {
+        manageLauncherLeaseInEngine: false,
+        maxFormatRetries: 1,
+      },
+      conversation: {
+        resolveConversationKey: () => `format-after-recover-${Date.now()}`,
+      },
+      browser: {
+        launcherProviderId: "gemini",
+        executeTurn: async ({ forceReloadConversation }) => {
+          formatCall += 1;
+          reloadPerCall.push(Boolean(forceReloadConversation));
+          if (formatCall === 1) {
+            throw new BrowserIdleTimeoutError(45_000, {
+              phase: "awaiting_start",
+              isGenerating: false,
+              hasNewResponse: false,
+              observedTextLength: 0,
+            });
+          }
+          if (formatCall === 2) {
+            // Lỗi format để kích hoạt format-retry ngay sau lượt recovery
+            return { rawResponse: "plain text missing fence" };
+          }
+          return {
+            rawResponse: "````markdown\n<webResponse>\nFixed format\n</webResponse>\n````",
+          };
+        },
+      },
+    });
+    await formatAfterRecoveryEngine.runTurn(
+      createParsedRequest([{ role: "user", content: "hi" }]),
+      { headers: new Headers() },
+      () => {},
+    );
+    expect(reloadPerCall).toEqual([false, true, false]);
+
+    // runManagedTurn cũng hỗ trợ safe 1-shot recovery khi !hasEmittedOutput
+    let managedCalls = 0;
+    const managedReloads: boolean[] = [];
+    const managedEngine = new WebTurnEngine({
+      id: "claude",
+      assistantName: "Claude",
+      logPrefix: "claude-adapter",
+      policies: {
+        manageLauncherLeaseInEngine: false,
+      },
+      conversation: {
+        resolveConversationKey: () => `managed-recover-${Date.now()}`,
+      },
+      browser: {
+        launcherProviderId: "claude",
+        executeTurn: async ({ forceReloadConversation }) => {
+          managedCalls += 1;
+          managedReloads.push(Boolean(forceReloadConversation));
+          if (managedCalls === 1) {
+            throw new BrowserComposerBusyError("[Claude] Composer vẫn đang bận");
+          }
+          return { rawResponse: "Managed OK" };
+        },
+      },
+    });
+    const managedRes = await managedEngine.runManagedTurn(
+      { modelId: "claude/auto", prompt: "hi", conversationKey: "m-1" },
+      { headers: new Headers() },
+    );
+    expect(managedCalls).toBe(2);
+    expect(managedReloads).toEqual([false, true]);
+    expect(managedRes.rawResponse).toBe("Managed OK");
   });
 });

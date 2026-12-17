@@ -13,7 +13,10 @@ import {
   type GeminiResponseBaseline,
 } from "../src/adapters/gemini";
 import { BaseWebBrowserWorker } from "../src/adapters/web/browser";
-import { BrowserIdleTimeoutError } from "../src/adapters/web/browser/base-browser-worker";
+import {
+  BrowserComposerBusyError,
+  BrowserIdleTimeoutError,
+} from "../src/adapters/web/browser/base-browser-worker";
 import {
   dismissGeminiDiscoveryDialogIfVisible,
   focusGeminiComposer,
@@ -2178,7 +2181,7 @@ describe("GeminiBrowserWorker, DomObserver & ClipboardSalvage", () => {
         logPrefix: "gemini-worker",
         timeoutMs: 60,
       }),
-    ).rejects.toThrow(/stopVisible=true/);
+    ).rejects.toBeInstanceOf(BrowserComposerBusyError);
     expect(sendClicks).toBe(0);
     expect(stopVisible).toBe(true);
     expect(composerText.length).toBeGreaterThan(0);

@@ -1,6 +1,7 @@
 import type { Locator, Page } from "playwright-core";
 import {
   BaseWebBrowserWorker,
+  BrowserComposerBusyError,
   BrowserHardTimeoutError,
   BrowserIdleTimeoutError,
   type BaseBrowserRunOptions,
@@ -33,12 +34,17 @@ export interface M365BrowserRunOptions extends BaseBrowserRunOptions {
   conversationKey?: string;
   existingConversationId?: string;
   launcherReused?: boolean;
+  forceReloadConversation?: boolean;
   shouldStop?: () => boolean;
   streamIncremental?: boolean;
   modelSlug?: string;
   reasoning?: string;
   images?: NormalizedImageAttachment[];
 }
+
+const M365_STALL_NO_ACTIVITY_MS = 120_000;
+const M365_STALL_ACTIVE_MS = 180_000;
+const M365_LONG_PROMPT_THRESHOLD_CHARS = 8_000;
 
 export const M365_CHAT_EDITOR_SELECTOR = [
   '#m365-chat-editor-target-element',
@@ -241,23 +247,12 @@ export class M365BrowserWorker extends BaseWebBrowserWorker<
     observation: M365ResponseObservation,
     options?: M365BrowserRunOptions,
   ): number | undefined {
-    if (!observation.isGenerating) return undefined;
-    const hasAnswerText =
-      observation.text.trim().length > 0 ||
-      (observation.observedTextLength ?? 0) > 0;
-    const isThinking = observation.isThinking === true;
-    const isLongPrompt = (options?.prompt?.length ?? 0) >= 8_000;
-    const stallTimeoutMs =
-      hasAnswerText || isThinking || isLongPrompt ? 180_000 : 120_000;
-
-    if (
-      typeof options?.idleTimeoutMs === "number" &&
-      Number.isFinite(options.idleTimeoutMs) &&
-      options.idleTimeoutMs > stallTimeoutMs
-    ) {
-      return options.idleTimeoutMs;
-    }
-    return stallTimeoutMs;
+    return this.computeTieredGeneratingStallTimeoutMs(observation, options, {
+      noActivityMs: M365_STALL_NO_ACTIVITY_MS,
+      activeMs: M365_STALL_ACTIVE_MS,
+      longPromptThresholdChars: M365_LONG_PROMPT_THRESHOLD_CHARS,
+      reasoning: options?.reasoning,
+    });
   }
 
   protected override async captureFinalObservationOnTimeout(
@@ -674,6 +669,23 @@ export class M365BrowserWorker extends BaseWebBrowserWorker<
     const currentUrl = page.url();
     const currentConversationId = parseM365ConversationId(currentUrl);
 
+    if (options.forceReloadConversation === true) {
+      const targetId =
+        options.existingConversationId ||
+        this.retainedConversationIds.get(page) ||
+        currentConversationId;
+      const targetUrl = targetId
+        ? buildM365ConversationUrl(targetId, resolveM365Origin(currentUrl))
+        : `${resolveM365Origin(currentUrl)}/chat`;
+      await this.reloadOrGotoUrl(page, targetUrl, 30_000);
+      if (targetId) {
+        const normalizedId =
+          normalizeM365ConversationId(targetId) ?? targetId.toLowerCase();
+        this.retainedConversationIds.set(page, normalizedId);
+      }
+      return;
+    }
+
     if (options.existingConversationId) {
       if (
         currentConversationId !==
@@ -758,55 +770,38 @@ export class M365BrowserWorker extends BaseWebBrowserWorker<
       }
     }
 
-    // Chờ tối đa 12 giây cho lượt trước hoàn tất. Chỉ dừng generation cũ khi
-    // surface thực sự bị kẹt, sau đó chờ editor trở lại trạng thái idle.
-    await page
-      .evaluate(async ({ editorSelector, stopSelector }) => {
-        const isIdle = () => {
-          const stopButton = document.querySelector(stopSelector);
-          const editors = Array.from(
-            document.querySelectorAll<HTMLElement>(editorSelector),
-          );
-          const visibleEditor = editors.find(editor => {
-            const style = window.getComputedStyle(editor);
-            const rect = editor.getBoundingClientRect();
-            return (
-              style.display !== "none" &&
-              style.visibility !== "hidden" &&
-              rect.width > 0 &&
-              rect.height > 0
+    await this.ensureComposerIdle(page, {
+      isBusy: async () =>
+        await page
+          .evaluate(({ editorSelector, stopSelector }) => {
+            const stopButton = document.querySelector(stopSelector);
+            const editors = Array.from(
+              document.querySelectorAll<HTMLElement>(editorSelector),
             );
-          });
-          const editorDisabled =
-            visibleEditor?.getAttribute("aria-disabled") === "true";
-          return !stopButton && !editorDisabled;
-        };
-
-        if (isIdle()) return;
-
-        const idleDeadline = Date.now() + 12_000;
-        while (Date.now() < idleDeadline) {
-          await new Promise(resolve => setTimeout(resolve, 250));
-          if (isIdle()) return;
-        }
-
-        const stopButton = document.querySelector(
-          stopSelector,
-        ) as HTMLButtonElement | null;
-        if (!stopButton) return;
-
-        stopButton.click();
-        const stopDeadline = Date.now() + 3_000;
-        while (Date.now() < stopDeadline) {
-          await new Promise(resolve => setTimeout(resolve, 200));
-          if (isIdle()) break;
-        }
-        await new Promise(resolve => setTimeout(resolve, 800));
-      }, {
-        editorSelector: M365_CHAT_EDITOR_SELECTOR,
-        stopSelector: CHAT_SELECTORS.stopButton,
-      })
-      .catch(() => {});
+            const visibleEditor = editors.find(editor => {
+              const style = window.getComputedStyle(editor);
+              const rect = editor.getBoundingClientRect();
+              return (
+                style.display !== "none" &&
+                style.visibility !== "hidden" &&
+                rect.width > 0 &&
+                rect.height > 0
+              );
+            });
+            const editorDisabled =
+              visibleEditor?.getAttribute("aria-disabled") === "true";
+            return Boolean(stopButton) || editorDisabled;
+          }, {
+            editorSelector: M365_CHAT_EDITOR_SELECTOR,
+            stopSelector: CHAT_SELECTORS.stopButton,
+          })
+          .catch(() => false),
+      signal: options.signal,
+      graceWaitMs: 4_000,
+      stopAttempts: 2,
+      afterStopWaitMs: 3_500,
+      providerLabel: "M365 Copilot",
+    });
   }
 
   /**
@@ -997,6 +992,8 @@ export class M365BrowserWorker extends BaseWebBrowserWorker<
     }
 
     let promptSubmitted = false;
+    let clickAttempted = false;
+    let lastStopVisible = false;
     for (let submitAttempt = 0; submitAttempt < 10; submitAttempt++) {
       if (options.signal?.aborted) {
         throw new DOMException("Aborted", "AbortError");
@@ -1005,13 +1002,20 @@ export class M365BrowserWorker extends BaseWebBrowserWorker<
       await this.sendHeartbeat(options);
 
       const submitState = await this.isPromptSubmitted(page, activeEditor);
-      promptSubmitted = submitState.submitted;
+      lastStopVisible = submitState.stopVisible;
+      // Chỉ xác nhận đã gửi sau khi đã bấm Send ít nhất 1 lần (tránh thoát sớm vì nút Stop cũ).
+      promptSubmitted = clickAttempted && submitState.submitted;
 
       if (promptSubmitted) {
         console.log(
           `[m365-worker] [send] Đã xác nhận prompt được gửi thành công ở lần thử ${submitAttempt + 1} (stopVisible=${submitState.stopVisible}, editorLength=${submitState.editorLength})`,
         );
         break;
+      }
+
+      if (!clickAttempted && submitState.stopVisible) {
+        await page.waitForTimeout(300);
+        continue;
       }
 
       const sendLocator = await this.findVisibleLocator(
@@ -1026,6 +1030,7 @@ export class M365BrowserWorker extends BaseWebBrowserWorker<
         console.log(
           `[m365-worker] [send] Click Send visible ở lần thử ${submitAttempt + 1} (editorLength=${submitState.editorLength})`,
         );
+        clickAttempted = true;
         try {
           await sendLocator.click({ timeout: 1_000 });
         } catch (error) {
@@ -1088,9 +1093,11 @@ export class M365BrowserWorker extends BaseWebBrowserWorker<
       const remainingText = (
         (await activeEditor.textContent({ timeout: 1_000 }).catch(() => "")) ?? ""
       ).trim();
-      throw new Error(
-        `[m365-worker] Không thể xác nhận prompt đã được gửi sau 10 lần thử (editorLength=${remainingText.length}).`,
-      );
+      const errorMessage = `[m365-worker] Không thể xác nhận prompt đã được gửi sau 10 lần thử (clickAttempted=${clickAttempted}, stopVisible=${lastStopVisible}, editorLength=${remainingText.length}).`;
+      if (!clickAttempted && lastStopVisible) {
+        throw new BrowserComposerBusyError(errorMessage);
+      }
+      throw new Error(errorMessage);
     }
   }
 }

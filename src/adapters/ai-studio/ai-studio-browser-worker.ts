@@ -1,6 +1,7 @@
 import type { Locator, Page } from "playwright-core";
 import {
   BaseWebBrowserWorker,
+  BrowserComposerBusyError,
   BrowserHardTimeoutError,
   BrowserIdleTimeoutError,
   GenerationNetworkTracker,
@@ -50,6 +51,7 @@ export interface AiStudioBrowserRunOptions extends BaseBrowserRunOptions {
   conversationKey?: string;
   existingConversationId?: string;
   launcherReused?: boolean;
+  forceReloadConversation?: boolean;
   modelSlug?: string;
   reasoning?: string;
   images?: NormalizedImageAttachment[];
@@ -196,6 +198,7 @@ export class AiStudioBrowserWorker extends BaseWebBrowserWorker<
   protected readonly defaultHardTimeoutMs = 20 * 60_000;
   protected readonly defaultIdleTimeoutMs = 180_000;
   protected readonly defaultNoStartTimeoutMs = 45_000;
+  protected readonly defaultFinishedNetworkIdleTimeoutMs = 60_000;
   protected readonly defaultPollingIntervalMs = 250;
   protected readonly defaultHeartbeatIntervalMs = 10_000;
 
@@ -407,6 +410,30 @@ export class AiStudioBrowserWorker extends BaseWebBrowserWorker<
     const initialUrl = page.url();
     await assertAiStudioPageAuthenticated(page, { signal: options.signal });
     const currentConversationId = parseAiStudioConversationId(initialUrl);
+
+    if (options.forceReloadConversation === true) {
+      const convId =
+        options.existingConversationId ||
+        this.retainedConversationIds.get(page) ||
+        currentConversationId;
+      const modelName = this.extractTargetModelSlug(options.modelSlug);
+      const targetUrl = convId
+        ? buildAiStudioConversationUrl(convId)
+        : buildAiStudioNewChatUrl(modelName);
+      this.botGuardSettledPages.delete(page);
+      this.botGuardSettledAt.delete(page);
+      this.capabilityPicker.clearCache(page);
+      await this.reloadOrGotoUrl(page, targetUrl, 25_000);
+      await assertAiStudioPageAuthenticated(page, { signal: options.signal });
+      await this.waitForVisibleComposer(page, 20_000, options.signal);
+      if (convId) {
+        await page
+          .waitForSelector(".chat-session-content ms-chat-turn", { timeout: 15_000 })
+          .catch(() => {});
+        this.retainedConversationIds.set(page, convId);
+      }
+      return;
+    }
 
     if (options.existingConversationId) {
       if (currentConversationId && currentConversationId !== options.existingConversationId) {
@@ -798,6 +825,7 @@ export class AiStudioBrowserWorker extends BaseWebBrowserWorker<
     let submitted = false;
     let clickedAtLeastOnce = false;
     let emptyEditorWaitCycles = 0;
+    let lastStopOrRunning = false;
 
     for (let attempt = 0; attempt < 16; attempt += 1) {
       if (options.signal?.aborted) {
@@ -850,6 +878,7 @@ export class AiStudioBrowserWorker extends BaseWebBrowserWorker<
         },
       );
 
+      lastStopOrRunning = status.isStop || status.isRunningLive;
       if (
         clickedAtLeastOnce &&
         (status.isStop ||
@@ -878,7 +907,9 @@ export class AiStudioBrowserWorker extends BaseWebBrowserWorker<
       }
 
       if (status.hasPrimaryBtn && !status.isDisabled) {
-        this.networkTracker.reset(page);
+        if (!clickedAtLeastOnce) {
+          this.networkTracker.reset(page);
+        }
         const submitShortcut = resolveAiStudioSubmitShortcut();
         if (attempt === 0) {
           await clickResilient(runBtn, 2_500, { signal: options.signal }).catch(async () => {
@@ -905,9 +936,12 @@ export class AiStudioBrowserWorker extends BaseWebBrowserWorker<
     }
 
     if (!submitted) {
-      throw new Error(
-        "[ai-studio-worker] Không thể xác nhận prompt đã được gửi trên AI Studio.",
-      );
+      const message =
+        "[ai-studio-worker] Không thể xác nhận prompt đã được gửi trên AI Studio.";
+      if (!clickedAtLeastOnce && lastStopOrRunning) {
+        throw new BrowserComposerBusyError(message);
+      }
+      throw new Error(message);
     }
 
     // Cuộn xuống đáy 1 lần sau khi bấm Run để AI Studio giữ auto-scroll cho turn mới
@@ -946,44 +980,15 @@ export class AiStudioBrowserWorker extends BaseWebBrowserWorker<
     observation: AiStudioResponseObservation,
     options?: AiStudioBrowserRunOptions,
   ): number | undefined {
-    if (!observation.isGenerating && !observation.networkInFlight) {
-      return undefined;
-    }
-    if (observation.networkState === "finished") {
-      return AI_STUDIO_STALL_FINISHED_NETWORK_MS;
-    }
-    const hasAnswerText =
-      observation.text.trim().length > 0 ||
-      (observation.observedTextLength ?? 0) > 0;
-    const isHighReasoning =
-      (options?.reasoning || "").trim().toLowerCase() === "high";
-    const isLongPrompt =
-      (options?.prompt?.length ?? 0) >= AI_STUDIO_LONG_PROMPT_THRESHOLD_CHARS;
-    const isThinking = observation.isThinking === true;
-
-    let stallTimeoutMs = AI_STUDIO_STALL_NO_ACTIVITY_MS;
-    if (observation.networkState === "in_flight") {
-      if (!hasAnswerText && (isHighReasoning || (isThinking && isLongPrompt))) {
-        stallTimeoutMs = AI_STUDIO_STALL_IN_FLIGHT_DEEP_THINKING_MS;
-      } else if (!hasAnswerText && (isThinking || isLongPrompt)) {
-        stallTimeoutMs = AI_STUDIO_STALL_DEEP_THINKING_MS;
-      } else {
-        stallTimeoutMs = AI_STUDIO_STALL_ACTIVE_MS;
-      }
-    } else if (!hasAnswerText && (isHighReasoning || (isThinking && isLongPrompt))) {
-      stallTimeoutMs = AI_STUDIO_STALL_DEEP_THINKING_MS;
-    } else if (hasAnswerText || isThinking || isLongPrompt) {
-      stallTimeoutMs = AI_STUDIO_STALL_ACTIVE_MS;
-    }
-
-    if (
-      typeof options?.idleTimeoutMs === "number" &&
-      Number.isFinite(options.idleTimeoutMs) &&
-      options.idleTimeoutMs > stallTimeoutMs
-    ) {
-      return options.idleTimeoutMs;
-    }
-    return stallTimeoutMs;
+    return this.computeTieredGeneratingStallTimeoutMs(observation, options, {
+      finishedNetworkMs: AI_STUDIO_STALL_FINISHED_NETWORK_MS,
+      noActivityMs: AI_STUDIO_STALL_NO_ACTIVITY_MS,
+      activeMs: AI_STUDIO_STALL_ACTIVE_MS,
+      deepThinkingMs: AI_STUDIO_STALL_DEEP_THINKING_MS,
+      inFlightDeepThinkingMs: AI_STUDIO_STALL_IN_FLIGHT_DEEP_THINKING_MS,
+      longPromptThresholdChars: AI_STUDIO_LONG_PROMPT_THRESHOLD_CHARS,
+      reasoning: options?.reasoning,
+    });
   }
 
   protected override async captureFinalObservationOnTimeout(
