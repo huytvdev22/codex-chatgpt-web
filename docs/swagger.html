@@ -4,9 +4,10 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Codex Web GPT — Swagger UI</title>
-  <link rel="stylesheet" href="https://unpkg.com/swagger-ui-dist@5/swagger-ui.css" />
+  <link id="swagger-ui-css" rel="stylesheet" href="https://unpkg.com/swagger-ui-dist@5.36.0/swagger-ui.css" />
   <style>
     :root {
+      color-scheme: light;
       --bg-page: #fafafa;
       --bg-card: #ffffff;
       --bg-muted: #f3f4f6;
@@ -20,7 +21,14 @@
       --ok: #15803d;
       --ok-bg: #f0fdf4;
     }
-    * { box-sizing: border-box; }
+    .gateway-nav,
+    .gateway-nav *,
+    .studio-shell,
+    .studio-shell *,
+    .swagger-fallback,
+    .swagger-fallback * {
+      box-sizing: border-box;
+    }
     body {
       margin: 0;
       background: var(--bg-page);
@@ -29,6 +37,18 @@
       line-height: 1.5;
     }
     .topbar-wrapper img { display: none; }
+
+    /* Sửa lỗi nhân đôi mũi tên <select> và anchor bị sticky header che */
+    .swagger-ui select {
+      -webkit-appearance: none;
+      appearance: none;
+      padding-inline-end: 2rem;
+    }
+    .swagger-ui .opblock,
+    .swagger-ui .opblock-tag,
+    .swagger-ui section.models {
+      scroll-margin-top: 64px;
+    }
 
     .gateway-nav {
       position: sticky;
@@ -48,11 +68,66 @@
       font-weight: 600;
       white-space: nowrap;
     }
+    .gateway-nav-right {
+      display: flex;
+      align-items: center;
+      gap: 0.85rem;
+      min-width: 0;
+    }
     .gateway-tablist {
       display: flex;
       align-items: stretch;
       gap: 0.25rem;
       overflow-x: auto;
+    }
+    .gateway-actions {
+      display: flex;
+      align-items: center;
+      gap: 0.45rem;
+      flex: none;
+    }
+    .gateway-action {
+      display: inline-flex;
+      align-items: center;
+      min-height: 32px;
+      padding: 0.25rem 0.65rem;
+      border: 1px solid #4b5563;
+      border-radius: 6px;
+      background: #27272a;
+      color: #f3f4f6;
+      font: inherit;
+      font-size: 0.8rem;
+      font-weight: 600;
+      text-decoration: none;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .gateway-action:hover {
+      background: #3f3f46;
+      border-color: #71717a;
+      color: #ffffff;
+    }
+    .gateway-action:focus-visible {
+      outline: 2px solid #93c5fd;
+      outline-offset: 2px;
+    }
+    .swagger-fallback {
+      max-width: 720px;
+      margin: 2rem auto;
+      padding: 1.5rem;
+      border: 1px solid #fca5a5;
+      border-radius: 10px;
+      background: var(--danger-bg);
+      color: var(--text-main);
+    }
+    .swagger-fallback h2 {
+      margin: 0 0 0.5rem;
+      font-size: 1.1rem;
+      color: var(--danger);
+    }
+    .swagger-fallback p {
+      margin: 0 0 1rem;
+      color: var(--text-muted);
     }
     .gateway-tab {
       position: relative;
@@ -281,9 +356,15 @@
 <body>
   <header class="gateway-nav">
     <span class="gateway-brand">Codex Web GPT Gateway</span>
-    <div class="gateway-tablist" focusgroup="tablist nomemory" role="tablist" aria-label="Giao diện kiểm thử API">
-      <button type="button" class="gateway-tab" id="tab-swagger" role="tab" aria-selected="true" focusgroupstart>Swagger API Docs</button>
-      <button type="button" class="gateway-tab" id="tab-podcast" role="tab" aria-selected="false">Podcast TTS Studio</button>
+    <div class="gateway-nav-right">
+      <div class="gateway-tablist" focusgroup="tablist nomemory" role="tablist" aria-label="Giao diện kiểm thử API">
+        <button type="button" class="gateway-tab" id="tab-swagger" role="tab" aria-selected="true" focusgroupstart>Swagger API Docs</button>
+        <button type="button" class="gateway-tab" id="tab-podcast" role="tab" aria-selected="false">Podcast TTS Studio</button>
+      </div>
+      <div class="gateway-actions">
+        <a id="openapi-json-link" class="gateway-action" href="/openapi.json" target="_blank" rel="noopener">OpenAPI JSON</a>
+        <button type="button" id="openapi-download-btn" class="gateway-action">Tải .json</button>
+      </div>
     </div>
   </header>
 
@@ -399,613 +480,103 @@ Speaker 1: Right! So let's get right into it, because we have a lot to unpack to
       </div>
     </div>
   </div>
-  <script src="https://unpkg.com/swagger-ui-dist@5/swagger-ui-bundle.js"></script>
+  <script src="https://unpkg.com/swagger-ui-dist@5.36.0/swagger-ui-bundle.js"></script>
   <script>
-    const spec = {
-      openapi: "3.0.3",
-      info: {
-        title: "Codex M365 Copilot — Local Responses API",
-        version: "6.9.6",
-        description:
-          "Local HTTP API Gateway chạy trên 127.0.0.1:17842 (Source/Dev) hoặc 127.0.0.1:17841 (Packaged/CLI). Hỗ trợ Microsoft 365 Copilot Web qua adapter sau khi đăng nhập trong Launcher."
-      },
-      servers: [
-        ...(window.location.port === "17841" || window.location.port === "17842"
-          ? [{ url: window.location.origin, description: "Current Running Server" }]
-          : []),
-        { url: "http://127.0.0.1:17842", description: "Source / Dev Launcher (npm run launcher:start)" },
-        { url: "http://127.0.0.1:17841", description: "Packaged App / CLI (bun run start)" }
-      ],
-      tags: [
-        { name: "Health", description: "Kiểm tra trạng thái server" },
-        { name: "Responses API", description: "Endpoint chuẩn OpenAI Responses API cho Microsoft 365 Copilot / AI Studio" },
-        { name: "Responses v2 (Raw)", description: "Endpoint raw passthrough non-stream, không bọc prompt hệ thống và duy trì target conversation" },
-        { name: "Gemini Images", description: "Endpoint tạo và chỉnh sửa ảnh chuẩn OpenAI chạy qua Gemini Web UI (yêu cầu model gemini/*)" },
-        { name: "Gemini Speech (TTS)", description: "Endpoint tương thích Gemini Text-to-Speech / Podcast chạy qua Google AI Studio UI" },
-        { name: "Admin Control", description: "Endpoint điều khiển nội bộ (cần Control Bearer token)" }
-      ],
-      components: {
-        securitySchemes: {
-          BearerAuth: {
-            type: "http",
-            scheme: "bearer",
-            description: "Control Token (chỉ cần cho /admin/*)."
-          }
-        }
-      },
-      paths: {
-        "/healthz": {
-          get: {
-            tags: ["Health"],
-            summary: "Kiểm tra sức khỏe server",
-            responses: {
-              "200": {
-                description: "Server đang hoạt động",
-                content: {
-                  "application/json": {
-                    example: {
-                      status: "ok",
-                      service: "codex-chatgpt-web",
-                      version: "6.9.6",
-                      port: 17841,
-                      accepting_turns: true
-                    }
-                  }
-                }
-              }
-            }
-          }
-        },
-        "/v1/models": {
-          get: {
-            tags: ["Responses API"],
-            summary: "Lấy danh sách model (Web Providers + Native Catalog)",
-            security: [{}, { BearerAuth: [] }],
-            responses: {
-              "200": {
-                description: "Danh sách model chuẩn OpenAI",
-                content: { "application/json": { schema: { type: "object" } } }
-              }
-            }
-          }
-        },
-        "/v1/limits": {
-          get: {
-            tags: ["Responses API"],
-            summary: "Tra cứu cache hạn mức tài khoản theo provider & profile (read-only, không mở tab trình duyệt)",
-            responses: {
-              "200": {
-                description: "Danh sách snapshot hạn mức mới nhất trong cache",
-                content: { "application/json": { schema: { type: "object" } } }
-              }
-            }
-          }
-        },
-        "/v1/responses": {
-          post: {
-            tags: ["Responses API"],
-            summary: "Gửi prompt tới Microsoft 365 Copilot",
-            description:
-              "Hỗ trợ các model m365-copilot/gpt-5.6 và m365-copilot. Không cần Authorization header. Đặt stream: false để nhận 1 JSON hoàn chỉnh khi test.",
-            requestBody: {
-              required: true,
-              content: {
-                "application/json": {
-                  schema: {
-                    type: "object",
-                    required: ["model", "input"],
-                    properties: {
-                      model: { type: "string", example: "m365-copilot/gpt-5.6" },
-                      stream: { type: "boolean", default: false },
-                      previous_response_id: { type: "string", nullable: true },
-                      instructions: { type: "string", nullable: true },
-                      reasoning: {
-                        type: "object",
-                        properties: {
-                          effort: { type: "string", enum: ["low", "medium", "high"], example: "low" }
-                        }
-                      },
-                      input: {
-                        oneOf: [
-                          { type: "string" },
-                          {
-                            type: "array",
-                            items: {
-                              type: "object",
-                              properties: {
-                                role: { type: "string", enum: ["user", "assistant", "system", "developer"] },
-                                content: { type: "string" }
-                              }
-                            }
-                          }
-                        ]
-                      },
-                      tools: { type: "array", items: { type: "object" } }
-                    }
-                  },
-                  examples: {
-                    "M365 Copilot GPT-5.6 (Non-stream)": {
-                      value: {
-                        model: "m365-copilot/gpt-5.6",
-                        stream: false,
-                        input: [{ role: "user", content: "Xin chào, trả lời ngắn gọn 1 câu." }]
-                      }
-                    },
-                    "M365 Copilot (Non-stream)": {
-                      value: {
-                        model: "m365-copilot",
-                        stream: false,
-                        input: [{ role: "user", content: "1 + 1 bằng mấy?" }]
-                      }
-                    },
-                    "M365 Copilot (SSE Stream)": {
-                      value: {
-                        model: "m365-copilot/gpt-5.6",
-                        stream: true,
-                        input: [{ role: "user", content: "Viết hàm Hello World bằng Java." }]
-                      }
-                    }
-                  }
-                }
-              }
-            },
-            responses: {
-              "200": {
-                description: "JSON (nếu stream=false) hoặc text/event-stream SSE (nếu stream=true)"
-              },
-              "400": { description: "Payload không hợp lệ" },
-              "409": { description: "Thiếu continuation state cho previous_response_id" },
-              "503": { description: "Server đang draining" }
-            }
-          }
-        },
-        "/v1/responses/compact": {
-          post: {
-            tags: ["Responses API"],
-            summary: "Nén ngữ cảnh hội thoại (Context Compaction)",
-            security: [{}, { BearerAuth: [] }],
-            requestBody: {
-              required: true,
-              content: {
-                "application/json": {
-                  schema: { type: "object" },
-                  example: {
-                    model: "m365-copilot/gpt-5.6",
-                    input: [{ role: "user", content: "Tóm tắt lại cuộc hội thoại trước đó." }]
-                  }
-                }
-              }
-            },
-            responses: {
-              "200": { description: "Kết quả compaction" }
-            }
-          }
-        },
-        "/v2/responses": {
-          post: {
-            tags: ["Responses v2 (Raw)"],
-            summary: "Raw Passthrough Non-Stream tới Web Adapter & duy trì Target Conversation",
-            description:
-              "Gửi nguyên văn chuỗi `prompt` tới Web UI (bỏ qua prompt builder và strict response parser) và chỉ trả về JSON non-stream (`stream: true` sẽ trả lỗi 400).\n\n"
-              + "**Cách duy trì cuộc hội thoại (Conversation):**\n"
-              + "- **Turn 1 (Server tự quản lý - khuyên dùng):** Không truyền `conversation_key` và `conversation_id`. Server tự sinh UUID `conversation_key`, mở New Chat, lưu map `conversation_key -> conversation_id` xuống đĩa và trả về cả 2 trong JSON.\n"
-              + "- **Turn 1 (Client tự đặt key):** Có thể truyền sẵn `conversation_key` tùy ý (bỏ trống `conversation_id`). Server mở New Chat và gắn vào key đó.\n"
-              + "- **Turn 2+:** Truyền lại `conversation_key` (hoặc `conversation_id`) nhận từ Turn 1 để tiếp tục đúng đoạn chat đó (tự mở lại đúng URL cuộc chat ngay cả khi tab bị đóng hoặc Launcher restart).\n"
-              + "- **Concurrency:** Nếu đang có 1 lượt chạy trên cùng `conversation_key` / `conversation_id`, request song song tiếp theo sẽ trả về `409 Conflict`.",
-            requestBody: {
-              required: true,
-              content: {
-                "application/json": {
-                  schema: {
-                    type: "object",
-                    required: ["model", "prompt"],
-                    properties: {
-                      model: { type: "string", example: "m365-copilot/gpt-5.6" },
-                      prompt: { type: "string", example: "Xin chào, trả lời ngắn gọn 1 câu." },
-                      reasoning: { type: "string", enum: ["low", "medium", "high"], example: "low" },
-                      stream: { type: "boolean", enum: [false], default: false, description: "Chỉ hỗ trợ non-stream (bỏ trống hoặc false)." },
-                      conversation_key: { type: "string", nullable: true, description: "Khóa phiên hội thoại. Turn 1 có thể bỏ trống để server tự sinh UUID." },
-                      conversation_id: { type: "string", nullable: true, description: "ID hội thoại đích của provider trên Web UI (tùy chọn)." },
-                      images: {
-                        type: "array",
-                        description: "Tối đa 3 ảnh (chuỗi data:image/...;base64,... hoặc object { dataUrl / base64, mimeType, name }).",
-                        items: { type: "string" }
-                      }
-                    }
-                  },
-                  examples: {
-                    "Turn 1 — New Chat (Bỏ trống conversation_key & conversation_id)": {
-                      value: {
-                        model: "m365-copilot/gpt-5.6",
-                        prompt: "Tôi tên là Huy. Hãy nhớ tên tôi và chào lại 1 câu.",
-                        reasoning: "low"
-                      }
-                    },
-                    "Turn 2+ — Tiếp tục bằng conversation_key": {
-                      value: {
-                        model: "m365-copilot/gpt-5.6",
-                        prompt: "Tên tôi là gì?",
-                        conversation_key: "<paste conversation_key từ Turn 1>"
-                      }
-                    },
-                    "Turn 2+ — Tiếp tục bằng conversation_id": {
-                      value: {
-                        model: "m365-copilot/gpt-5.6",
-                        prompt: "Tóm tắt lại cuộc trò chuyện trên.",
-                        conversation_id: "<paste conversation_id từ Turn 1>"
-                      }
-                    }
-                  }
-                }
-              }
-            },
-            responses: {
-              "200": {
-                description: "JSON kết quả raw non-stream",
-                content: {
-                  "application/json": {
-                    example: {
-                      id: "resp_v2_a1b2c3d4e5f6",
-                      object: "v2.response",
-                      model: "m365-copilot/gpt-5.6",
-                      provider: "m365-copilot",
-                      conversation_key: "550e8400-e29b-41d4-a716-446655440000",
-                      conversation_id: "123e4567-e89b-12d3-a456-426614174000",
-                      output_text: "Chào Huy! Rất vui được hỗ trợ bạn."
-                    }
-                  }
-                }
-              },
-              "400": { description: "Payload không hợp lệ hoặc truyền stream: true" },
-              "409": { description: "Xung đột: đang có lượt chạy song song trên cùng conversation hoặc conversation_key không khớp conversation_id" },
-              "502": { description: "Lỗi từ Web Adapter / Browser Worker" },
-              "503": { description: "Server đang draining" }
-            }
-          }
-        },
-        "/v1/images/generations": {
-          post: {
-            tags: ["Gemini Images"],
-            summary: "Tạo ảnh qua Gemini Web (tương thích OpenAI Images API)",
-            description:
-              "Chuyển yêu cầu tạo ảnh sang Gemini Web UI (`Create image`), tự động chọn tỉ lệ khung hình (`1:1`, `16:9`, `9:16`, `4:3`, `3:4`) và trích xuất PNG gốc dạng `b64_json`.\n\n"
-              + "- **Gọi từ API bên ngoài:** truyền rõ `model: \"gemini/4-hydrogen\"` (hoặc model `gemini/*` đang bật). Nếu bỏ trống hoặc dùng `gpt-image-2`, server chỉ cho phép khi active turn hoặc `~/.codex/config.toml` đang dùng Gemini.\n"
-              + "- **Nối tiếp tạo → sửa ảnh cùng conversation:** gửi kèm header `x-codex-turn-metadata: {\"thread_id\":\"...\"}` để các lượt sau dùng lại cùng đoạn chat ảnh trên Gemini Web.\n"
-              + "- **Fail-fast `400`:** từ chối `gif`, `output_format: \"gif\"`, `background: \"transparent\"`, `transparent_background: true`, và các provider khác Gemini.",
-            parameters: [
-              {
-                name: "x-codex-turn-metadata",
-                in: "header",
-                required: false,
-                schema: { type: "string" },
-                description: "JSON tùy chọn chứa thread_id để giữ chung 1 conversation ảnh trên Gemini Web (vd: {\"thread_id\":\"session-1\"})."
-              }
-            ],
-            requestBody: {
-              required: true,
-              content: {
-                "application/json": {
-                  schema: {
-                    type: "object",
-                    required: ["prompt"],
-                    properties: {
-                      model: { type: "string", example: "gemini/4-hydrogen", description: "Nên truyền `gemini/4-hydrogen` hoặc `gemini/4-neon` khi gọi từ bên ngoài." },
-                      prompt: { type: "string", example: "A cozy coffee cup on a wooden desk in warm morning sunlight, 16:9" },
-                      size: { type: "string", example: "2048x1152", description: "Kích thước WIDTHxHEIGHT (tự ánh xạ về 1:1, 16:9, 9:16, 4:3, 3:4) hoặc `auto`." },
-                      output_format: { type: "string", enum: ["png", "jpeg", "webp"], default: "png" }
-                    }
-                  },
-                  examples: {
-                    "Tạo ảnh 16:9 từ API ngoài": {
-                      value: {
-                        model: "gemini/4-hydrogen",
-                        prompt: "A minimalist studio podcast microphone on a warm oak table, cinematic lighting, 16:9",
-                        size: "2048x1152"
-                      }
-                    },
-                    "Tạo ảnh vuông 1:1": {
-                      value: {
-                        model: "gemini/4-hydrogen",
-                        prompt: "Cute orange cat sitting beside a notebook",
-                        size: "1024x1024"
-                      }
-                    }
-                  }
-                }
-              }
-            },
-            responses: {
-              "200": {
-                description: "JSON chuẩn OpenAI Images chứa `b64_json` PNG",
-                content: {
-                  "application/json": {
-                    example: {
-                      created: 1795659600,
-                      data: [
-                        {
-                          b64_json: "iVBORw0KGgoAAAANSUhEUgAA...",
-                          revised_prompt: "A minimalist studio podcast microphone on a warm oak table, cinematic lighting, 16:9"
-                        }
-                      ],
-                      output_format: "png"
-                    }
-                  }
-                }
-              },
-              "400": { description: "Payload không hợp lệ, dùng tùy chọn không hỗ trợ (GIF/transparent), hoặc không phải Gemini" },
-              "422": { description: "Gemini Web từ chối tạo ảnh (policy refusal)" },
-              "502": { description: "Lỗi từ Gemini Image Worker / Launcher CDP" },
-              "503": { description: "Server đang draining" }
-            }
-          }
-        },
-        "/v1/images/edits": {
-          post: {
-            tags: ["Gemini Images"],
-            summary: "Chỉnh sửa ảnh qua Gemini Web (hỗ trợ JSON data URL & multipart/form-data)",
-            description:
-              "Upload 1 hoặc nhiều ảnh nguồn lên Gemini Web và thực hiện chỉnh sửa bằng câu lệnh.\n\n"
-              + "- **JSON mode:** truyền `images: [{ \"image_url\": \"data:image/png;base64,...\" }]` (tương thích Codex `image_gen`) hoặc `image`.\n"
-              + "- **Multipart mode:** upload file ảnh qua field `image` / `image[]` / `images`.\n"
-              + "- **Fail-fast `400`:** không hỗ trợ `mask` bitmap, `gif`, hoặc nền `transparent`.",
-            parameters: [
-              {
-                name: "x-codex-turn-metadata",
-                in: "header",
-                required: false,
-                schema: { type: "string" },
-                description: "JSON tùy chọn chứa thread_id để sửa ảnh tiếp trên cùng conversation ảnh của thread đó."
-              }
-            ],
-            requestBody: {
-              required: true,
-              content: {
-                "application/json": {
-                  schema: {
-                    type: "object",
-                    required: ["prompt", "images"],
-                    properties: {
-                      model: { type: "string", example: "gemini/4-hydrogen" },
-                      prompt: { type: "string", example: "Change the background to a warm starry night scene" },
-                      size: { type: "string", example: "2048x1152" },
-                      images: {
-                        type: "array",
-                        items: {
-                          type: "object",
-                          required: ["image_url"],
-                          properties: {
-                            image_url: { type: "string", example: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==" }
-                          }
-                        }
-                      }
-                    }
-                  },
-                  example: {
-                    model: "gemini/4-hydrogen",
-                    prompt: "Change lighting to warm sunset glow while keeping the main subject unchanged",
-                    size: "2048x1152",
-                    images: [
-                      {
-                        image_url: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
-                      }
-                    ]
-                  }
-                },
-                "multipart/form-data": {
-                  schema: {
-                    type: "object",
-                    required: ["prompt", "image"],
-                    properties: {
-                      model: { type: "string", example: "gemini/4-hydrogen" },
-                      prompt: { type: "string", example: "Make the sky dramatic sunset orange" },
-                      size: { type: "string", example: "1536x1024" },
-                      image: { type: "string", format: "binary" }
-                    }
-                  }
-                }
-              }
-            },
-            responses: {
-              "200": {
-                description: "JSON chuẩn OpenAI Images chứa ảnh sau chỉnh sửa (`b64_json` PNG)",
-                content: {
-                  "application/json": {
-                    example: {
-                      created: 1795659650,
-                      data: [
-                        {
-                          b64_json: "iVBORw0KGgoAAAANSUhEUgAA...",
-                          revised_prompt: "Change lighting to warm sunset glow while keeping the main subject unchanged"
-                        }
-                      ],
-                      output_format: "png"
-                    }
-                  }
-                }
-              },
-              "400": { description: "Payload không hợp lệ, gửi `mask`/`gif`/`transparent`, thiếu ảnh nguồn, hoặc không phải Gemini" },
-              "422": { description: "Gemini Web từ chối chỉnh sửa ảnh" },
-              "502": { description: "Lỗi từ Gemini Image Worker / Launcher CDP" },
-              "503": { description: "Server đang draining" }
-            }
-          }
-        },
-        "/v1beta/models/gemini-2.5-pro-preview-tts:streamGenerateContent": {
-          post: {
-            tags: ["Gemini Speech (TTS)"],
-            summary: "Tạo Podcast / Speech tương thích Gemini API (không cần GEMINI_API_KEY)",
-            description:
-              "Nhận đúng payload chuẩn Gemini `streamGenerateContent` / `generateContent` (`contents`, `generationConfig.speech_config.multi_speaker_voice_config`, `temperature`) và điều khiển trực tiếp trang Google AI Studio Speech Generation (`/generate-speech`) qua Launcher đã đăng nhập.\n\n"
-              + "- **Không cần API key thật:** có thể giữ hoặc bỏ query `?key=...`, phía server bỏ qua và chạy qua phiên Google của Launcher.\n"
-              + "- **Thứ tự Speaker tự động:** khớp theo đúng tên `speaker` (`Speaker 1`, `Speaker 2`) trong panel Speaker settings ngay cả khi dòng đầu tiên của transcript là `Speaker 2:`.\n"
-              + "- **Đầu ra:** trả về JSON chuẩn Gemini chứa `candidates[0].content.parts[0].inlineData` (`mimeType: \"audio/wav\"`, `data: \"<base64>\"`). (Nếu thêm `?alt=sse` trả định dạng `text/event-stream`).",
-            parameters: [
-              {
-                name: "key",
-                in: "query",
-                required: false,
-                schema: { type: "string" },
-                description: "Tùy chọn (server bỏ qua, giữ để tương thích URL Gemini SDK)."
-              },
-              {
-                name: "alt",
-                in: "query",
-                required: false,
-                schema: { type: "string", enum: ["sse"] },
-                description: "Truyền `sse` nếu muốn nhận `text/event-stream` thay cho JSON array."
-              }
-            ],
-            requestBody: {
-              required: true,
-              content: {
-                "application/json": {
-                  schema: { type: "object" },
-                  example: {
-                    contents: [
-                      {
-                        role: "user",
-                        parts: [
-                          {
-                            text: "Read the following transcript based on the audio profile and director's note.\n\n# Audio Profile\nFor Speaker 1: An authoritative main news anchor.\nFor Speaker 2: A professional field correspondent.\n\n# Director's note\nFor Speaker 1: Style: Vocal Smile. Pace: Rapid Fire. Accent: American (Gen).\nFor Speaker 2: Style: Newscaster. Pace: Rapid Fire. Accent: American (Gen).\n\n## Scene:\nA high-quality recording studio, two friends talking casually into dynamic mics.\n\n## Sample Context:\nPodcast style. Fast, slightly overlapping pacing. Tone is energetic, conversational, and warm.\n\n## Transcript:\nSpeaker 1: [enthusiastic] Welcome back to the show! Today we're diving into the intersection of AI and creative expression.\nSpeaker 2: [agreement] Exactly. I've got so many thoughts on what happened this week.\nSpeaker 1: [animation] It really is shifting daily. I mean, did you see the demo they dropped on Tuesday?\nSpeaker 2: [amazement] Oh, absolutely. It blew my mind! [laughter] But it also raised some pretty huge questions about how we define art in the first place.\nSpeaker 1: Right! So let's get right into it, because we have a lot to unpack today."
-                          }
-                        ]
-                      }
-                    ],
-                    generationConfig: {
-                      responseModalities: ["audio"],
-                      temperature: 1,
-                      speech_config: {
-                        multi_speaker_voice_config: {
-                          speaker_voice_configs: [
-                            {
-                              speaker: "Speaker 1",
-                              voice_config: { prebuilt_voice_config: { voice_name: "Puck" } }
-                            },
-                            {
-                              speaker: "Speaker 2",
-                              voice_config: { prebuilt_voice_config: { voice_name: "Zephyr" } }
-                            }
-                          ]
-                        }
-                      }
-                    }
-                  }
-                }
-              }
-            },
-            responses: {
-              "200": {
-                description: "JSON array chuẩn Gemini `streamGenerateContent` chứa `inlineData` audio WAV base64"
-              },
-              "400": { description: "Payload không hợp lệ" },
-              "502": { description: "Lỗi từ Google AI Studio Web UI (vd: permission denied)" },
-              "503": { description: "Server đang draining" }
-            }
-          }
-        },
-        "/admin/drain": {
-          post: {
-            tags: ["Admin Control"],
-            summary: "Ngừng nhận turn mới (drain)",
-            security: [{ BearerAuth: [] }],
-            responses: { "200": { description: "OK" }, "401": { description: "Unauthorized" } }
-          }
-        },
-        "/admin/resume": {
-          post: {
-            tags: ["Admin Control"],
-            summary: "Tiếp tục nhận turn mới (resume)",
-            security: [{ BearerAuth: [] }],
-            responses: { "200": { description: "OK" }, "401": { description: "Unauthorized" } }
-          }
-        },
-        "/admin/cancel-turn": {
-          post: {
-            tags: ["Admin Control"],
-            summary: "Hủy 1 browser turn theo traceId",
-            security: [{ BearerAuth: [] }],
-            requestBody: {
-              required: true,
-              content: {
-                "application/json": {
-                  example: { traceId: "turn_trace_123456", reason: "manual cancel" }
-                }
-              }
-            },
-            responses: { "200": { description: "OK" }, "400": { description: "Invalid traceId" }, "401": { description: "Unauthorized" } }
-          }
-        },
-        "/admin/interrupt-turn": {
-          post: {
-            tags: ["Admin Control"],
-            summary: "Ngắt 1 HTTP turn theo threadId & turnId",
-            security: [{ BearerAuth: [] }],
-            requestBody: {
-              required: true,
-              content: {
-                "application/json": {
-                  example: { threadId: "thread_123456", turnId: "turn_123456" }
-                }
-              }
-            },
-            responses: { "200": { description: "OK" }, "400": { description: "Invalid ID" }, "401": { description: "Unauthorized" } }
-          }
-        },
-        "/admin/cancel-turns": {
-          post: {
-            tags: ["Admin Control"],
-            summary: "Hủy toàn bộ active turns",
-            security: [{ BearerAuth: [] }],
-            responses: { "200": { description: "OK" }, "401": { description: "Unauthorized" } }
-          }
-        },
-        "/admin/shutdown": {
-          post: {
-            tags: ["Admin Control"],
-            summary: "Tắt server an toàn (yêu cầu đã drain và không còn active turn)",
-            security: [{ BearerAuth: [] }],
-            responses: { "200": { description: "Shutting down" }, "401": { description: "Unauthorized" }, "409": { description: "Refused" } }
-          }
-        },
-        "/admin/limits": {
-          get: {
-            tags: ["Admin Control"],
-            summary: "Đọc snapshot hạn mức tài khoản theo từng provider & profile",
-            security: [{ BearerAuth: [] }],
-            responses: { "200": { description: "OK" }, "401": { description: "Unauthorized" } }
-          }
-        },
-        "/admin/limits/refresh": {
-          post: {
-            tags: ["Admin Control"],
-            summary: "Kích hoạt kiểm tra live limit cho 1 profile/provider hoặc tất cả",
-            security: [{ BearerAuth: [] }],
-            requestBody: {
-              required: false,
-              content: {
-                "application/json": {
-                  example: { providerId: "chatgpt", profileId: "default" }
-                }
-              }
-            },
-            responses: {
-              "200": { description: "Đã cập nhật snapshot" },
-              "400": { description: "Payload không hợp lệ" },
-              "401": { description: "Unauthorized" },
-              "404": { description: "Provider/profile không tồn tại" },
-              "409": { description: "Provider đang bận xử lý turn" }
-            }
-          }
-        }
-      }
-    };
+    const FALLBACK_CSS = "https://cdn.jsdelivr.net/npm/swagger-ui-dist@5.36.0/swagger-ui.css";
+    const FALLBACK_JS = "https://cdn.jsdelivr.net/npm/swagger-ui-dist@5.36.0/swagger-ui-bundle.js";
 
-    window.ui = SwaggerUIBundle({
-      spec,
-      dom_id: "#swagger-ui",
-      deepLinking: true,
-      presets: [SwaggerUIBundle.presets.apis]
-    });
+    function resolveOpenApiSpecUrl() {
+      const { protocol, port, origin } = window.location;
+      if (protocol.startsWith("http") && port !== "5500") {
+        return `${origin}/openapi.json`;
+      }
+      return "http://127.0.0.1:17841/openapi.json";
+    }
+
+    const specUrl = resolveOpenApiSpecUrl();
+    const openApiLink = document.getElementById("openapi-json-link");
+    const downloadSpecBtn = document.getElementById("openapi-download-btn");
+    if (openApiLink) {
+      openApiLink.href = specUrl;
+    }
+
+    if (downloadSpecBtn) {
+      downloadSpecBtn.addEventListener("click", async () => {
+        try {
+          const res = await fetch(specUrl);
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          const text = await res.text();
+          const blob = new Blob([text], { type: "application/json;charset=utf-8" });
+          const blobUrl = URL.createObjectURL(blob);
+          const anchor = document.createElement("a");
+          anchor.href = blobUrl;
+          anchor.download = "openapi.json";
+          document.body.appendChild(anchor);
+          anchor.click();
+          anchor.remove();
+          URL.revokeObjectURL(blobUrl);
+        } catch {
+          window.open(specUrl, "_blank", "noopener");
+        }
+      });
+    }
+
+    function mountSwaggerUi() {
+      window.ui = SwaggerUIBundle({
+        url: specUrl,
+        dom_id: "#swagger-ui",
+        deepLinking: true,
+        filter: true,
+        persistAuthorization: true,
+        displayRequestDuration: true,
+        docExpansion: "list",
+        defaultModelsExpandDepth: 1,
+        defaultModelExpandDepth: 2,
+        presets: [SwaggerUIBundle.presets.apis]
+      });
+    }
+
+    function renderOfflineSwaggerFallback() {
+      const host = document.getElementById("swagger-ui");
+      if (!host) return;
+      host.innerHTML = "";
+      const card = document.createElement("div");
+      card.className = "swagger-fallback";
+      card.innerHTML =
+        '<h2>Không tải được giao diện Swagger UI từ CDN</h2>' +
+        '<p>Trình duyệt không truy cập được CDN <code>swagger-ui-dist@5.36.0</code> (offline hoặc bị chặn proxy). Bạn vẫn có thể tải đặc tả JSON chuẩn hoặc dùng tab Podcast TTS Studio cục bộ.</p>' +
+        '<div class="studio-actions">' +
+        `<a class="btn btn-primary" href="${specUrl}" target="_blank" rel="noopener">Mở /openapi.json</a>` +
+        '<button type="button" class="btn btn-secondary" id="fallback-open-tts">Mở Podcast TTS Studio</button>' +
+        '</div>';
+      host.appendChild(card);
+      const ttsBtn = document.getElementById("fallback-open-tts");
+      const ttsTab = document.getElementById("tab-podcast");
+      if (ttsBtn && ttsTab) {
+        ttsBtn.addEventListener("click", () => ttsTab.click());
+      }
+    }
+
+    if (typeof window.SwaggerUIBundle === "function") {
+      mountSwaggerUi();
+    } else {
+      const cssEl = document.createElement("link");
+      cssEl.rel = "stylesheet";
+      cssEl.href = FALLBACK_CSS;
+      document.head.appendChild(cssEl);
+
+      const scriptEl = document.createElement("script");
+      scriptEl.src = FALLBACK_JS;
+      scriptEl.onload = () => {
+        if (typeof window.SwaggerUIBundle === "function") {
+          mountSwaggerUi();
+        } else {
+          renderOfflineSwaggerFallback();
+        }
+      };
+      scriptEl.onerror = renderOfflineSwaggerFallback;
+      document.body.appendChild(scriptEl);
+    }
 
     (function initPodcastStudio() {
       const VOICES = [

@@ -17,7 +17,7 @@ export function applyLoopbackCors(req: Request, res: Response): Response {
   const headers = new Headers(res.headers);
   headers.set("access-control-allow-origin", origin);
   headers.set("vary", "Origin");
-  headers.set("access-control-allow-methods", "GET, POST, OPTIONS");
+  headers.set("access-control-allow-methods", "GET, POST, PUT, OPTIONS");
   headers.set("access-control-allow-headers", "Content-Type, Authorization");
   return new Response(res.body, {
     status: res.status,

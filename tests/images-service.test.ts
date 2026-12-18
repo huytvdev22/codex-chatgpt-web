@@ -9,6 +9,7 @@ import {
   ResponseParseLogStore,
 } from "../src/adapters/web/diagnostics";
 import { defaultConfig } from "../src/config";
+import { buildOpenApiDocument } from "../src/docs/openapi-document";
 import { ImagesController } from "../src/controllers/images-controller";
 import { startServer } from "../src/server";
 import { ImagesService, resolveRequestedAspectRatio } from "../src/services/images-service";
@@ -369,11 +370,15 @@ describe("ImagesService & /v1/images/* HTTP routes", () => {
     expect(captured[1]?.conversationKey).toBe("image:thread-same-1");
   });
 
-  test("docs/swagger.html có tài liệu OpenAPI cho /v1/images/generations và /v1/images/edits", () => {
+  test("OpenAPI spec (zod-openapi) và docs/swagger.html có tài liệu cho /v1/images/generations và /v1/images/edits", () => {
+    const spec = buildOpenApiDocument() as { paths?: Record<string, unknown>; tags?: Array<{ name?: string }> };
+    expect(spec.paths?.["/v1/images/generations"]).toBeTruthy();
+    expect(spec.paths?.["/v1/images/edits"]).toBeTruthy();
+    expect(spec.tags?.some(tag => tag.name === "Gemini Images")).toBe(true);
+    expect(JSON.stringify(spec)).toContain("conversation_url");
+
     const swaggerHtml = readFileSync(join(process.cwd(), "docs", "swagger.html"), "utf8");
-    expect(swaggerHtml).toContain('"/v1/images/generations"');
-    expect(swaggerHtml).toContain('"/v1/images/edits"');
-    expect(swaggerHtml).toContain('"Gemini Images"');
+    expect(swaggerHtml).toContain("/openapi.json");
   });
 
   test("trả về conversation_id + conversation_url và cho phép nối tiếp trực tiếp qua conversation_url bất kể thread_id", async () => {

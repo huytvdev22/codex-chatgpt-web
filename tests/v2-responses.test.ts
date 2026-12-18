@@ -408,9 +408,14 @@ describe("POST /v2/responses (Raw Passthrough & Target Conversation)", () => {
       expect(body.output_text).toBe("ECHO:Raw test via HTTP");
       expect(body.conversation_id).toBe("623e4567-e89b-12d3-a456-426614174555");
 
+      const openApiRes = await fetch(`http://127.0.0.1:${server.port}/openapi.json`);
+      expect(openApiRes.status).toBe(200);
+      const openApiText = await openApiRes.text();
+      expect(openApiText).toContain('"/v2/responses"');
+      expect(openApiText).toContain("409 Conflict");
+
       const swaggerHtml = readFileSync(join(process.cwd(), "docs", "swagger.html"), "utf8");
-      expect(swaggerHtml).toContain('"/v2/responses"');
-      expect(swaggerHtml).toContain("409 Conflict");
+      expect(swaggerHtml).toContain("/openapi.json");
     } finally {
       await server.stop(true);
     }
