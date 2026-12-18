@@ -1,5 +1,17 @@
+import { normalizeFinalAnswerFileLinks } from "../file-link-normalizer";
 import { SafeCommandGuard } from "../tools/safe-command-guard";
 import { isWebCannedRefusal } from "./canned-refusal-detector";
+import {
+  RESERVED_CONTROL_MARKER_REGEX,
+  TRAILING_WEBRESPONSE_FENCE_REGEX,
+  extractOuterTransportFence,
+  hasUnclosedCodeFence,
+  isStandaloneBareToolCallJson,
+  normalizeEscapedToolMarkers,
+  stripNonTransportCodeBlocks,
+  toCanonicalQuadTransportFence,
+  unescapeTurndownInsideToolTags,
+} from "./transport-fence";
 
 export type WebProtocolErrorCode =
   | "CANNED_REFUSAL"
@@ -921,10 +933,11 @@ function normalizeFinalAnswerContent(content: string): string {
   const withoutStepNote = stripStepNoteBlocksOutsideMarkdownCode(content);
   const effective = withoutStepNote.length > 0 ? withoutStepNote : content;
   if (!/<\/?commentary\s*>/i.test(effective)) {
-    return effective;
+    return normalizeFinalAnswerFileLinks(effective);
   }
   const stripped = stripCommentaryBlocksOutsideMarkdownCode(effective);
-  return stripped.length > 0 ? unwrapCommentary(stripped) : unwrapCommentary(effective);
+  const unwrapped = stripped.length > 0 ? unwrapCommentary(stripped) : unwrapCommentary(effective);
+  return normalizeFinalAnswerFileLinks(unwrapped);
 }
 
 /**
@@ -1037,17 +1050,13 @@ export function parseStrictWebResponse(rawResponse: string): StrictWebResponseRe
   const hasOpeningEnvelope = matchedRootOpen !== null;
   const hasClosingEnvelope = matchedRootClose !== null;
 
-  // Strict Actions, Tolerant Answers:
+  // Strict Actions, Tolerant Answers (Natural Answers):
   // - Tool/action responses remain fail-closed and must use the complete root envelope.
-  // - Plain final answers may omit the root envelope and are returned as opaque Markdown.
-  // - Reserved control markers are never downgraded to final text, because doing so could
-  //   expose a malformed action as a harmless answer and hide a failed tool invocation.
+  // - Plain final answers may omit both the root envelope and outer transport fence.
+  // - Reserved control markers outside documentation code blocks/spans are never downgraded to final text.
   if (!hasOpeningEnvelope || !hasClosingEnvelope) {
-    const detectedMarkers = detectReservedControlMarkers(framed);
-    if (
-      detectedMarkers.length === 1 &&
-      detectedMarkers[0] === "ROOT_OPEN"
-    ) {
+    const rawMarkers = detectReservedControlMarkers(framed);
+    if (rawMarkers.length === 1 && rawMarkers[0] === "ROOT_OPEN") {
       const salvagedFinalAnswer = salvageSwallowedClosingEnvelopeForFinalAnswer(
         effectiveResponse,
         framed,
@@ -1056,18 +1065,158 @@ export function parseStrictWebResponse(rawResponse: string): StrictWebResponseRe
         return { kind: "final_answer", content: salvagedFinalAnswer, rawResponse };
       }
     }
-    if (detectedMarkers.length > 0) {
+
+    if (hasTransportFence) {
+      const fencedMarkers = detectReservedControlMarkers(
+        stripNonTransportCodeBlocks(framed),
+      );
+      if (fencedMarkers.length > 0) {
+        return protocolError(
+          rawResponse,
+          "MISSING_RESPONSE_ENVELOPE",
+          buildMissingEnvelopeMessage(fencedMarkers, {
+            framed,
+            hasOpeningEnvelope,
+            hasClosingEnvelope,
+          }),
+        );
+      }
+
+      if (isStandaloneBareToolCallJson(framed)) {
+        return protocolError(
+          rawResponse,
+          "MISSING_RESPONSE_ENVELOPE",
+          "Phát hiện JSON gọi công cụ trần chưa bọc trong `<webResponse><tool_call>...</tool_call></webResponse>`.",
+        );
+      }
+
+      if (isWebCannedRefusal(framed)) {
+        return protocolError(
+          rawResponse,
+          "CANNED_REFUSAL",
+          "Hệ thống lọc tự động của Web AI vừa trả về câu từ chối mẫu (canned refusal) thay vì xử lý yêu cầu.",
+        );
+      }
+
+      return {
+        kind: "final_answer",
+        content: normalizeFinalAnswerContent(framed.trim()),
+        rawResponse,
+      };
+    }
+
+    const normalizedText = normalizeEscapedToolMarkers(effectiveResponse.trim());
+
+    // 1. Thử bóc khối 3/4-backtick transport fence ngoài cùng chứa `<webResponse>`
+    const outerTransport = extractOuterTransportFence(normalizedText);
+    if (outerTransport && /^<webResponse\b/i.test(outerTransport.inner.trim())) {
+      const innerResult = parseStrictWebResponse(
+        toCanonicalQuadTransportFence(outerTransport.inner),
+      );
+      return { ...innerResult, rawResponse };
+    }
+
+    // Từ chối khi dòng mở fence trước <webResponse> dính lời dẫn thừa (vd: ```xml lời dẫn không hợp lệ)
+    if (/^`{3,4}[^\r\n`]+[ \t]+[^\r\n`]+\r?\n[ \t]*<webResponse\b/i.test(normalizedText)) {
       return protocolError(
         rawResponse,
         "MISSING_RESPONSE_ENVELOPE",
-        buildMissingEnvelopeMessage(detectedMarkers, {
+        buildMissingEnvelopeMessage(detectReservedControlMarkers(framed), {
           framed,
           hasOpeningEnvelope,
           hasClosingEnvelope,
-        })
+        }),
       );
     }
 
+    // 2. Cho phép câu dẫn tự nhiên ngắn ở đầu + khối 3/4-backtick `<webResponse>` ở cuối
+    const trailingFenceMatch = TRAILING_WEBRESPONSE_FENCE_REGEX.exec(normalizedText);
+    if (trailingFenceMatch) {
+      const fenceText = trailingFenceMatch[1];
+      const extractedTrailing = extractOuterTransportFence(fenceText.trim());
+      const fenceStart =
+        trailingFenceMatch.index + (trailingFenceMatch[0].length - fenceText.length);
+      const startsOnOwnLine = fenceStart === 0 || normalizedText[fenceStart - 1] === "\n";
+      const preamble = normalizedText.slice(0, fenceStart).trim();
+
+      if (
+        startsOnOwnLine &&
+        extractedTrailing &&
+        !hasUnclosedCodeFence(preamble) &&
+        !RESERVED_CONTROL_MARKER_REGEX.test(stripNonTransportCodeBlocks(preamble))
+      ) {
+        const innerResult = parseStrictWebResponse(
+          toCanonicalQuadTransportFence(extractedTrailing.inner),
+        );
+        if (innerResult.kind === "final_answer") {
+          const combined = preamble
+            ? `${preamble}\n\n${innerResult.content}`
+            : innerResult.content;
+          return {
+            kind: "final_answer",
+            content: normalizeFinalAnswerContent(combined),
+            rawResponse,
+          };
+        }
+        if (innerResult.kind === "tool_calls") {
+          const visiblePreamble = stripStepNoteBlocksOutsideMarkdownCode(preamble);
+          const hasFencedCodeInPreamble = /(?:^|\n)[ \t]*(?:`{3,}|~{3,})/.test(visiblePreamble);
+          if (hasFencedCodeInPreamble || isReportLikeCommentary(visiblePreamble)) {
+            return protocolError(
+              rawResponse,
+              "MIXED_TOOL_AND_TEXT_CONTENT",
+              "Không được viết báo cáo từng phần (heading/bảng/codeblock/đoạn dài) chung với tool call; hãy chỉ xuất <tool_call> gọn hoặc để toàn bộ báo cáo ở lượt final answer cuối cùng.",
+            );
+          }
+          const cleanPreamble = visiblePreamble ? unwrapCommentary(visiblePreamble) : "";
+          const mergedCommentary = [cleanPreamble, innerResult.commentary]
+            .filter((part): part is string => Boolean(part && part.trim()))
+            .join("\n\n");
+          return {
+            kind: "tool_calls",
+            calls: innerResult.calls,
+            ...(mergedCommentary ? { commentary: mergedCommentary } : {}),
+            rawResponse,
+          };
+        }
+        return { ...innerResult, rawResponse };
+      }
+    }
+
+    // 3. Kiểm tra control markers nằm ngoài code block minh họa và inline code
+    const plainOutsideCode = stripNonTransportCodeBlocks(normalizedText);
+    const detectedOutsideMarkers = detectReservedControlMarkers(plainOutsideCode);
+    if (detectedOutsideMarkers.length > 0) {
+      const unescapedEnvelope = unescapeTurndownInsideToolTags(normalizedText).trim();
+      if (
+        unescapedEnvelope !== normalizedText &&
+        unescapedEnvelope.startsWith(ROOT_OPEN) &&
+        unescapedEnvelope.endsWith(ROOT_CLOSE)
+      ) {
+        const recovered = parseStrictWebResponse(unescapedEnvelope);
+        return { ...recovered, rawResponse };
+      }
+      return protocolError(
+        rawResponse,
+        "MISSING_RESPONSE_ENVELOPE",
+        buildMissingEnvelopeMessage(detectedOutsideMarkers, {
+          framed,
+          hasOpeningEnvelope,
+          hasClosingEnvelope,
+        }),
+      );
+    }
+
+    // 4. Chặn JSON gọi công cụ trần đứng một mình
+    if (isStandaloneBareToolCallJson(framed)) {
+      return protocolError(
+        rawResponse,
+        "MISSING_RESPONSE_ENVELOPE",
+        "Phát hiện JSON gọi công cụ trần chưa bọc trong code block chứa `<webResponse><tool_call>...</tool_call></webResponse>`.",
+      );
+    }
+
+    // 5. Nhận diện từ chối mẫu / từ chối mềm
     if (isWebCannedRefusal(framed)) {
       return protocolError(
         rawResponse,
@@ -1076,25 +1225,10 @@ export function parseStrictWebResponse(rawResponse: string): StrictWebResponseRe
       );
     }
 
-    if (!hasTransportFence) {
-      return protocolError(
-        rawResponse,
-        "MISSING_TRANSPORT_FENCE",
-        [
-          "Final answer của AI không được bọc trọn trong đúng một khối 4-backtick markdown.",
-          "Final answer được phép bỏ webResponse envelope nhưng transport wrapper vẫn là bắt buộc.",
-          "Hãy gửi lại trọn vẹn nội dung câu trả lời theo dạng:",
-          "````markdown",
-          "... toàn bộ final answer Markdown ...",
-          "````",
-          "Không viết bất kỳ ký tự nào bên ngoài transport wrapper.",
-        ].join("\n")
-      );
-    }
-
+    // 6. Final Answer Markdown tự nhiên thuần túy
     return {
       kind: "final_answer",
-      content: framed.trim(),
+      content: normalizeFinalAnswerContent(framed.trim()),
       rawResponse,
     };
   }

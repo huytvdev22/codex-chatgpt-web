@@ -416,12 +416,23 @@ export class M365BrowserWorker extends BaseWebBrowserWorker<
         page,
       );
       if (copiedCode) {
+        const copiedIsTransportPayload =
+          /<(?:web|m365)Response\b|<tool_call\b|<custom_tool_call\b|\*{3}\s*Begin Patch/i.test(
+            copiedCode,
+          );
         const copiedHasClose =
           /<\/(?:web|m365)Response\s*>/i.test(copiedCode);
         const currentLacksClose =
           !/<\/(?:web|m365)Response\s*>/i.test(fullMarkdown);
 
         if (
+          !alreadyNeedsSalvage &&
+          !copiedIsTransportPayload
+        ) {
+          console.log(
+            "[m365-worker] [copy-salvage] Bỏ qua nội dung code block thường để không ghi đè Final Answer Markdown tự nhiên.",
+          );
+        } else if (
           (currentLacksClose && copiedHasClose) ||
           copiedCode.length > fullMarkdown.length
         ) {

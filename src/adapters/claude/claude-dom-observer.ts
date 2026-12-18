@@ -272,7 +272,11 @@ export class ClaudeDomObserver {
           const outsideText = (outsideClone.textContent || "")
             .replace(/\bmarkdown\b/gi, "")
             .trim();
-          if (!outsideText && extractedCode) {
+          if (
+            !outsideText &&
+            extractedCode &&
+            /^(?:`{4}markdown\b|<webResponse\b)/i.test(extractedCode)
+          ) {
             singleCodeBlockText = extractedCode;
           }
         }

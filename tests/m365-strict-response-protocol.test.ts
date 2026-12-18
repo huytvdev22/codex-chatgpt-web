@@ -206,31 +206,31 @@ Mình gọi thử <tool_call>{"name":"read_file"
     expect(result.kind).toBe("protocol_error");
   });
 
-  test("rejects plain final answers without the required transport fence", () => {
+  test("accepts plain natural final answers without transport fence or response envelope", () => {
     const result = parseStrictWebResponse("Đây là câu trả lời Markdown thông thường.");
-    expect(result.kind).toBe("protocol_error");
-    if (result.kind === "protocol_error") {
-      expect(result.code).toBe("MISSING_TRANSPORT_FENCE");
+    expect(result.kind).toBe("final_answer");
+    if (result.kind === "final_answer") {
+      expect(result.content).toBe("Đây là câu trả lời Markdown thông thường.");
     }
   });
 
-  test("rejects standalone JSON without the required transport fence", () => {
+  test("rejects standalone bare tool-call JSON without response envelope", () => {
     const raw = '{"name":"exec_command","arguments":{"cmd":"git status"}}';
     const result = parseStrictWebResponse(raw);
     expect(result.kind).toBe("protocol_error");
     if (result.kind === "protocol_error") {
-      expect(result.code).toBe("MISSING_TRANSPORT_FENCE");
+      expect(result.code).toBe("MISSING_RESPONSE_ENVELOPE");
     }
   });
 
-  test("rejects an unfenced narrative final answer like the M365 UI regression", () => {
+  test("detects unfenced soft access refusal like the M365 UI regression as CANNED_REFUSAL", () => {
     const raw = `Mình chưa truy cập được repo của bạn từ môi trường hiện tại nên không thể đánh giá thực tế mã nguồn.
 
 Để mình review nhanh, hãy gửi cây thư mục hoặc nội dung các file chính.`;
     const result = parseStrictWebResponse(raw);
     expect(result.kind).toBe("protocol_error");
     if (result.kind === "protocol_error") {
-      expect(result.code).toBe("MISSING_TRANSPORT_FENCE");
+      expect(result.code).toBe("CANNED_REFUSAL");
     }
   });
 
@@ -1259,5 +1259,91 @@ describe("real-world commentary and split-envelope cases", () => {
 
     const res = parseStrictWebResponse(validRaw);
     expect(res.kind).toBe("tool_calls");
+  });
+
+  test("chấp nhận Natural Final Answer có codeblock và trích dẫn cú pháp <tool_call>/<webResponse> trong Markdown", () => {
+    const f3 = "`".repeat(3);
+    const raw = [
+      "Mình đã kiểm tra xong luồng xử lý của `<tool_call>` và `<webResponse>`.",
+      "",
+      f3 + "ts",
+      "const example = 'hello';",
+      f3,
+      "",
+      "Ví dụ minh họa format lệnh:",
+      "",
+      f3 + "xml",
+      '<tool_call>{"name":"exec_command","arguments":{"cmd":"git status"}}</tool_call>',
+      f3,
+    ].join("\n");
+
+    const res = parseStrictWebResponse(raw);
+    expect(res.kind).toBe("final_answer");
+    if (res.kind === "final_answer") {
+      expect(res.content).toContain("const example = 'hello';");
+      expect(res.content).toContain("`<tool_call>`");
+    }
+
+    // Fail-closed: nếu phía trên đã có bài viết/codeblock mà cuối bài lại chứa khối <webResponse><tool_call>
+    // thì từ chối MIXED_TOOL_AND_TEXT_CONTENT thay vì thực thi nhầm.
+    const mixedCodeDocWithEnvelope = [
+      "Đoạn mã minh họa:",
+      "",
+      f3 + "ts",
+      "const example = 'hello';",
+      f3,
+      "",
+      f3 + "xml",
+      "<webResponse>",
+      '<tool_call>{"name":"exec_command","arguments":{"cmd":"git status"}}</tool_call>',
+      "</webResponse>",
+      f3,
+    ].join("\n");
+
+    const mixedRes = parseStrictWebResponse(mixedCodeDocWithEnvelope);
+    expect(mixedRes.kind).toBe("protocol_error");
+    if (mixedRes.kind === "protocol_error") {
+      expect(mixedRes.code).toBe("MIXED_TOOL_AND_TEXT_CONTENT");
+    }
+  });
+
+  test("tách câu dẫn tự nhiên ngắn trước khối <webResponse> thành commentary và vẫn fail-closed với báo cáo dài", () => {
+    const f3 = "`".repeat(3);
+    const shortPreambleAction = [
+      "Mình kiểm tra file cấu hình trước nhé:",
+      "",
+      `${f3}markdown`,
+      "<webResponse>",
+      '<tool_call>{"name":"exec_command","arguments":{"cmd":"git status"}}</tool_call>',
+      "</webResponse>",
+      f3,
+    ].join("\n");
+
+    const actionRes = parseStrictWebResponse(shortPreambleAction);
+    expect(actionRes.kind).toBe("tool_calls");
+    if (actionRes.kind === "tool_calls") {
+      expect(actionRes.commentary).toBe("Mình kiểm tra file cấu hình trước nhé:");
+      expect(actionRes.calls).toHaveLength(1);
+    }
+
+    const reportLikePreambleAction = [
+      "## Báo cáo tổng hợp ban đầu",
+      "",
+      "| File | Trạng thái |",
+      "| --- | --- |",
+      "| a.ts | OK |",
+      "",
+      `${f3}markdown`,
+      "<webResponse>",
+      '<tool_call>{"name":"exec_command","arguments":{"cmd":"git status"}}</tool_call>',
+      "</webResponse>",
+      f3,
+    ].join("\n");
+
+    const rejected = parseStrictWebResponse(reportLikePreambleAction);
+    expect(rejected.kind).toBe("protocol_error");
+    if (rejected.kind === "protocol_error") {
+      expect(rejected.code).toBe("MIXED_TOOL_AND_TEXT_CONTENT");
+    }
   });
 });

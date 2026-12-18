@@ -254,16 +254,6 @@ export class AiStudioDomObserver {
           targetAnswer.querySelectorAll<HTMLElement>("ms-code-block"),
         );
         if (originalCodeBlocks.length === 1) {
-          const origBlock = originalCodeBlocks[0];
-          const headerLabel = (
-            origBlock.querySelector(
-              "mat-expansion-panel-header, .code-block-header",
-            )?.textContent || ""
-          )
-            .trim()
-            .toLowerCase();
-          const isMarkdownLang =
-            headerLabel.includes("markdown") || /\bmd\b/.test(headerLabel);
           const clonePre = clone.querySelector("ms-code-block pre code, pre code");
           const cloneOutsideText = (() => {
             const checkClone = clone.cloneNode(true) as HTMLElement;
@@ -276,7 +266,7 @@ export class AiStudioDomObserver {
             const extracted = (clonePre.textContent || "").trim();
             if (
               extracted &&
-              (isMarkdownLang || /^<webResponse\b/i.test(extracted))
+              /^(?:`{4}markdown\b|<webResponse\b)/i.test(extracted)
             ) {
               singleMarkdownCodeBlockText = extracted;
             }

@@ -57,6 +57,7 @@ export {
 
 export {
   buildFormatRetryPrompt,
+  buildSoftAccessRefusalRetryPrompt,
   type FormatRetryOptions,
 } from "./templates";
 

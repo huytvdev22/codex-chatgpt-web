@@ -138,3 +138,11 @@ test("preserves script and style tags while removing buttons", () => {
   expect(md).not.toContain("<button>");
   expect(md).not.toContain("Copy code");
 });
+
+test("supports #Lline file anchors and ignores numeric-only model slugs", () => {
+  expect(
+    chatGptHtmlToMarkdown(
+      "<p>Xem <code>src/app.ts#L25</code>, dùng <code>claude/haiku-5.5</code> và <code>chatgpt/gpt-6.2</code>.</p>",
+    ),
+  ).toBe("Xem [src/app.ts#L25](<src/app.ts#L25>), dùng `claude/haiku-5.5` và `chatgpt/gpt-6.2`.");
+});

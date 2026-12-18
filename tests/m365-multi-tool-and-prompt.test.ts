@@ -297,7 +297,8 @@ describe("M365 Prompt Simplification & Parallel Tool Calls Tests", () => {
 
   test("13. Quy chuẩn tham chiếu file bằng Markdown link tương đối hiện diện đầy đủ trong các bộ prompt", () => {
     // 1. UNIFIED_TOOL_PROTOCOL
-    expect(UNIFIED_TOOL_PROTOCOL).toContain("[app.ts — dòng 25](src/app.ts#L25)");
+    expect(UNIFIED_TOOL_PROTOCOL).toContain("src/app.ts:25");
+    expect(UNIFIED_TOOL_PROTOCOL).toContain("[src/app.ts:25](src/app.ts#L25)");
 
     // 2. PLAN_MODE_PROMPT
     expect(PLAN_MODE_PROMPT).toContain("[index.html](index.html)");

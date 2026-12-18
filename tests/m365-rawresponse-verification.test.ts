@@ -22,25 +22,30 @@ describe("M365 Raw Response Reproduction & Analysis", () => {
     }
   });
 
-  test("tái hiện chính xác response từ M365 khi có text trần không bọc 4-backtick: trả về MISSING_TRANSPORT_FENCE", () => {
+  test("chấp nhận văn bản Markdown thuần không bọc 4-backtick làm final_answer và từ chối <tool_call> trần bằng MISSING_RESPONSE_ENVELOPE", () => {
     const rawNoFence = "Đây là câu trả lời trần không có bọc gì cả.";
-    const result = parseStrictWebResponse(rawNoFence);
+    const naturalResult = parseStrictWebResponse(rawNoFence);
 
-    expect(result.kind).toBe("protocol_error");
-    if (result.kind === "protocol_error") {
-      expect(result.code).toBe("MISSING_TRANSPORT_FENCE");
-      expect(result.message).toContain("4-backtick");
+    expect(naturalResult.kind).toBe("final_answer");
+    if (naturalResult.kind === "final_answer") {
+      expect(naturalResult.content).toBe(rawNoFence);
+    }
 
-      // Verify format retry prompt được sinh ra chính xác để hướng dẫn AI
+    const bareTool = '<tool_call>{"name":"exec_command","arguments":{"cmd":"git status"}}</tool_call>';
+    const errResult = parseStrictWebResponse(bareTool);
+    expect(errResult.kind).toBe("protocol_error");
+    if (errResult.kind === "protocol_error") {
+      expect(errResult.code).toBe("MISSING_RESPONSE_ENVELOPE");
+
       const retryPrompt = buildFormatRetryPrompt({
-        code: result.code,
-        message: result.message,
+        code: errResult.code,
+        message: errResult.message,
       });
 
       expect(retryPrompt).toContain("bạn gửi hơi lệch quy ước định dạng một chút");
-      expect(retryPrompt).toContain("[MISSING_TRANSPORT_FENCE]");
+      expect(retryPrompt).toContain("[MISSING_RESPONSE_ENVELOPE]");
       expect(retryPrompt).toContain("<webResponse>");
-      expect(retryPrompt).toContain("````markdown");
+      expect(retryPrompt).toContain("```markdown");
     }
   });
 

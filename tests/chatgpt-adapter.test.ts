@@ -463,7 +463,7 @@ describe("ChatGptAdapter contract & URL helpers", () => {
       formatAttempt += 1;
       if (formatAttempt === 1) {
         return {
-          rawResponse: "Trả lời thiếu thẻ webResponse",
+          rawResponse: '<tool_call>{"name":"exec_command","arguments":{"cmd":"ls"}}</tool_call>',
           conversationId: "6afae1f3-e4f0-83ec-8aca-7c8649cfde1c",
         };
       }

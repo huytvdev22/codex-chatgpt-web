@@ -579,7 +579,11 @@ export class GeminiDomObserver {
             blk.remove();
           }
           const outsideText = (outsideClone.textContent || "").trim();
-          if (!outsideText && extractedCode) {
+          if (
+            !outsideText &&
+            extractedCode &&
+            /^(?:`{4}markdown\b|<webResponse\b)/i.test(extractedCode)
+          ) {
             singleCodeBlockText = extractedCode;
           }
         }
