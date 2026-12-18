@@ -64,8 +64,30 @@ export interface ClaudeObserverRuntimeState {
   pendingStatus: ClaudeDomStatus | null;
 }
 
+const CLAUDE_USAGE_LIMIT_REGEX =
+  /usage limit|reached your (?:[\w-]+\s+){0,3}limit|hit your (?:[\w-]+\s+){0,3}limit|message limit|limit resets|limit reached|out of (?:free )?messages|too many requests|rate limit|hết lượt|đạt giới hạn|giới hạn (?:sử dụng|tin nhắn)|hết tin nhắn/i;
+
 const CLAUDE_WEB_ERROR_REGEX =
-  /usage limit|reached your limit|message limit|limit resets|too many requests|rate limit|overloaded|try again later|something went wrong|session has expired|unable to|error generating/i;
+  /usage limit|reached your (?:[\w-]+\s+){0,3}limit|hit your (?:[\w-]+\s+){0,3}limit|message limit|limit resets|limit reached|out of (?:free )?messages|too many requests|rate limit|overloaded|try again later|something went wrong|session has expired|unable to|error generating|hết lượt|đạt giới hạn|giới hạn (?:sử dụng|tin nhắn)|hết tin nhắn/i;
+
+/**
+ * Chuẩn hóa và kiểm tra thông báo dính limit của Claude Web (bao gồm banner
+ * `You are out of free messages until 4:00 PM` / `[data-composer-send-blocked]`).
+ */
+export function detectClaudeUsageLimitError(
+  rawText: string,
+  options?: { forceUsageLimit?: boolean },
+): string {
+  const normalized = (rawText || "").replace(/\s+/g, " ").trim().slice(0, 300);
+  if (options?.forceUsageLimit) {
+    if (!normalized) return "Claude composer send blocked (usage limit)";
+    return CLAUDE_USAGE_LIMIT_REGEX.test(normalized)
+      ? normalized
+      : `${normalized} (usage limit)`;
+  }
+  if (!normalized) return "";
+  return CLAUDE_USAGE_LIMIT_REGEX.test(normalized) ? normalized : "";
+}
 
 /**
  * Quan sát DOM câu trả lời trên Claude Web (`claude.ai`):
@@ -83,6 +105,76 @@ export class ClaudeDomObserver {
       lastStreamSnapshotAt: 0,
       pendingStatus: null,
     };
+  }
+
+  /**
+   * Kiểm tra sớm banner dính hạn mức đang hiển thị trên trang Claude.ai
+   * (ví dụ `[data-cds="Banner"]` chứa `[data-composer-send-blocked]` / `from=ratelimit` /
+   * `You are out of free messages until ...`) để dừng trước khi submit và kích hoạt failover.
+   */
+  public async detectVisibleLimitError(page: Page): Promise<string> {
+    if (typeof page.evaluate !== "function") return "";
+    const found = await page
+      .evaluate((selectors) => {
+        const isElementVisible = (el: Element): boolean => {
+          const rect = el.getBoundingClientRect();
+          if (rect.width <= 0 || rect.height <= 0) return false;
+          const style = window.getComputedStyle(el);
+          return style.display !== "none" && style.visibility !== "hidden";
+        };
+        const readText = (el: Element): string => {
+          const htmlEl = el as HTMLElement;
+          const raw =
+            typeof htmlEl.innerText === "string" && htmlEl.innerText.trim()
+              ? htmlEl.innerText
+              : el.textContent || "";
+          return raw.replace(/\s+/g, " ").trim().slice(0, 300);
+        };
+
+        for (const el of document.querySelectorAll<HTMLElement>(selectors.usageLimitBanner)) {
+          if (el.closest(selectors.assistantMessage)) continue;
+          if (!isElementVisible(el)) continue;
+          const container =
+            el.closest('[data-cds="Banner"], [data-composer-send-blocked], [role="alert"]') ?? el;
+          const target = isElementVisible(container) ? container : el;
+          return { text: readText(target) || readText(el), isHardLimit: true as const };
+        }
+
+        const noticeTexts: string[] = [];
+        for (const notice of document.querySelectorAll<HTMLElement>(selectors.notices)) {
+          if (notice.closest(selectors.assistantMessage)) continue;
+          if (!isElementVisible(notice)) continue;
+          const text = readText(notice);
+          if (text) {
+            noticeTexts.push(text);
+          }
+        }
+
+        for (const dialog of document.querySelectorAll<HTMLElement>(selectors.blockingDialog)) {
+          if (!isElementVisible(dialog)) continue;
+          const text = readText(dialog);
+          if (text) {
+            noticeTexts.push(text);
+          }
+        }
+
+        return noticeTexts.length > 0 ? { noticeTexts, isHardLimit: false as const } : null;
+      }, CLAUDE_SELECTORS)
+      .catch(() => null);
+
+    if (!found) return "";
+    if ("text" in found && found.isHardLimit) {
+      return detectClaudeUsageLimitError(found.text, {
+        forceUsageLimit: true,
+      });
+    }
+    if ("noticeTexts" in found) {
+      for (const text of found.noticeTexts) {
+        const matched = detectClaudeUsageLimitError(text);
+        if (matched) return matched;
+      }
+    }
+    return "";
   }
 
   public async captureBaseline(page: Page): Promise<ClaudeResponseBaseline> {
@@ -155,18 +247,44 @@ export class ClaudeDomObserver {
         }
 
         let detectedWebError = "";
-        for (const notice of document.querySelectorAll<HTMLElement>(selectors.notices)) {
-          if (notice.closest(selectors.assistantMessage)) continue;
-          if (!isElementVisible(notice)) continue;
-          const text = (notice.innerText || notice.textContent || "").trim();
-          if (
-            text &&
-            /limit|resets|too many|overloaded|try again|something went wrong|expired|error/i.test(
-              text,
-            )
-          ) {
-            detectedWebError = text.replace(/\s+/g, " ").slice(0, 300);
-            break;
+        for (const limitEl of document.querySelectorAll<HTMLElement>(selectors.usageLimitBanner)) {
+          if (limitEl.closest(selectors.assistantMessage)) continue;
+          if (!isElementVisible(limitEl)) continue;
+          const container =
+            limitEl.closest('[data-cds="Banner"], [data-composer-send-blocked], [role="alert"]') ??
+            limitEl;
+          const target = isElementVisible(container) ? container : limitEl;
+          const rawText = (
+            (target as HTMLElement).innerText ||
+            target.textContent ||
+            limitEl.innerText ||
+            limitEl.textContent ||
+            ""
+          )
+            .replace(/\s+/g, " ")
+            .trim()
+            .slice(0, 300);
+          detectedWebError = rawText
+            ? /limit|out of (?:free )?messages|hết lượt|hết tin nhắn|giới hạn/i.test(rawText)
+              ? rawText
+              : `${rawText} (usage limit)`
+            : "Claude composer send blocked (usage limit)";
+          break;
+        }
+        if (!detectedWebError) {
+          for (const notice of document.querySelectorAll<HTMLElement>(selectors.notices)) {
+            if (notice.closest(selectors.assistantMessage)) continue;
+            if (!isElementVisible(notice)) continue;
+            const text = (notice.innerText || notice.textContent || "").trim();
+            if (
+              text &&
+              /limit|resets|out of (?:free )?messages|too many|overloaded|try again|something went wrong|expired|error|hết lượt|đạt giới hạn|giới hạn|hết tin nhắn/i.test(
+                text,
+              )
+            ) {
+              detectedWebError = text.replace(/\s+/g, " ").slice(0, 300);
+              break;
+            }
           }
         }
 
