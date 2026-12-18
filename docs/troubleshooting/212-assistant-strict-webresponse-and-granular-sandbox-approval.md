@@ -1,4 +1,4 @@
-# 211: Đồng bộ Strict `<webResponse>` cho Assistant và vá phân loại `granular` có `sandbox_approval: true`
+# 212: Đồng bộ Strict `<webResponse>` cho Assistant và vá phân loại `granular` có `sandbox_approval: true`
 
 > **Trạng thái:** ⏳ Chờ User Test & Confirm  
 > **Providers:** `assistant`, `all-providers`, `normalization`, `prompt`, `protocol`  

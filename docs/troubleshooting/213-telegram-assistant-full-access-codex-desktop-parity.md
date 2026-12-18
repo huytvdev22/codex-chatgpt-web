@@ -1,4 +1,4 @@
-# 212: Đồng bộ chế độ `Full access` trên Telegram Assistant mở toàn quyền như Codex Desktop
+# 213: Đồng bộ chế độ `Full access` trên Telegram Assistant mở toàn quyền như Codex Desktop
 
 > **Trạng thái:** ⏳ Chờ User Test & Confirm  
 > **Providers:** `assistant`, `telegram`, `security`  

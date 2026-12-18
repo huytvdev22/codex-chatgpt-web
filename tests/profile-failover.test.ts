@@ -571,7 +571,10 @@ describe("Profile Failover & Passive Quota Cooldown", () => {
             );
           }
           return {
-            rawResponse: req.profileId === "p3" ? "OK_FROM_P3_TG" : "OK_TURN_1_P2",
+            rawResponse:
+              req.profileId === "p3"
+                ? "````markdown\n<webResponse>\nOK_FROM_P3_TG\n</webResponse>\n````"
+                : "````markdown\n<webResponse>\nOK_TURN_1_P2\n</webResponse>\n````",
             conversationId: req.profileId === "p3" ? "prompt-p3-new" : "prompt-p2-old",
             launcherReused: false,
           };

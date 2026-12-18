@@ -819,7 +819,7 @@ describe("Diagnostics & Turn Trace cho /v2/responses, /v1/images/* và TTS Speec
         },
         async runManagedTurn() {
           if (mode === "timeout") {
-            throw new BrowserIdleTimeoutError("Browser turn had no observable activity for 60000ms");
+            throw new BrowserIdleTimeoutError(60000);
           }
           return {
             rawResponse: "````markdown\n<webResponse>\nXin chào từ Assistant!\n</webResponse>\n````",
@@ -855,7 +855,7 @@ describe("Diagnostics & Turn Trace cho /v2/responses, /v1/images/* và TTS Speec
           throw new Error("unused");
         },
         async runManagedTurn() {
-          throw new BrowserIdleTimeoutError("Browser turn had no observable activity for 60000ms");
+          throw new BrowserIdleTimeoutError(60000);
         },
       }),
     });

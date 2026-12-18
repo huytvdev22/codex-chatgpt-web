@@ -1,4 +1,4 @@
-# 213: Vá bug tiến trình Assistant mồ côi chạy trùng & tích hợp đầy đủ Turn Trace + Runtime Diagnostics
+# 214: Vá bug tiến trình Assistant mồ côi chạy trùng & tích hợp đầy đủ Turn Trace + Runtime Diagnostics
 
 > **Trạng thái:** ⏳ Chờ User Test & Confirm  
 > **Providers:** `assistant`, `launcher`, `electron`, `diagnostics`  
