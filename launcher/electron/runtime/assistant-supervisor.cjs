@@ -1,9 +1,10 @@
 const fs = require("node:fs");
 const path = require("node:path");
-const { spawn } = require("node:child_process");
+const { spawn, execFileSync } = require("node:child_process");
 const { redactText } = require("../infra/logging.cjs");
 const {
   DETACH_OWNED_CHILD,
+  processRunning,
   terminateOwnedProcessTree,
 } = require("./process-tree.cjs");
 const { runtimeInvocation } = require("./runtime-command.cjs");
@@ -165,6 +166,129 @@ class AssistantSupervisor {
     throw new Error("Timed out waiting for Telegram Assistant control server to become ready");
   }
 
+  isAssistantServePid(pid) {
+    if (!Number.isInteger(pid) || pid < 1 || pid === process.pid) return false;
+    if (!processRunning(pid)) return false;
+    if (process.platform === "win32") {
+      return true;
+    }
+    try {
+      const cmd = execFileSync("ps", ["-p", String(pid), "-o", "command="], {
+        encoding: "utf8",
+        timeout: 1500,
+      }).trim();
+      return cmd.includes("assistant") && cmd.includes("serve");
+    } catch {
+      return false;
+    }
+  }
+
+  async terminateChildTree(child, graceMs = 800) {
+    if (!child) return;
+    if (child.exitCode !== null || child.signalCode !== null) return;
+    try {
+      terminateOwnedProcessTree(child, "SIGTERM");
+    } catch {}
+    const deadline = Date.now() + Math.max(100, graceMs);
+    while (Date.now() < deadline) {
+      if (child.exitCode !== null || child.signalCode !== null) return;
+      if (Number.isInteger(child.pid) && child.pid > 0 && !processRunning(child.pid)) return;
+      await sleep(60);
+    }
+    if (child.exitCode === null && child.signalCode === null) {
+      try {
+        terminateOwnedProcessTree(child, "SIGKILL");
+      } catch {}
+    }
+  }
+
+  async cleanupStaleDaemons() {
+    const candidates = new Map();
+    if (fs.existsSync(this.descriptorPath)) {
+      try {
+        const desc = JSON.parse(fs.readFileSync(this.descriptorPath, "utf8"));
+        if (Number.isInteger(desc?.pid) && desc.pid > 0) {
+          candidates.set(desc.pid, {
+            pid: desc.pid,
+            port: Number.isInteger(desc.port) ? desc.port : null,
+            token: typeof desc.token === "string" ? desc.token : null,
+            trustedDescriptor: true,
+          });
+        }
+      } catch {}
+    }
+
+    const pidFilePath = path.join(this.configStore.paths.dataDir, "daemon.pid");
+    if (fs.existsSync(pidFilePath)) {
+      try {
+        const parsedPid = Number.parseInt(fs.readFileSync(pidFilePath, "utf8").trim(), 10);
+        if (Number.isInteger(parsedPid) && parsedPid > 0 && !candidates.has(parsedPid)) {
+          candidates.set(parsedPid, {
+            pid: parsedPid,
+            port: null,
+            token: null,
+            trustedDescriptor: false,
+          });
+        }
+      } catch {}
+    }
+
+    for (const candidate of candidates.values()) {
+      const { pid, port, token, trustedDescriptor } = candidate;
+      if (pid === process.pid || !processRunning(pid)) continue;
+      if (!this.isAssistantServePid(pid)) continue;
+
+      if (trustedDescriptor && port && token) {
+        try {
+          await this.fetchImpl(`http://127.0.0.1:${port}/control/shutdown`, {
+            method: "POST",
+            headers: {
+              Authorization: `Bearer ${token}`,
+              "Content-Type": "application/json",
+            },
+            body: "{}",
+            signal: AbortSignal.timeout(1200),
+          });
+        } catch {}
+      }
+
+      const stopDeadline = Date.now() + 700;
+      while (Date.now() < stopDeadline && processRunning(pid)) {
+        await sleep(60);
+      }
+
+      if (processRunning(pid)) {
+        for (const sig of ["SIGTERM", "SIGKILL"]) {
+          if (!processRunning(pid)) break;
+          if (process.platform === "win32") {
+            try {
+              terminateOwnedProcessTree({ pid, exitCode: null, signalCode: null, kill: () => false }, sig);
+            } catch {}
+          } else {
+            let killedGroup = false;
+            try {
+              process.kill(-pid, sig);
+              killedGroup = true;
+            } catch {}
+            if (!killedGroup || processRunning(pid)) {
+              try {
+                process.kill(pid, sig);
+              } catch {}
+            }
+          }
+          if (sig === "SIGTERM") {
+            const sigDeadline = Date.now() + 600;
+            while (Date.now() < sigDeadline && processRunning(pid)) {
+              await sleep(60);
+            }
+          }
+        }
+      }
+
+      this.logger?.info?.("assistant.stale_daemon_cleaned", { pid });
+    }
+  }
+
   async start() {
     if (this.status === "running" && this.child && this.child.exitCode === null) {
       return this.getState();
@@ -197,6 +321,7 @@ class AssistantSupervisor {
     this.lastError = null;
     this.controlPort = null;
     this.controlToken = null;
+    await this.cleanupStaleDaemons();
     try {
       if (fs.existsSync(this.descriptorPath)) fs.unlinkSync(this.descriptorPath);
     } catch {}
@@ -270,7 +395,7 @@ class AssistantSupervisor {
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       this.stopping = true;
-      await terminateOwnedProcessTree(child, { force: true }).catch(() => {});
+      await this.terminateChildTree(child, 800).catch(() => {});
       this.stopping = false;
       this.child = null;
       this.pid = null;
@@ -327,7 +452,7 @@ class AssistantSupervisor {
     });
 
     if (!exitedCleanly) {
-      await terminateOwnedProcessTree(activeChild, { force: true }).catch(() => {});
+      await this.terminateChildTree(activeChild, 800).catch(() => {});
     }
 
     try {

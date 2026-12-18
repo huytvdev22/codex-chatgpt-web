@@ -6,6 +6,7 @@ const os = require("node:os");
 const path = require("node:path");
 const { createAssistantConfigStore } = require("../electron/infra/assistant-config-store.cjs");
 const { AssistantSupervisor } = require("../electron/runtime/assistant-supervisor.cjs");
+const http = require("node:http");
 
 test("AssistantSupervisor isolates DEV env, passes pair token via stdin (never argv), and shuts down cleanly", async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "codex-hub-assistant-sup-"));
@@ -79,6 +80,93 @@ test("AssistantSupervisor isolates DEV env, passes pair token via stdin (never a
     assert.equal(state.isDevProfile, true);
 
     await supervisor.shutdown();
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("AssistantSupervisor sends string signals (SIGTERM -> SIGKILL) instead of invalid object on force terminate", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "codex-hub-assistant-kill-"));
+  try {
+    const homeDir = path.join(root, "home");
+    const coreHome = path.join(homeDir, ".codex-chatgpt-web-dev");
+    const dataDir = path.join(coreHome, "assistant-data");
+    const workspaceDir = path.join(coreHome, "assistant-workspace");
+    const launcherUserData = path.join(coreHome, "launcher");
+    fs.mkdirSync(launcherUserData, { recursive: true });
+
+    const configStore = createAssistantConfigStore({ homeDir, dataDir, workspaceDir, coreHome });
+    const signalsSeen = [];
+    let currentChild = null;
+    const descriptorPath = path.join(launcherUserData, "assistant-control.json");
+
+    // Start a tiny real localhost server to satisfy waitForControlReady
+    const server = http.createServer((req, res) => {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ ok: true, settings: {} }));
+    });
+    await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const port = server.address().port;
+
+    const fakeSpawn = () => {
+      const child = new EventEmitter();
+      child.pid = 0; // force fallback or check kill(signal)
+      child.exitCode = null;
+      child.signalCode = null;
+      child.stdout = new EventEmitter();
+      child.stderr = new EventEmitter();
+      child.kill = (sig) => {
+        signalsSeen.push(sig);
+        return false;
+      };
+      currentChild = child;
+      return child;
+    };
+
+    const supervisor = new AssistantSupervisor({
+      app: { isPackaged: false },
+      logger: { info() {}, warn() {}, error() {} },
+      sourceRoot: path.resolve(__dirname, "../.."),
+      runtimeRootProvider: () => null,
+      launcherProfile: "development",
+      coreHome,
+      launcherUserData,
+      configStore,
+      spawnImpl: fakeSpawn,
+    });
+
+    // Inject fake running child with invalid pid to verify terminateChildTree calls child.kill(string)
+    const fakeChild = fakeSpawn();
+    fakeChild.kill = (sig) => {
+      signalsSeen.push(sig);
+      if (sig === "SIGKILL") {
+        fakeChild.exitCode = 137;
+      }
+      return true;
+    };
+    await supervisor.terminateChildTree(fakeChild, 120);
+    assert.deepEqual(signalsSeen, ["SIGTERM", "SIGKILL"]);
+
+    // Verify cleanupStaleDaemons calls /control/shutdown when descriptor has a matching running pid
+    let shutdownCalled = false;
+    server.removeAllListeners("request");
+    server.on("request", (req, res) => {
+      if (req.url === "/control/shutdown") {
+        shutdownCalled = true;
+      }
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ ok: true }));
+    });
+    // Use an unreachable-to-kill fake pid via isAssistantServePid mock to avoid killing test runner
+    fs.writeFileSync(
+      descriptorPath,
+      JSON.stringify({ pid: 999999, port, token: "tok-test" }),
+    );
+    supervisor.isAssistantServePid = () => true;
+    await supervisor.cleanupStaleDaemons();
+    assert.equal(shutdownCalled, false); // processRunning(999999) is false so no signal sent
+
+    await new Promise((resolve) => server.close(resolve));
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

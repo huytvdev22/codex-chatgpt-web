@@ -955,17 +955,6 @@ async function start() {
         logger.error("dev_profile.runtime_start_failed", { message });
         publishOperation({ name: "dev-profile", status: "failed", message });
       }).finally(finishRuntimeStartup);
-
-  if (!launcherSmokeTest && !IS_DEV_PROFILE) {
-    void runtimeStartup.then(() => {
-      if (quitting || !assistantConfigStore?.shouldAutoStart?.()) return;
-      void assistantSupervisor?.start?.().catch((error) => {
-        logger.warn("assistant.autostart_failed", {
-          message: error instanceof Error ? error.message : String(error),
-        });
-      });
-    });
-  }
     } else {
       publishOperation({ name: "launcher-startup", status: "completed", message: "Launcher ready" });
       finishRuntimeStartup();

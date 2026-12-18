@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import { CodexAppServerClient } from "./codex/codex-app-server-client";
 import { TurnQueueManager } from "./codex/turn-queue-manager";
@@ -24,6 +25,61 @@ import { ApprovalPresenter } from "./telegram/approval-presenter";
 import { InboxDownloader } from "./telegram/inbox-downloader";
 import { sanitizeToken, TelegramApiClient } from "./telegram/telegram-api-client";
 import { TelegramBotService } from "./telegram/telegram-bot-service";
+
+function isProcessAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid < 1) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException)?.code === "EPERM";
+  }
+}
+
+function isAssistantServeCommand(pid: number): boolean {
+  if (process.platform === "win32") {
+    return true;
+  }
+  try {
+    const cmd = execFileSync("ps", ["-p", String(pid), "-o", "command="], {
+      encoding: "utf8",
+      timeout: 1500,
+    }).trim();
+    return cmd.includes("assistant") && cmd.includes("serve");
+  } catch {
+    return false;
+  }
+}
+
+async function cleanupPreviousDaemonInstance(pidFilePath: string): Promise<void> {
+  if (!fs.existsSync(pidFilePath)) return;
+  let oldPid = Number.NaN;
+  try {
+    oldPid = Number.parseInt(fs.readFileSync(pidFilePath, "utf8").trim(), 10);
+  } catch {
+    return;
+  }
+  if (!Number.isInteger(oldPid) || oldPid < 1 || oldPid === process.pid) return;
+  if (!isProcessAlive(oldPid) || !isAssistantServeCommand(oldPid)) return;
+
+  console.warn(
+    `[telegram-assistant] Phát hiện tiến trình assistant serve cũ (PID ${oldPid}); tiến hành dừng để giữ single-instance...`,
+  );
+  try {
+    process.kill(oldPid, "SIGTERM");
+  } catch {}
+
+  const deadline = Date.now() + 1500;
+  while (Date.now() < deadline && isProcessAlive(oldPid)) {
+    await new Promise((resolve) => setTimeout(resolve, 60));
+  }
+
+  if (isProcessAlive(oldPid)) {
+    try {
+      process.kill(oldPid, "SIGKILL");
+    } catch {}
+  }
+}
 
 function formatStartupTime(now = new Date()): string {
   return new Intl.DateTimeFormat("vi-VN", {
@@ -183,6 +239,7 @@ export class AssistantDaemon {
   }
 
   async start(): Promise<void> {
+    await cleanupPreviousDaemonInstance(this.paths.pidFilePath);
     this.approvalStore.expireAllPending("Daemon khởi động lại");
     await this.controlServer.start();
     this.homeSync.sync(this.settingsStore.getInternal());
@@ -237,7 +294,10 @@ export class AssistantDaemon {
     await this.controlServer.stop();
     try {
       if (fs.existsSync(this.paths.pidFilePath)) {
-        fs.unlinkSync(this.paths.pidFilePath);
+        const currentPid = fs.readFileSync(this.paths.pidFilePath, "utf8").trim();
+        if (currentPid === String(process.pid)) {
+          fs.unlinkSync(this.paths.pidFilePath);
+        }
       }
     } catch {
       // Ignore PID file cleanup error.
