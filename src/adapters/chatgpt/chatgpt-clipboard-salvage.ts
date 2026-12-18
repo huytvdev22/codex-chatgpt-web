@@ -1,5 +1,8 @@
 import type { Locator, Page } from "playwright-core";
-import { installInPageClipboardHook } from "../web/browser/in-page-clipboard-hook";
+import {
+  installInPageClipboardHook,
+  readInPageClipboardValue,
+} from "../web/browser/in-page-clipboard-hook";
 import {
   normalizeCopiedChatGptSnippet,
   type ChatGptResponseBaseline,
@@ -187,25 +190,14 @@ export class ChatGptClipboardSalvage {
 
       // Chỉ đọc từ in-page clipboard hook của chính tab này; tuyệt đối không fallback
       // `navigator.clipboard.readText()` để tránh đọc nhầm clipboard macOS hoặc response tab khác.
-      const readDeadline = Date.now() + 2_200;
-      while (Date.now() < readDeadline) {
-        await page.waitForTimeout(100);
-        const copied = await page
-          .evaluate(() => {
-            const win = window as unknown as Record<string, unknown>;
-            if (
-              typeof win.__chatgpt_last_copied_code === "string" &&
-              win.__chatgpt_last_copied_code.trim().length > 0
-            ) {
-              return win.__chatgpt_last_copied_code.trim();
-            }
-            return null;
-          })
-          .catch(() => null);
-
-        if (copied) {
-          return usedCodeCopy ? normalizeCopiedChatGptSnippet(copied) : copied;
-        }
+      const copied = await readInPageClipboardValue(
+        page,
+        "__chatgpt_last_copied_code",
+        2_200,
+        40,
+      );
+      if (copied) {
+        return usedCodeCopy ? normalizeCopiedChatGptSnippet(copied) : copied;
       }
       return null;
     } finally {

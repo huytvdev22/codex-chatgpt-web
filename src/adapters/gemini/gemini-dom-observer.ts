@@ -687,6 +687,15 @@ export class GeminiDomObserver {
       normalizedText.length > 0 &&
       baseline.stableCount >= (baseline.hasSeenGenerating ? 4 : 8);
 
+    const completedWithCopyDespiteStream =
+      status.hasNewResponse &&
+      !status.isGenerating &&
+      !status.isBusy &&
+      status.hasCopyControl &&
+      normalizedText.length > 0 &&
+      !hasUnclosedWebEnvelope &&
+      state.stableCycles >= 4;
+
     const observedLen = normalizedText.length || status.lightweightLength || 0;
     const isThinking = Boolean(effectiveGenerating && status.isThinking);
     const thoughtSignature = status.thoughtActivitySignature || "";
@@ -694,7 +703,11 @@ export class GeminiDomObserver {
     return {
       text: normalizedText,
       isGenerating: effectiveGenerating,
-      isCompleted: completedWithCopy || completedByStability,
+      domGenerating: status.isGenerating || status.isBusy,
+      isCompleted:
+        completedWithCopy ||
+        completedByStability ||
+        completedWithCopyDespiteStream,
       hasNewResponse: status.hasNewResponse,
       ...(network !== undefined
         ? { networkInFlight, networkState }

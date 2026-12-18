@@ -532,10 +532,16 @@ export class ChatGptBrowserWorker extends BaseWebBrowserWorker<
     defaultDelayMs: number,
     options: ChatGptBrowserRunOptions,
   ): number {
-    if (options.pollingIntervalMs === undefined && observation.isGenerating) {
-      return Math.max(defaultDelayMs, 450);
-    }
-    return defaultDelayMs;
+    return this.computeAdaptivePollDelayMs(
+      observation,
+      defaultDelayMs,
+      options,
+      Boolean(
+        observation.hasNewResponse &&
+          observation.hasCopyControl &&
+          observation.text.length > 0,
+      ),
+    );
   }
 
   protected override shouldEnforceIdleTimeout(

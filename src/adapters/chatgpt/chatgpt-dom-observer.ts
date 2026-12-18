@@ -478,6 +478,25 @@ export class ChatGptDomObserver {
       normalizedText.length > 0 &&
       baseline.stableCount >= (baseline.hasSeenGenerating ? 4 : 8);
 
+    // ChatGPT Web thường giữ kết nối POST /backend-api/f/conversation mở thêm nhiều giây
+    // sau khi DOM đã render xong, tắt nút Stop, bật nút Copy và gắn turnState="complete".
+    const completedWithTurnStateDespiteStream =
+      status.hasNewResponse &&
+      !status.isGenerating &&
+      status.turnState === "complete" &&
+      status.hasCopyControl &&
+      normalizedText.length > 0 &&
+      !hasUnclosedWebEnvelope &&
+      state.stableCycles >= 2;
+
+    const completedWithCopyDespiteStream =
+      status.hasNewResponse &&
+      !status.isGenerating &&
+      status.hasCopyControl &&
+      normalizedText.length > 0 &&
+      !hasUnclosedWebEnvelope &&
+      state.stableCycles >= 4;
+
     const observedLen = normalizedText.length || status.lightweightLength || 0;
     const isThinking = Boolean(effectiveGenerating && status.isThinking);
     const thoughtSignature = status.thoughtActivitySignature || "";
@@ -485,8 +504,13 @@ export class ChatGptDomObserver {
     return {
       text: normalizedText,
       isGenerating: effectiveGenerating,
+      domGenerating: status.isGenerating,
       isCompleted:
-        completedWithTurnState || completedWithCopy || completedByStability,
+        completedWithTurnState ||
+        completedWithCopy ||
+        completedByStability ||
+        completedWithTurnStateDespiteStream ||
+        completedWithCopyDespiteStream,
       hasNewResponse: status.hasNewResponse,
       observedTextLength: observedLen,
       isThinking,

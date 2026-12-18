@@ -5,6 +5,7 @@
 
 | ID | Vấn đề / Lỗi | Providers | Trạng thái | File chi tiết |
 | :--- | :--- | :--- | :--- | :--- |
+| **216** | Tối ưu độ trễ hậu hoàn tất (Post-Completion Network Lag) cho ChatGPT và các Web Adapter trên `/v2/responses` | `chatgpt`, `claude`, `gemini`, `ai-studio`, `duck-ai`, `v2-responses` | ⏳ Chờ User Test & Confirm | [216-chatgpt-and-web-adapters-post-completion-network-lag.md](./216-chatgpt-and-web-adapters-post-completion-network-lag.md) |
 | **215** | Chuẩn hóa OpenAPI 3.0.3 bằng `zod` + `zod-openapi` (shared validation, `/openapi.json`), kiểm định `@apidevtools/swagger-parser` & tối ưu Swagger UI | `all-providers`, `server`, `swagger`, `docs` | ⏳ Chờ User Test & Confirm | [215-openapi-zod-openapi-and-swagger-ui-standardization.md](./215-openapi-zod-openapi-and-swagger-ui-standardization.md) |
 | **214** | Vá bug daemon `assistant serve` mồ côi chạy trùng (`terminateOwnedProcessTree` sai tham số, Single-Instance) & tích hợp `TurnTrace` + Runtime Diagnostics cho Assistant | `assistant`, `launcher`, `electron`, `diagnostics` | ⏳ Chờ User Test & Confirm | [214-assistant-orphan-daemon-kill-and-turn-trace-diagnostics.md](./214-assistant-orphan-daemon-kill-and-turn-trace-diagnostics.md) |
 | **213** | Đồng bộ chế độ `Full access` trên Telegram Assistant mở toàn quyền giống Codex Desktop (`danger-full-access` + `approvalPolicy: "never"`) | `assistant`, `telegram`, `security` | ⏳ Chờ User Test & Confirm | [213-telegram-assistant-full-access-codex-desktop-parity.md](./213-telegram-assistant-full-access-codex-desktop-parity.md) |

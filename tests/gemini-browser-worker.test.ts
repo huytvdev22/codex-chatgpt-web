@@ -2339,4 +2339,61 @@ describe("GeminiBrowserWorker, DomObserver & ClipboardSalvage", () => {
       ),
     ).toBe(300_000);
   });
+
+  test("GeminiDomObserver thoát khi DOM đã xong dù stream giữ kết nối và resolveNextPollDelayMs rút về 150ms", () => {
+    const observer = new GeminiDomObserver();
+    const state = observer.createRuntimeState();
+    const baseline: GeminiResponseBaseline = {
+      responseIds: [],
+      responseCount: 0,
+      initialLatestText: "",
+      previousLatestText: "",
+      hasSeenGenerating: true,
+      stableCount: 0,
+    };
+
+    const status = {
+      isGenerating: false,
+      isBusy: false,
+      hasNewResponse: true,
+      responseId: "gem-1",
+      hasCopyControl: true,
+      rawHtml: "<p>OK</p>",
+      rawText: "OK",
+      singleCodeBlockText: null,
+    };
+
+    for (let i = 0; i < 4; i += 1) {
+      expect(
+        observer.applyStatus(state, baseline, status, {
+          inFlight: true,
+          state: "in_flight",
+        }).isCompleted,
+      ).toBe(false);
+    }
+    const done = observer.applyStatus(state, baseline, status, {
+      inFlight: true,
+      state: "in_flight",
+    });
+    expect(done.isCompleted).toBe(true);
+    expect(done.domGenerating).toBe(false);
+
+    class PollInspectableGeminiWorker extends GeminiBrowserWorker {
+      public callResolveNextPollDelayMs(
+        observation: Parameters<GeminiBrowserWorker["resolveNextPollDelayMs"]>[0],
+        defaultDelayMs: number,
+        options: Parameters<GeminiBrowserWorker["resolveNextPollDelayMs"]>[2],
+      ): number {
+        return this.resolveNextPollDelayMs(observation, defaultDelayMs, options);
+      }
+    }
+
+    const worker = new PollInspectableGeminiWorker();
+    expect(
+      worker.callResolveNextPollDelayMs(done, 250, {
+        prompt: "hi",
+        onChunk: () => {},
+      }),
+    ).toBe(150);
+  });
 });

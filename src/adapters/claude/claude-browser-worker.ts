@@ -862,10 +862,16 @@ export class ClaudeBrowserWorker extends BaseWebBrowserWorker<
     defaultDelayMs: number,
     options: ClaudeBrowserRunOptions,
   ): number {
-    if (options.pollingIntervalMs === undefined && observation.isGenerating) {
-      return Math.max(defaultDelayMs, 450);
-    }
-    return defaultDelayMs;
+    return this.computeAdaptivePollDelayMs(
+      observation,
+      defaultDelayMs,
+      options,
+      Boolean(
+        observation.hasNewResponse &&
+          observation.hasCopyControl &&
+          observation.text.length > 0,
+      ),
+    );
   }
 
   protected override shouldEnforceIdleTimeout(

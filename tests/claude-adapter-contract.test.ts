@@ -970,4 +970,51 @@ describe("ClaudeAdapter contract, URL helpers, discovery & response selection", 
     expect(await worker.dismissBlockingDialogs(fakeModalPage)).toBe(true);
     expect(dismissedByClick).toBe(true);
   });
+
+  test("ClaudeBrowserWorker.resolveNextPollDelayMs rút nhịp poll về 150ms khi DOM đã xong dù stream còn in-flight", () => {
+    class PollInspectableClaudeWorker extends ClaudeBrowserWorker {
+      public callResolveNextPollDelayMs(
+        observation: Parameters<ClaudeBrowserWorker["resolveNextPollDelayMs"]>[0],
+        defaultDelayMs: number,
+        options: Parameters<ClaudeBrowserWorker["resolveNextPollDelayMs"]>[2],
+      ): number {
+        return this.resolveNextPollDelayMs(observation, defaultDelayMs, options);
+      }
+    }
+
+    const worker = new PollInspectableClaudeWorker();
+    expect(
+      worker.callResolveNextPollDelayMs(
+        {
+          text: "OK",
+          isGenerating: true,
+          domGenerating: false,
+          isCompleted: false,
+          hasNewResponse: true,
+          hasCopyControl: true,
+          networkInFlight: true,
+          timedOut: false,
+        },
+        250,
+        { prompt: "hi", onChunk: () => {} },
+      ),
+    ).toBe(150);
+
+    expect(
+      worker.callResolveNextPollDelayMs(
+        {
+          text: "",
+          isGenerating: true,
+          domGenerating: true,
+          isCompleted: false,
+          hasNewResponse: true,
+          hasCopyControl: false,
+          networkInFlight: true,
+          timedOut: false,
+        },
+        250,
+        { prompt: "hi", onChunk: () => {} },
+      ),
+    ).toBe(450);
+  });
 });

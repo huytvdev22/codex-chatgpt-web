@@ -1,5 +1,8 @@
 import type { Page } from "playwright-core";
-import { installInPageClipboardHook } from "../web/browser/in-page-clipboard-hook";
+import {
+  installInPageClipboardHook,
+  readInPageClipboardValue,
+} from "../web/browser/in-page-clipboard-hook";
 import { geminiHumanDriver } from "./composer-input";
 import {
   normalizeCopiedGeminiSnippet,
@@ -155,25 +158,14 @@ export class GeminiClipboardSalvage {
       if (!clicked) return null;
 
       // Chỉ đọc từ in-page clipboard hook của chính tab này; không fallback `navigator.clipboard.readText()`.
-      const readDeadline = Date.now() + 2_200;
-      while (Date.now() < readDeadline) {
-        await page.waitForTimeout(100);
-        const copied = await page
-          .evaluate(() => {
-            const win = window as unknown as Record<string, unknown>;
-            if (
-              typeof win.__gemini_last_copied_code === "string" &&
-              win.__gemini_last_copied_code.trim().length > 0
-            ) {
-              return win.__gemini_last_copied_code.trim();
-            }
-            return null;
-          })
-          .catch(() => null);
-
-        if (copied) {
-          return usedCodeCopy ? normalizeCopiedGeminiSnippet(copied) : copied;
-        }
+      const copied = await readInPageClipboardValue(
+        page,
+        "__gemini_last_copied_code",
+        2_200,
+        40,
+      );
+      if (copied) {
+        return usedCodeCopy ? normalizeCopiedGeminiSnippet(copied) : copied;
       }
       return null;
     } finally {

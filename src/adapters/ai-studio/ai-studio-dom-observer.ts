@@ -417,6 +417,7 @@ export class AiStudioDomObserver {
     return {
       text: normalizedText,
       isGenerating: effectiveGenerating,
+      domGenerating: status.isGenerating,
       isCompleted,
       hasNewResponse: status.hasNewAnswerTurn,
       observedTextLength: answerLength,

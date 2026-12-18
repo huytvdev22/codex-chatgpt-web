@@ -1503,4 +1503,45 @@ describe("DuckAiBrowserWorker & DuckAiDomObserver", () => {
       ),
     ).toBe(120_000);
   });
+
+  test("DuckAiDomObserver hoàn tất despiteStream khi đã có Copy control và responseCompleteAnnouncement", () => {
+    const observer = new DuckAiDomObserver();
+    const state = observer.createRuntimeState();
+    const baseline: DuckAiResponseBaseline = {
+      responseCount: 0,
+      initialLatestText: "",
+      previousLatestText: "",
+      hasSeenGenerating: true,
+      stableCount: 0,
+    };
+
+    const status = {
+      isGenerating: false,
+      hasNewResponse: true,
+      hasCopyControl: true,
+      responseCompleteAnnouncement: true,
+      rawHtml: "<p>OK</p>",
+      rawText: "OK",
+      singleCodeBlockText: null,
+    };
+
+    expect(
+      observer.applyStatus(state, baseline, status, {
+        inFlight: true,
+        state: "in_flight",
+      }).isCompleted,
+    ).toBe(false);
+    expect(
+      observer.applyStatus(state, baseline, status, {
+        inFlight: true,
+        state: "in_flight",
+      }).isCompleted,
+    ).toBe(false);
+    const done = observer.applyStatus(state, baseline, status, {
+      inFlight: true,
+      state: "in_flight",
+    });
+    expect(done.isCompleted).toBe(true);
+    expect(done.domGenerating).toBe(false);
+  });
 });

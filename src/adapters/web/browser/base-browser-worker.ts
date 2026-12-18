@@ -37,6 +37,8 @@ export interface BrowserObservation {
   observedTextLength?: number;
   /** Model có đang ở pha suy nghĩ (thinking/reasoning) hay không. */
   isThinking?: boolean;
+  /** Trạng thái nút Stop/generating thuần DOM (tách khỏi networkInFlight). */
+  domGenerating?: boolean;
   /** HTTP request generate có đang in-flight hay không. */
   networkInFlight?: boolean;
   /** Trạng thái chi tiết của network tracker: unknown | in_flight | finished. */
@@ -279,6 +281,32 @@ export abstract class BaseWebBrowserWorker<
     defaultDelayMs: number,
     _options: TOptions,
   ): number {
+    return defaultDelayMs;
+  }
+
+  /**
+   * Điều chỉnh nhịp polling theo trạng thái DOM thực tế:
+   * - Giãn lên `450ms` khi DOM vẫn đang sinh nội dung (`domGenerating`) để giảm chi phí CDP.
+   * - Rút xuống tối đa `150ms` khi DOM đã xong (`postDomSettled`) để chốt nhanh `stableCycles`
+   *   mà không bị kéo chậm bởi HTTP stream giữ kết nối phía sau.
+   */
+  protected computeAdaptivePollDelayMs(
+    observation: TObservation,
+    defaultDelayMs: number,
+    options: TOptions,
+    postDomSettled: boolean,
+  ): number {
+    if (options.pollingIntervalMs !== undefined) {
+      return defaultDelayMs;
+    }
+    const domStillGenerating =
+      observation.domGenerating ?? observation.isGenerating;
+    if (domStillGenerating) {
+      return Math.max(defaultDelayMs, 450);
+    }
+    if (postDomSettled) {
+      return Math.min(defaultDelayMs, 150);
+    }
     return defaultDelayMs;
   }
 

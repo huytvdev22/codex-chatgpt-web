@@ -1,5 +1,8 @@
 import type { Page } from "playwright-core";
-import { installInPageClipboardHook } from "../web/browser/in-page-clipboard-hook";
+import {
+  installInPageClipboardHook,
+  readInPageClipboardValue,
+} from "../web/browser/in-page-clipboard-hook";
 import {
   normalizeCopiedDuckAiSnippet,
   restoreWebResponseOpeningTagFromCodeHeader,
@@ -242,33 +245,22 @@ export class DuckAiClipboardSalvage {
         })().catch(() => false);
         if (!clicked) continue;
 
-        const readDeadline = Date.now() + candidate.waitMs;
-        while (Date.now() < readDeadline) {
-          await page.waitForTimeout(100);
-          const copied = await page
-            .evaluate(() => {
-              const win = window as unknown as Record<string, unknown>;
-              if (
-                typeof win.__duck_ai_last_copied_code === "string" &&
-                win.__duck_ai_last_copied_code.trim().length > 0
-              ) {
-                return win.__duck_ai_last_copied_code.trim();
-              }
-              return null;
-            })
-            .catch(() => null);
-
-          if (copied) {
-            return candidate.usedCodeCopy
-              ? normalizeCopiedDuckAiSnippet(
-                  restoreWebResponseOpeningTagFromCodeHeader(
-                    copied,
-                    (markInfo as { singleCodeBlockLang?: string | null })
-                      .singleCodeBlockLang,
-                  ),
-                )
-              : copied;
-          }
+        const copied = await readInPageClipboardValue(
+          page,
+          "__duck_ai_last_copied_code",
+          candidate.waitMs,
+          40,
+        );
+        if (copied) {
+          return candidate.usedCodeCopy
+            ? normalizeCopiedDuckAiSnippet(
+                restoreWebResponseOpeningTagFromCodeHeader(
+                  copied,
+                  (markInfo as { singleCodeBlockLang?: string | null })
+                    .singleCodeBlockLang,
+                ),
+              )
+            : copied;
         }
       }
       return null;

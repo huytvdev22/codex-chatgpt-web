@@ -653,12 +653,26 @@ export class DuckAiDomObserver {
       normalizedText.length > 0 &&
       baseline.stableCount >= (baseline.hasSeenGenerating ? 4 : 8);
 
+    const completedWithCopyDespiteStream =
+      status.hasNewResponse &&
+      !status.isGenerating &&
+      status.hasCopyControl &&
+      normalizedText.length > 0 &&
+      !hasUnclosedWebEnvelope &&
+      (status.responseCompleteAnnouncement
+        ? state.stableCycles >= 2
+        : state.stableCycles >= 4);
+
     const observedLen = normalizedText.length || status.lightweightLength || 0;
 
     return {
       text: normalizedText,
       isGenerating: effectiveGenerating,
-      isCompleted: completedWithCopy || completedByStability,
+      domGenerating: status.isGenerating,
+      isCompleted:
+        completedWithCopy ||
+        completedByStability ||
+        completedWithCopyDespiteStream,
       hasNewResponse: status.hasNewResponse,
       observedTextLength: observedLen,
       ...(network !== undefined

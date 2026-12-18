@@ -6,6 +6,7 @@ import {
   BrowserIdleTimeoutError,
   GenerationNetworkTracker,
   installInPageClipboardHook,
+  readInPageClipboardValue,
   releaseOsClipboardSuppression,
   type BaseBrowserRunOptions,
   type BaseBrowserTurnResult,
@@ -964,10 +965,16 @@ export class AiStudioBrowserWorker extends BaseWebBrowserWorker<
     defaultDelayMs: number,
     options: AiStudioBrowserRunOptions,
   ): number {
-    if (options.pollingIntervalMs === undefined && observation.isGenerating) {
-      return Math.max(defaultDelayMs, 450);
-    }
-    return defaultDelayMs;
+    return this.computeAdaptivePollDelayMs(
+      observation,
+      defaultDelayMs,
+      options,
+      Boolean(
+        observation.hasNewResponse &&
+          observation.status.hasTurnFooter &&
+          observation.text.length > 0,
+      ),
+    );
   }
 
   protected override shouldEnforceIdleTimeout(
@@ -1291,24 +1298,12 @@ export class AiStudioBrowserWorker extends BaseWebBrowserWorker<
   }
 
   private async readCapturedClipboard(page: Page): Promise<string | null> {
-    const deadline = Date.now() + 1_500;
-    while (Date.now() < deadline) {
-      await page.waitForTimeout(100);
-      const copied = await page
-        .evaluate(() => {
-          const win = window as unknown as Record<string, unknown>;
-          if (
-            typeof win.__aistudio_last_copied_markdown === "string" &&
-            win.__aistudio_last_copied_markdown.trim().length > 0
-          ) {
-            return win.__aistudio_last_copied_markdown.trim();
-          }
-          return null;
-        })
-        .catch(() => null);
-      if (copied) return copied;
-    }
-    return null;
+    return await readInPageClipboardValue(
+      page,
+      "__aistudio_last_copied_markdown",
+      1_500,
+      40,
+    );
   }
 
   protected override async resolveConversationId(

@@ -521,6 +521,7 @@ export class ClaudeDomObserver {
     return {
       text: normalizedText,
       isGenerating: effectiveGenerating,
+      domGenerating: status.isGenerating,
       isCompleted:
         completedWithCopy ||
         completedByStability ||
