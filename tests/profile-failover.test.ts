@@ -2379,4 +2379,74 @@ describe("Profile Failover & Passive Quota Cooldown", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  test("recordTurnSuccess tự xóa cooldown cũ và passive exhausted của model vừa thành công", () => {
+    const dir = mkdtempSync(join(tmpdir(), "failover-clear-cooldown-"));
+    try {
+      const settingsStore = new ProfileFailoverSettingsStore(
+        join(dir, "profile-failover-settings.json"),
+      );
+      const cooldownStore = new ProfileCooldownStore(
+        join(dir, "profile-cooldowns.json"),
+      );
+      const threadProfileStore = new ThreadProfileBindingStore({
+        filePath: join(dir, "thread-profile-bindings.json"),
+      });
+      const limitStore = new LimitStore(join(dir, "provider-limits.json"));
+      const cycleStore = new ProfileQuotaCycleStore(
+        join(dir, "profile-quota-cycles.json"),
+      );
+      const coordinator = new ProfileFailoverCoordinator(
+        settingsStore,
+        cooldownStore,
+        threadProfileStore,
+        limitStore,
+        () => ({
+          providerId: "claude",
+          activeProfileId: "default",
+          profiles: [
+            {
+              id: "default",
+              name: "huytvdev26",
+              authenticated: true,
+            },
+          ],
+        }),
+        cycleStore,
+      );
+
+      const exhaustedAtMs = Date.UTC(2026, 11, 18, 8, 24, 0);
+      coordinator.handleQuotaFailure({
+        providerId: "claude",
+        modelId: "claude/sonnet-5.5",
+        profileId: "default",
+        errorMessage: "[Claude Web Error] You are out of free messages until 4:00 PM",
+        pinnedByCaller: false,
+        attemptedProfileIds: new Set<string>(),
+        hasEmittedOutput: false,
+        nowMs: exhaustedAtMs,
+      });
+      expect(
+        cooldownStore.isCoolingDown("claude", "default", "sonnet-5.5", exhaustedAtMs + 60_000),
+      ).toBe(true);
+      expect(limitStore.readFile().entries["claude::default"]?.status).toBe(
+        "exhausted",
+      );
+
+      // Khi profile chạy thành công trở lại trước lúc cooldown hết hạn -> tự gỡ cooldown & banner exhausted
+      coordinator.recordTurnSuccess({
+        providerId: "claude",
+        modelId: "claude/sonnet-5.5",
+        profileId: "default",
+        tokensUsed: 120,
+        nowMs: exhaustedAtMs + 120_000,
+      });
+      expect(
+        cooldownStore.isCoolingDown("claude", "default", "sonnet-5.5", exhaustedAtMs + 120_000),
+      ).toBe(false);
+      expect(limitStore.readFile().entries["claude::default"]).toBeUndefined();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

@@ -31,7 +31,9 @@ export const CLAUDE_SELECTORS = {
   blockingDialogDismissButton:
     'button[aria-label="Close" i], button[aria-label="Dismiss" i], button[data-testid*="close" i]',
   notices:
-    '[data-testid="hub-composer-notices"], [data-testid="hub-turn-failure-announcer"], [role="alert"]',
+    '[data-testid="hub-composer-notices"], [data-testid="hub-turn-failure-announcer"], [role="alert"], [data-cds="Banner"]',
+  usageLimitBanner:
+    '[data-composer-send-blocked], [data-cds="Banner"] a[href*="from=ratelimit" i], [data-cds="Banner"] a[href*="understanding-usage-and-length-limits" i]',
   cloudflareChallenge:
     'iframe[src*="challenges.cloudflare.com"], #challenge-running, #challenge-stage, .cf-turnstile, input[name="cf-turnstile-response"]',
 } as const;

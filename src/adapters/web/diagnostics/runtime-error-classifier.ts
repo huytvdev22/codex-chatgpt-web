@@ -45,9 +45,16 @@ export function classifyRuntimeDiagnosticError(
     lower.includes("daily limit") ||
     lower.includes("limit reached") ||
     lower.includes("limit resets") ||
+    lower.includes("message limit") ||
+    lower.includes("reached your limit") ||
+    lower.includes("hit your limit") ||
+    lower.includes("out of free messages") ||
+    lower.includes("out of messages") ||
     lower.includes("đạt đến giới hạn") ||
     lower.includes("đã đạt giới hạn") ||
     lower.includes("hết hạn mức") ||
+    lower.includes("hết lượt") ||
+    lower.includes("hết tin nhắn") ||
     lower.includes("daily chat limit")
   ) {
     return {

@@ -115,11 +115,19 @@ export function isInsufficientQuotaMessage(text: string): boolean {
     lower.includes("reached the conversation limit") ||
     lower.includes("limit reached") ||
     lower.includes("limit resets") ||
+    lower.includes("usage limit") ||
+    lower.includes("message limit") ||
+    lower.includes("reached your limit") ||
+    lower.includes("hit your limit") ||
+    lower.includes("out of free messages") ||
+    lower.includes("out of messages") ||
     lower.includes("đạt đến giới hạn") ||
     lower.includes("đã đạt giới hạn") ||
     lower.includes("giới hạn trò chuyện hàng ngày") ||
     lower.includes("hết hạn mức hàng ngày") ||
-    lower.includes("hết hạn mức")
+    lower.includes("hết hạn mức") ||
+    lower.includes("hết lượt") ||
+    lower.includes("hết tin nhắn")
   );
 }
 

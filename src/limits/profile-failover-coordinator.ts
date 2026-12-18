@@ -656,6 +656,11 @@ export class ProfileFailoverCoordinator {
         nowMs,
       });
     }
+    this.cooldownStore.clearModelCooldown(
+      params.providerId,
+      cleanProfile,
+      modelSlug,
+    );
     const activeCooldowns = this.cooldownStore.listActiveCooldownsForProfile(
       params.providerId,
       cleanProfile,

@@ -159,6 +159,110 @@ export class ClaudeBrowserWorker extends BaseWebBrowserWorker<
     }
   }
 
+  /**
+   * Phát hiện sớm banner dính hạn mức trên Claude.ai (ví dụ `[data-cds="Banner"]` chứa
+   * `[data-composer-send-blocked]` / `You are out of free messages until ...`) để ném
+   * `[Claude Web Error]` ngay lập tức và kích hoạt cooldown/failover.
+   */
+  public async assertNotAtUsageLimit(page: Page): Promise<void> {
+    const limitError = await this.domObserver
+      .detectVisibleLimitError(page)
+      .catch(() => "");
+    if (!limitError) return;
+    await this.dismissBlockingDialogs(page).catch(() => false);
+    throw new Error(`[Claude Web Error] ${limitError}`);
+  }
+
+  /**
+   * Đóng các popup/dialog chặn màn hình trên Claude.ai (ví dụ modal
+   * `Upgrade to keep chatting` với nút `Not now` hoặc nút `Close` / phím `Escape`).
+   */
+  public async dismissBlockingDialogs(
+    page: Page,
+    signal?: AbortSignal,
+  ): Promise<boolean> {
+    if (signal?.aborted || typeof page.evaluate !== "function") {
+      return false;
+    }
+    const result = await page
+      .evaluate((selectors) => {
+        const isVisible = (el: Element): boolean => {
+          const rect = el.getBoundingClientRect();
+          if (rect.width <= 0 || rect.height <= 0) return false;
+          const style = getComputedStyle(el);
+          return style.display !== "none" && style.visibility !== "hidden";
+        };
+        const DISMISS_TEXT_RE =
+          /^(?:not now|dismiss|close|maybe later|no thanks|skip|got it|để sau|không phải bây giờ|đóng|bỏ qua)$/i;
+
+        const findDismissButton = (root: ParentNode): HTMLElement | null => {
+          for (const btn of root.querySelectorAll<HTMLElement>(
+            selectors.blockingDialogDismissButton,
+          )) {
+            if (isVisible(btn)) return btn;
+          }
+          for (const btn of root.querySelectorAll<HTMLElement>("button")) {
+            if (!isVisible(btn)) continue;
+            const label = (
+              btn.innerText ||
+              btn.textContent ||
+              btn.getAttribute("aria-label") ||
+              ""
+            )
+              .replace(/\s+/g, " ")
+              .trim();
+            if (DISMISS_TEXT_RE.test(label)) {
+              return btn;
+            }
+          }
+          return null;
+        };
+
+        const dialogs = Array.from(
+          document.querySelectorAll<HTMLElement>(selectors.blockingDialog),
+        ).filter(isVisible);
+
+        if (dialogs.length > 0) {
+          for (const dialog of dialogs) {
+            const dismissBtn = findDismissButton(dialog);
+            if (dismissBtn) {
+              dismissBtn.click();
+              return { found: true, clicked: true };
+            }
+          }
+          return { found: true, clicked: false };
+        }
+
+        // Fallback cho modal Base UI (`Upgrade to keep chatting` / `#rate-limit-risk-reversal`)
+        // nếu không gắn role="dialog" trên container cha.
+        const riskReversal = document.getElementById("rate-limit-risk-reversal");
+        const fallbackContainer =
+          riskReversal?.closest<HTMLElement>("div.p-6, div[class*='overflow-y-auto']") ??
+          riskReversal?.parentElement?.parentElement ??
+          null;
+        if (fallbackContainer && isVisible(fallbackContainer)) {
+          const dismissBtn = findDismissButton(fallbackContainer);
+          if (dismissBtn) {
+            dismissBtn.click();
+            return { found: true, clicked: true };
+          }
+          return { found: true, clicked: false };
+        }
+
+        return { found: false, clicked: false };
+      }, CLAUDE_SELECTORS)
+      .catch(() => ({ found: false, clicked: false }));
+
+    if (!result.found) return false;
+    if (!result.clicked && typeof page.keyboard?.press === "function") {
+      await page.keyboard.press("Escape").catch(() => {});
+    }
+    if (typeof page.waitForTimeout === "function") {
+      await page.waitForTimeout(150).catch(() => {});
+    }
+    return true;
+  }
+
   protected override async navigate(
     page: Page,
     options: ClaudeBrowserRunOptions,
@@ -253,6 +357,8 @@ export class ClaudeBrowserWorker extends BaseWebBrowserWorker<
     const measure = <T>(field: string, operation: () => Promise<T>): Promise<T> =>
       metrics ? metrics.measure(field, operation) : operation();
     this.assertNotAuthRedirect(page.url());
+    await this.assertNotAtUsageLimit(page);
+    await this.dismissBlockingDialogs(page, options.signal).catch(() => false);
     await measure("composerReadyMs", () =>
       this.waitForVisibleComposer(page, 20_000, options.signal),
     );
@@ -292,6 +398,7 @@ export class ClaudeBrowserWorker extends BaseWebBrowserWorker<
           `[claude-worker] Không thể đồng bộ Effort '${target.effort}' cho model '${target.modelLabel}' (giữ best-effort).`,
         );
       }
+      await this.assertNotAtUsageLimit(page);
     }
   }
 
@@ -443,16 +550,29 @@ export class ClaudeBrowserWorker extends BaseWebBrowserWorker<
           const dismissBtn = dialog.querySelector<HTMLElement>(
             selectors.blockingDialogDismissButton,
           );
-          if (dismissBtn) {
-            const btnRect = dismissBtn.getBoundingClientRect();
-            const btnStyle = getComputedStyle(dismissBtn);
+          const fallbackTextBtn =
+            dismissBtn ??
+            Array.from(dialog.querySelectorAll<HTMLElement>("button")).find(
+              (btn) => {
+                const text = (btn.innerText || btn.textContent || "")
+                  .replace(/\s+/g, " ")
+                  .trim();
+                return /^(?:not now|dismiss|close|maybe later|no thanks|để sau|không phải bây giờ|đóng)$/i.test(
+                  text,
+                );
+              },
+            ) ??
+            null;
+          if (fallbackTextBtn) {
+            const btnRect = fallbackTextBtn.getBoundingClientRect();
+            const btnStyle = getComputedStyle(fallbackTextBtn);
             if (
               btnRect.width > 0 &&
               btnRect.height > 0 &&
               btnStyle.display !== "none" &&
               btnStyle.visibility !== "hidden"
             ) {
-              dismissBtn.click();
+              fallbackTextBtn.click();
               return { obstructed: true, clickedDismiss: true };
             }
           }
@@ -488,6 +608,7 @@ export class ClaudeBrowserWorker extends BaseWebBrowserWorker<
       return await userLocator.count().catch(() => fallback);
     };
     const initialUserCount = await readUserMessageCount(0);
+    await this.assertNotAtUsageLimit(page);
     let clickAttempted = false;
     let firstClickAt: number | undefined;
     let enterFallbackTried = false;
@@ -717,6 +838,7 @@ export class ClaudeBrowserWorker extends BaseWebBrowserWorker<
       await page.waitForTimeout(150);
     }
 
+    await this.assertNotAtUsageLimit(page);
     const errorMessage = `[claude-worker] Không thể xác nhận prompt đã được gửi trong 15 giây (clickAttempted=${clickAttempted}, clickOutcome=${clickOutcome}, trialFailures=${trialFailures}, composerLength=${lastComposerLength ?? "unreadable"}, domBusy=${lastDomBusy}, inFlight=${this.hasInFlightGeneration(page)}${lastErrorDetail ? `, detail=${lastErrorDetail}` : ""}).`;
     if (!clickAttempted && lastDomBusy) {
       throw new BrowserComposerBusyError(errorMessage);

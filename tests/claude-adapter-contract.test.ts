@@ -11,6 +11,7 @@ import {
   ClaudeDomObserver,
   claudeConversationKey,
   createClaudeAdapter,
+  detectClaudeUsageLimitError,
   isClaudeAuthUrl,
   isClaudeGenerationRequest,
   normalizeClaudeConversationId,
@@ -24,6 +25,9 @@ import { BrowserComposerBusyError } from "../src/adapters/web/browser";
 import type { WebProviderDefinition } from "../src/adapters/web/definition";
 import { WebTurnEngine } from "../src/adapters/web/engine";
 import type { CodexParsedRequest } from "../src/types";
+import { adapterFailureFromMessage, isInsufficientQuotaMessage } from "../src/lib/errors";
+import { classifyRuntimeDiagnosticError } from "../src/adapters/web/diagnostics/runtime-error-classifier";
+import { parseQuotaResetDelayMs } from "../src/limits/profile-cooldown-store";
 
 function makeParsedRequest(
   overrides: Partial<CodexParsedRequest> = {},
@@ -871,5 +875,99 @@ describe("ClaudeAdapter contract, URL helpers, discovery & response selection", 
     } finally {
       Date.now = realNow;
     }
+  });
+
+  test("detectClaudeUsageLimitError, ClaudeBrowserWorker.assertNotAtUsageLimit, phân loại 429 & parse mốc giờ until", async () => {
+    expect(
+      detectClaudeUsageLimitError("You are out of free messages until 4:00 PM"),
+    ).toBe("You are out of free messages until 4:00 PM");
+    expect(
+      detectClaudeUsageLimitError("Bạn đã hết lượt nhắn tin đến 16:00"),
+    ).toBe("Bạn đã hết lượt nhắn tin đến 16:00");
+    expect(
+      detectClaudeUsageLimitError("Upgrade to Pro", { forceUsageLimit: true }),
+    ).toBe("Upgrade to Pro (usage limit)");
+    expect(detectClaudeUsageLimitError("Normal banner text")).toBe("");
+
+    const errMsg = "[Claude Web Error] You are out of free messages until 4:00 PM";
+    expect(isInsufficientQuotaMessage(errMsg)).toBe(true);
+    const failure = adapterFailureFromMessage(errMsg);
+    expect(failure.httpStatus).toBe(429);
+    expect(failure.error.type).toBe("insufficient_quota");
+    expect(failure.error.code).toBe("insufficient_quota");
+
+    const diag = classifyRuntimeDiagnosticError(new Error(errMsg));
+    expect(diag?.category).toBe("quota");
+    expect(diag?.errorCode).toBe("INSUFFICIENT_QUOTA");
+
+    // Parse mốc giờ `until 4:00 PM` và `đến 16:00`
+    const now = new Date(2026, 11, 18, 14, 0, 0, 0).getTime(); // 14:00
+    expect(
+      parseQuotaResetDelayMs("You are out of free messages until 4:00 PM", 0, now),
+    ).toBe(2 * 60 * 60 * 1000);
+    expect(
+      parseQuotaResetDelayMs(
+        "[Claude Web Error] You are out of free messages until 4:00 PM Upgrade",
+        0,
+        now,
+      ),
+    ).toBe(2 * 60 * 60 * 1000);
+    expect(
+      parseQuotaResetDelayMs(
+        "Upgrade to keep chatting You hit your 5-hour message limit. It resets at 4:00 PM, or you can upgrade for higher limits.",
+        0,
+        now,
+      ),
+    ).toBe(2 * 60 * 60 * 1000);
+    expect(
+      detectClaudeUsageLimitError(
+        "Upgrade to keep chatting You hit your 5-hour message limit. It resets at 4:00 PM",
+      ),
+    ).toContain("5-hour message limit");
+    expect(
+      parseQuotaResetDelayMs("Bạn đã hết tin nhắn đến 16:00", 0, now),
+    ).toBe(2 * 60 * 60 * 1000);
+
+    // ClaudeBrowserWorker.assertNotAtUsageLimit chặn sớm khi thấy banner [data-composer-send-blocked]
+    // và tự động đóng popup Upgrade nếu đang mở
+    const worker = new ClaudeBrowserWorker();
+    let evaluateCalls = 0;
+    let escapePressed = false;
+    const fakePage = {
+      evaluate: async () => {
+        evaluateCalls += 1;
+        if (evaluateCalls === 1) {
+          return {
+            text: "You are out of free messages until 4:00 PM",
+            isHardLimit: true as const,
+          };
+        }
+        return { found: true, clicked: false };
+      },
+      keyboard: {
+        press: async (key: string) => {
+          if (key === "Escape") escapePressed = true;
+        },
+      },
+      waitForTimeout: async () => {},
+    } as unknown as Page;
+
+    await expect(worker.assertNotAtUsageLimit(fakePage)).rejects.toThrow(
+      /\[Claude Web Error\] You are out of free messages until 4:00 PM/,
+    );
+    expect(evaluateCalls).toBe(2);
+    expect(escapePressed).toBe(true);
+
+    // dismissBlockingDialogs click nút "Not now" khi có modal Upgrade to keep chatting
+    let dismissedByClick = false;
+    const fakeModalPage = {
+      evaluate: async () => {
+        dismissedByClick = true;
+        return { found: true, clicked: true };
+      },
+      waitForTimeout: async () => {},
+    } as unknown as Page;
+    expect(await worker.dismissBlockingDialogs(fakeModalPage)).toBe(true);
+    expect(dismissedByClick).toBe(true);
   });
 });
