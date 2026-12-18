@@ -2219,43 +2219,6 @@ describe("GeminiBrowserWorker, DomObserver & ClipboardSalvage", () => {
       );
       const copiedFooter = await salvage.extractCopiedResponse(fakePage, baseline);
       expect(copiedFooter).toBe("````markdown\n<webResponse>FOOTER_OK</webResponse>\n````");
-
-      // Final Answer tự nhiên gồm văn bản giải thích + 1 codeblock thường (không chứa <webResponse>):
-      // singleCodeBlockText phải là null và GeminiClipboardSalvage phải bấm footerCopyBtn, không bấm codeCopyBtn.
-      const naturalResp = new MiniEl("section", {
-        attrs: { "data-test-id": "model-response", "data-turn-status": "settled" },
-        children: [
-          new MiniEl("div", {
-            attrs: { "data-model-response-turn-id": "r_natural" },
-            children: [
-              new MiniEl("p", { text: "Giải thích nhanh cấu hình:" }),
-              new MiniEl("div", {
-                attrs: { "data-testid": "code-block" },
-                children: [
-                  new MiniEl("div", {
-                    children: [new MiniEl("span", { text: "TypeScript" }), codeCopyBtn],
-                  }),
-                  new MiniEl("pre", {
-                    children: [new MiniEl("code", { text: "const x = 1;" })],
-                  }),
-                ],
-              }),
-            ],
-          }),
-          new MiniEl("div", {
-            attrs: { "data-testid": "chat-response-action-bar" },
-            children: [footerCopyBtn],
-          }),
-        ],
-      });
-      newResp.remove();
-      root.children.push(naturalResp);
-      naturalResp.parentElement = root;
-
-      const naturalStatus = await observer.captureStatus(fakePage, baseline);
-      expect(naturalStatus.singleCodeBlockText).toBeNull();
-      const copiedNatural = await salvage.extractCopiedResponse(fakePage, baseline);
-      expect(copiedNatural).toBe("````markdown\n<webResponse>FOOTER_OK</webResponse>\n````");
     } finally {
       g.document = prevDoc;
       g.window = prevWin;

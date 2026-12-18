@@ -171,10 +171,8 @@ export class DuckAiClipboardSalvage {
 
           const preBlocks = Array.from(clone.querySelectorAll<HTMLElement>("pre"));
           let singleCodeBlockLang: string | null = null;
-          let singlePreText = "";
           if (preBlocks.length === 1) {
             const singlePre = preBlocks[0]!;
-            singlePreText = (singlePre.textContent || "").trim();
             const streamdownBlock = singlePre.closest<HTMLElement>(
               '[data-streamdown="code-block"]',
             );
@@ -189,16 +187,12 @@ export class DuckAiClipboardSalvage {
             pre.remove();
           }
           const outsideText = (clone.textContent || "").trim();
-          const isTransportBlock =
-            /^<webResponse\b/i.test(singlePreText) ||
-            (singleCodeBlockLang !== null && /^<?webResponse>?$/i.test(singleCodeBlockLang));
 
           return {
             marked: true,
-            singleCodeBlockOnly:
-              preBlocks.length === 1 && outsideText.length === 0 && isTransportBlock,
+            singleCodeBlockOnly: preBlocks.length === 1 && outsideText.length === 0,
             singleCodeBlockLang:
-              preBlocks.length === 1 && outsideText.length === 0 && isTransportBlock
+              preBlocks.length === 1 && outsideText.length === 0
                 ? singleCodeBlockLang
                 : null,
           };

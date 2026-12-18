@@ -93,38 +93,17 @@ export class GeminiClipboardSalvage {
             }
           }
           if (!latestResp) {
-            return { marked: false, singleTransportBlock: false };
+            return { marked: false, singleCodeBlock: false };
           }
 
           latestResp.setAttribute("data-codex-gemini-target", token);
           const panel = getAnswerPanel(latestResp);
-          const clone = panel.cloneNode(true) as HTMLElement;
-          for (const noise of clone.querySelectorAll(
-            'button, [role="status"], .sr-only, .code-block-decoration',
-          )) {
-            noise.remove();
-          }
           const codeBlocks = Array.from(
-            clone.querySelectorAll<HTMLElement>(selectors.codeBlock),
+            panel.querySelectorAll<HTMLElement>(selectors.codeBlock),
           ).filter((el) => !el.parentElement?.closest('code-block, div[data-testid="code-block"]'));
-          let singleTransportBlock = false;
-          if (codeBlocks.length === 1) {
-            const block = codeBlocks[0]!;
-            const codeEl =
-              block.querySelector("pre code") ||
-              block.querySelector("code") ||
-              block.querySelector("pre") ||
-              block;
-            const codeText = (codeEl.textContent || "").trim();
-            block.remove();
-            const outsideText = (clone.textContent || "").trim();
-            singleTransportBlock =
-              !outsideText &&
-              /^(?:markdown\s+)?<webResponse\b[\s\S]*<\/webResponse>$/i.test(codeText);
-          }
           return {
             marked: true,
-            singleTransportBlock,
+            singleCodeBlock: codeBlocks.length === 1,
           };
         },
         {
@@ -151,17 +130,14 @@ export class GeminiClipboardSalvage {
       let usedCodeCopy = false;
       let copyButton = undefined;
       if (
-        markInfo.singleTransportBlock &&
+        markInfo.singleCodeBlock &&
         (await codeCopyBtn.isVisible().catch(() => false))
       ) {
         copyButton = codeCopyBtn;
         usedCodeCopy = true;
       } else if (await footerCopyBtn.isVisible().catch(() => false)) {
         copyButton = footerCopyBtn;
-      } else if (
-        markInfo.singleTransportBlock &&
-        (await codeCopyBtn.isVisible().catch(() => false))
-      ) {
+      } else if (await codeCopyBtn.isVisible().catch(() => false)) {
         copyButton = codeCopyBtn;
         usedCodeCopy = true;
       }

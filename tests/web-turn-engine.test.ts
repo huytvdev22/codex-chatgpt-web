@@ -138,7 +138,7 @@ describe("WebTurnEngine & WebProviderAdapter Contract Tests", () => {
         executeTurn: async () => {
           attempts += 1;
           if (attempts === 1) {
-            return { rawResponse: '<tool_call>{"name":"exec_command","arguments":{"cmd":"pwd"}}</tool_call>' };
+            return { rawResponse: "Phản hồi thiếu thẻ webResponse" };
           }
           return {
             rawResponse: [
@@ -1123,7 +1123,7 @@ describe("WebTurnEngine & WebProviderAdapter Contract Tests", () => {
           });
           if (attempt === 0) {
             return {
-              rawResponse: '<tool_call>{"name":"exec_command","arguments":{"cmd":"ls"}}</tool_call>',
+              rawResponse: "Phản hồi lỗi format ở attempt 0",
               conversationId: "conv-created-on-attempt-0",
             };
           }
@@ -2205,7 +2205,7 @@ describe("WebTurnEngine & WebProviderAdapter Contract Tests", () => {
           }
           if (formatCall === 2) {
             // Lỗi format để kích hoạt format-retry ngay sau lượt recovery
-            return { rawResponse: '<tool_call>{"name":"exec_command","arguments":{"cmd":"pwd"}}</tool_call>' };
+            return { rawResponse: "plain text missing fence" };
           }
           return {
             rawResponse: "````markdown\n<webResponse>\nFixed format\n</webResponse>\n````",

@@ -382,7 +382,7 @@ describe("ResponseParseDiagnostics & ResponseParseLogStore", () => {
     expect(warnRec!.resultKind).toBe("warning");
 
     // Parse record mặc định vẫn gắn category = "parse"
-    const parseRec = diagnostics.parseStrict('<tool_call>{"name":"exec_command","arguments":{"cmd":"ls"}}</tool_call>', {
+    const parseRec = diagnostics.parseStrict("plain text without fence", {
       providerId: "chatgpt",
       traceId: "trace-parse-default",
       source: "dom",

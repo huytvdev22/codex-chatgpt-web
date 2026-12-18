@@ -24,9 +24,8 @@ export function buildUnifiedToolProtocol(
   return `Lưu ý:
 Mình dùng một script cầu nối cục bộ để thực thi các khối lệnh bạn gửi. Khi cần đọc, kiểm tra mã nguồn, chạy lệnh hoặc sửa file, hãy gửi ngay khối \`<tool_call>\` hoặc \`<custom_tool_call name="apply_patch">\` đúng định dạng bên dưới để script chạy và gửi lại kết quả cho bạn (không giới hạn số lượt). Đừng yêu cầu mình tải file lên hoặc tự chạy lệnh, và đừng nói rằng bạn không truy cập được máy: hãy dùng cầu nối theo giao thức này.
 
-Quy ước định dạng đầu ra:
-- **Khi cần gọi lệnh / đọc file / sửa file (Action Turn):** BẮT BUỘC đặt trọn trong đúng 1 codeblock Markdown chứa đúng 1 cặp \`<webResponse>...</webResponse>\` (thẻ mở/đóng trên dòng riêng). Chỉ đặt các khối \`<tool_call>\` (vd: \`<tool_call>{"name":"exec_command","arguments":{"cmd":"..."}}</tool_call>\`, nên đặt nhiều \`<tool_call>\` song song khi chỉ đọc/kiểm tra) hoặc \`<custom_tool_call name="apply_patch">\` bên trong \`<webResponse>...</webResponse>\`. Không viết lời dẫn, báo cáo từng phần hay thẻ \`<thought>\`/\`<thinking>\` ở lượt gửi lệnh; chỉ viết báo cáo đầy đủ ở lượt trả lời cuối cùng.
-- **Khi đã xong hoặc chỉ hỏi đáp/giải thích bình thường (Final Answer):** viết trực tiếp bằng **Markdown tự nhiên** (KHÔNG cần bọc \`<webResponse>\`; nhắc tới file/dòng code thì ghi đường dẫn tương đối như \`src/app.ts:25\` hoặc [src/app.ts:25](src/app.ts#L25)).
+Mọi câu trả lời phải nằm trong đúng 1 codeblock Markdown, bên trong có đúng 1 cặp \`<webResponse>...</webResponse>\` với thẻ mở/đóng trên dòng riêng. Sau khi nhận kết quả lệnh, tiếp tục gọi lệnh nếu cần; khi đủ thông tin thì viết câu trả lời Markdown trong \`<webResponse>\` (nhắc tới file/dòng code thì gắn link tương đối như [app.ts — dòng 25](src/app.ts#L25)).
+- Chỉ đặt các khối \`<tool_call>\` (nên đặt nhiều \`<tool_call>\` song song khi chỉ đọc/kiểm tra) hoặc \`<custom_tool_call name="apply_patch">\` bên trong \`<webResponse>...</webResponse>\`. Không viết lời dẫn, báo cáo từng phần hay thẻ \`<thought>\`/\`<thinking>\` ở lượt gửi lệnh; chỉ viết báo cáo đầy đủ ở lượt trả lời cuối cùng.
 - Với tác vụ nhiều bước, bạn nên đặt 1 khối \`<step_note>\` siêu ngắn (tối đa 4 dòng gạch đầu dòng: \`Mục tiêu\`, \`Tiến độ\`, \`Bước trước\`, \`Bước này\`; mỗi ý <= 1 dòng ngắn) ngay trên \`<tool_call>\` để giữ mạch khi chạy dài; script sẽ tự ẩn khối này khỏi khung chat.
 - Khi tạo/sửa file: luôn dùng \`<custom_tool_call name="apply_patch">\` (mỗi lượt ĐÚNG 1 file, không dùng shell \`cat\`/\`echo\`/heredoc để ghi file; gộp các chỗ sửa gần nhau vào 1 hunk \`@@\` khớp 100% thụt lề gốc; file mới dùng \`*** Add File:\` kèm dấu \`+\` ở từng dòng):
   \`\`\`\`markdown
@@ -96,12 +95,12 @@ Bản kế hoạch bạn vừa lên rất chi tiết và hợp lý, mình duyệ
    - Khảo sát mã nguồn: Bạn chủ động lựa chọn công cụ đọc file hoặc lệnh kiểm tra phù hợp theo tư duy kỹ thuật của mình, tránh các thư mục nặng như node_modules.
 2. Sau khi file được tạo/sửa xong và nhận kết quả tool_result, bạn tiếp tục các bước kế tiếp hoặc chạy test/lệnh (exec_command, ví dụ npm run typecheck hoặc npx tsc --noEmit) để kiểm tra tính đúng đắn trước khi chốt xong.
 3. Không xuất lại thẻ <proposed_plan> nữa vì kế hoạch đã được duyệt.
-4. Khi giải thích mã nguồn hoặc nhắc đến tệp tin nào, bạn nhớ ghi đường dẫn tương đối như \`src/app.ts:25\` hoặc link [src/app.ts:25](src/app.ts#L25) (file ở thư mục gốc: [index.html](index.html), hoặc [tên_file — dòng N](đường_dẫn_tương_đối#LN)) nha.`;
+4. Khi giải thích mã nguồn hoặc nhắc đến tệp tin nào, bạn nhớ dùng Markdown link tương đối: [tên_file](đường_dẫn_tương_đối) (Ví dụ: [index.html](index.html)) hoặc [tên_file — dòng N](đường_dẫn_tương_đối#LN) nha.`;
 
 /**
  * Lời nhắc thực thi công cụ trong quá trình trao đổi để AI tập trung vào kết quả <tool_result>
  */
-export const TOOL_REMINDER_PROMPT = `Kết quả chạy lệnh lượt trước (mã thoát \`0\` hoặc output trống = thành công). Tiếp tục gọi lệnh (sửa file mỗi lượt 1 file; có thể kèm \`<step_note>\` ngắn khi chạy nhiều bước) hoặc tổng kết Markdown (kèm tham chiếu \`đường_dẫn:dòng\` hoặc [tên_file](đường_dẫn)) nếu đã xong.`;
+export const TOOL_REMINDER_PROMPT = `Kết quả chạy lệnh lượt trước (mã thoát \`0\` hoặc output trống = thành công). Tiếp tục gọi lệnh (sửa file mỗi lượt 1 file; có thể kèm \`<step_note>\` ngắn khi chạy nhiều bước) hoặc tổng kết Markdown (kèm link [tên_file](đường_dẫn)) nếu đã xong.`;
 
 const SHELL_RESULT_TOOL_NAMES = new Set([
   "exec_command",
@@ -157,12 +156,12 @@ export function buildToolReminderPrompt(options?: {
 
   if (hasShellResult) {
     const patchNote = includePatchRule ? "sửa file mỗi lượt 1 file; " : "";
-    return `Kết quả chạy lệnh lượt trước (mã thoát \`0\` hoặc output trống = thành công). Tiếp tục gọi lệnh (${patchNote}có thể kèm \`<step_note>\` ngắn khi chạy nhiều bước) hoặc tổng kết Markdown (kèm tham chiếu \`đường_dẫn:dòng\` hoặc [tên_file](đường_dẫn)) nếu đã xong.`;
+    return `Kết quả chạy lệnh lượt trước (mã thoát \`0\` hoặc output trống = thành công). Tiếp tục gọi lệnh (${patchNote}có thể kèm \`<step_note>\` ngắn khi chạy nhiều bước) hoặc tổng kết Markdown (kèm link [tên_file](đường_dẫn)) nếu đã xong.`;
   }
 
   if (hasCodingResult) {
     const patchNote = includePatchRule ? "sửa file mỗi lượt 1 file; " : "";
-    return `Kết quả thao tác lượt trước. Tiếp tục gọi lệnh (${patchNote}có thể kèm \`<step_note>\` ngắn khi chạy nhiều bước) hoặc tổng kết Markdown (kèm tham chiếu \`đường_dẫn:dòng\` hoặc [tên_file](đường_dẫn)) nếu đã xong.`;
+    return `Kết quả thao tác lượt trước. Tiếp tục gọi lệnh (${patchNote}có thể kèm \`<step_note>\` ngắn khi chạy nhiều bước) hoặc tổng kết Markdown (kèm link [tên_file](đường_dẫn)) nếu đã xong.`;
   }
 
   return `Kết quả công cụ lượt trước. Tiếp tục gọi lệnh (có thể kèm \`<step_note>\` ngắn khi chạy nhiều bước) hoặc tổng kết Markdown nếu đã xong.`;
@@ -197,7 +196,7 @@ Bạn quan sát trực tiếp hình ảnh đính kèm để phân tích giao di�
  */
 export function buildShortOutputFormatAnchor(): string {
   return `---
-Nhắc nhanh: gọi lệnh/sửa file thì BẮT BUỘC bọc trong 1 codeblock chứa đúng 1 \`<webResponse>...</webResponse>\` (thẻ trên dòng riêng, chỉ đặt \`<tool_call>\` hoặc \`<custom_tool_call name="apply_patch">\`, không lời dẫn dài); xong hết thì trả lời trực tiếp bằng Markdown tự nhiên.`;
+Nhắc nhanh: bọc toàn bộ trong 1 codeblock chứa đúng 1 \`<webResponse>...</webResponse>\` (thẻ trên dòng riêng); gọi lệnh thì xuất thẳng \`<tool_call>\` hoặc \`<custom_tool_call name="apply_patch">\` không lời dẫn, xong hết thì viết Markdown.`;
 }
 
 export const SHORT_OUTPUT_FORMAT_ANCHOR = buildShortOutputFormatAnchor();
@@ -207,7 +206,7 @@ export const SHORT_OUTPUT_FORMAT_ANCHOR = buildShortOutputFormatAnchor();
  * hướng dẫn chatbot web xuất thẳng `<tool_call>` thay vì bị kích hoạt phản xạ từ chối.
  */
 export const FIRST_HANDSHAKE_ACTION_ANCHOR =
-  `(Bước thực hiện ở lượt này: khi cần đọc file, xem thư mục hoặc chạy lệnh trên máy mình, hãy bọc trong 1 codeblock \`<webResponse>...</webResponse>\` chứa thẳng khối \`<tool_call>{"name":"exec_command","arguments":{"cmd":"..."}}</tool_call>\` hoặc \`<custom_tool_call name="apply_patch">\` để ứng dụng trên máy mình thực thi trực tiếp và gửi lại \`<tool_result>\`; nếu chỉ hỏi đáp thông thường thì trả lời thẳng bằng Markdown tự nhiên.)`;
+  `(Bước thực hiện ở lượt này: bọc toàn bộ trong 1 codeblock \`<webResponse>...</webResponse>\`; khi cần đọc file, xem thư mục hoặc chạy lệnh trên máy mình, hãy xuất thẳng khối \`<tool_call>{"name":"exec_command","arguments":{"cmd":"..."}}</tool_call>\` hoặc \`<custom_tool_call name="apply_patch">\` để ứng dụng trên máy mình thực thi trực tiếp và gửi lại \`<tool_result>\` ở lượt tiếp theo.)`;
 
 export function buildShortOutputFormatPlanAnchor(): string {
   return `---
@@ -219,7 +218,7 @@ export const SHORT_OUTPUT_FORMAT_PLAN_ANCHOR = buildShortOutputFormatPlanAnchor(
 /**
  * Lời nhắc khi đang tiếp tục các bước kế tiếp của một kế hoạch đã được duyệt (Turn 4+)
  */
-export const IMPLEMENT_PLAN_CONTINUATION_PROMPT = `Kết quả bước vừa rồi đã đính kèm bên dưới (mã thoát \`0\` hoặc output trống = thành công). Bạn cập nhật ngắn \`<step_note>\` (Mục tiêu / Tiến độ / Bước trước / Bước này) rồi tiếp tục bước kế tiếp của kế hoạch (mỗi lượt tối đa 1 file qua \`apply_patch\`, hoặc chạy check bằng \`exec_command\`), xong hết thì tổng kết kèm tham chiếu \`đường_dẫn:dòng\` hoặc [tên_file](đường_dẫn).`;
+export const IMPLEMENT_PLAN_CONTINUATION_PROMPT = `Kết quả bước vừa rồi đã đính kèm bên dưới (mã thoát \`0\` hoặc output trống = thành công). Bạn cập nhật ngắn \`<step_note>\` (Mục tiêu / Tiến độ / Bước trước / Bước này) rồi tiếp tục bước kế tiếp của kế hoạch (mỗi lượt tối đa 1 file qua \`apply_patch\`, hoặc chạy check bằng \`exec_command\`), xong hết thì tổng kết kèm link [tên_file](đường_dẫn).`;
 
 /**
  * Lời báo khi công cụ hoặc câu lệnh kiểm thử trên máy bị lỗi (giữ giọng mình – bạn chủ động đi tiếp).
@@ -302,7 +301,10 @@ export function buildRepeatedFailedToolRecoveryPrompt(options: {
 
 ${specificAction}
 
-Nếu gọi lại công cụ thì bọc trong 1 khối codeblock chứa \`<webResponse>...</webResponse>\`; còn nếu báo cáo khó khăn/kết luận cuối cùng thì trả lời trực tiếp bằng Markdown tự nhiên.
+Vui lòng trả lời lại ngay theo đúng khung sau trong 1 khối codeblock:
+<webResponse>
+... gọi tool kiểm tra/đọc lại file hoặc patch đã sửa mới (KHÔNG lặp lại tham số cũ), HOẶC kết luận Markdown ...
+</webResponse>
 `;
 }
 
@@ -374,7 +376,7 @@ export function formatUserInputAnswers(rawOutput: string): string {
  */
 export function buildPureConversationAnchor(): string {
   return `---
-Nhắc nhanh: hỏi đáp/giải thích thường cứ trả lời trực tiếp bằng Markdown tự nhiên. Cần chạy lệnh/sửa file thì đừng bảo mình tự chạy — BẮT BUỘC bọc trong 1 codeblock chứa đúng 1 \`<webResponse>...</webResponse>\` (thẻ trên dòng riêng) chứa \`<tool_call>\` hoặc \`<custom_tool_call name="apply_patch">\`, không lời dẫn dài.`;
+Nhắc nhanh: bọc toàn bộ trong 1 codeblock chứa đúng 1 \`<webResponse>...</webResponse>\` (thẻ trên dòng riêng). Cần chạy lệnh/sửa file thì đừng bảo mình tự chạy — xuất thẳng \`<tool_call>\` hoặc \`<custom_tool_call name="apply_patch">\` không lời dẫn; xong hết thì viết Markdown.`;
 }
 
 export const PURE_CONVERSATION_ANCHOR = buildPureConversationAnchor();
@@ -437,17 +439,6 @@ ${serializedSchema}
 \`\`\``;
 }
 
-/** Tạo follow-up nhắc model nối tiếp xuất lệnh cầu nối khi bị soft access refusal. */
-export function buildSoftAccessRefusalRetryPrompt(): string {
-  return `Bạn ơi, bạn không cần tự có quyền đọc file hay chạy lệnh đâu — ứng dụng cầu nối trên máy mình sẽ chạy hộ và gửi kết quả lại cho bạn (không tìm từ web hay đoán dữ liệu cũ nhé). Bạn chỉ cần gửi ngay khối lệnh sau trong 1 codeblock markdown là máy mình thực thi luôn:
-
-\`\`\`markdown
-<webResponse>
-<tool_call>{"name":"exec_command","arguments":{"cmd":"<lệnh đọc/kiểm tra cần chạy>"}}</tool_call>
-</webResponse>
-\`\`\``;
-}
-
 /** Tạo follow-up yêu cầu AI phát lại cùng nội dung theo đúng chuẩn format webResponse, tuyệt đối không tiếp tục tác vụ. */
 export function buildFormatRetryPrompt(options: FormatRetryOptions): string {
   if (options.code === "CANNED_REFUSAL") {
@@ -456,10 +447,10 @@ export function buildFormatRetryPrompt(options: FormatRetryOptions): string {
     }
 
     if ((options.attempt ?? 0) >= 1) {
-      return `Mình chỉ cần bạn phân tích phần mã nguồn và thông tin dự án mình vừa gửi ở trên rồi gửi bước tiếp theo (gọi lệnh trong 1 codeblock chứa \`<webResponse>...</webResponse>\` hoặc kết luận trực tiếp bằng Markdown tự nhiên) nhé.`;
+      return `Mình chỉ cần bạn phân tích phần mã nguồn và thông tin dự án mình vừa gửi ở trên rồi gửi bước tiếp theo trong 1 codeblock markdown chứa cặp thẻ \`<webResponse>...</webResponse>\` nhé.`;
     }
 
-    return `Bạn tiếp tục xem phần dữ liệu mã nguồn mình vừa gửi ở trên rồi gửi bước tiếp theo (gọi lệnh trong 1 codeblock chứa \`<webResponse>...</webResponse>\` hoặc kết luận trực tiếp bằng Markdown tự nhiên) nhé.`;
+    return `Bạn tiếp tục xem phần dữ liệu mã nguồn mình vừa gửi ở trên rồi gửi bước tiếp theo trong 1 codeblock markdown chứa cặp thẻ \`<webResponse>...</webResponse>\` nhé.`;
   }
 
   if (options.code === "INVALID_JSON_SCHEMA_OUTPUT" && options.outputFormat) {
@@ -473,10 +464,10 @@ export function buildFormatRetryPrompt(options: FormatRetryOptions): string {
     return `Bạn ơi, công cụ bạn vừa yêu cầu gọi không tồn tại hoặc không được Codex IDE hỗ trợ ở phiên làm việc này (chưa có công cụ nào được chạy cả):
 - Điểm bị vấp: [${options.code}] ${options.message}
 
-Bạn vui lòng chỉ dùng đúng tên mẫu lệnh trong danh sách script máy mình hỗ trợ (hoặc gọi \`tools.describe\` / \`skills.describe\` / \`tool_search\` nếu cần tra danh sách, xem tham số hay mở khóa). Không gọi tên lệnh không tồn tại; nếu gọi lệnh hãy gửi lại trong 1 codeblock theo format dưới, còn nếu kết luận cuối cùng thì trả lời trực tiếp bằng Markdown tự nhiên:
+Bạn vui lòng chỉ dùng đúng tên mẫu lệnh trong danh sách script máy mình hỗ trợ (hoặc gọi \`tools.describe\` / \`skills.describe\` / \`tool_search\` nếu cần tra danh sách, xem tham số hay mở khóa). Không gọi tên lệnh không tồn tại, rồi gửi lại theo đúng response sau nhé, nhớ trả lời vào codeblock nhé:
 
 <webResponse>
-... chỉ đặt các khối <tool_call> / <custom_tool_call name="apply_patch"> hoàn chỉnh (không kèm lời dẫn dài, không kèm <thought>) ...
+... chỉ đặt các khối <tool_call> / <custom_tool_call name="apply_patch"> hoàn chỉnh (không kèm lời dẫn, không kèm <thought>), HOẶC nội dung câu trả lời dạng Markdown cuối cùng ...
 </webResponse>
 `;
   }
@@ -486,10 +477,10 @@ Bạn vui lòng chỉ dùng đúng tên mẫu lệnh trong danh sách script má
 - Điểm bị vấp: [${options.code}] ${options.message}
 
 Lệnh đọc nhiều file bằng wildcard (ví dụ \`Get-Content *.ts\`, \`cat *.ts\`) không được phép.
-Hãy liệt kê đường dẫn file cụ thể, hoặc dùng công cụ semantic phù hợp nếu công cụ đó có trong inventory hiện tại; nếu gọi lệnh hãy gửi lại trong 1 codeblock theo format dưới, còn nếu kết luận cuối cùng thì trả lời trực tiếp bằng Markdown tự nhiên:
+Hãy liệt kê đường dẫn file cụ thể, hoặc dùng công cụ semantic phù hợp nếu công cụ đó có trong inventory hiện tại; sau đó gửi lại theo đúng response sau và cho vào codeblock nhé:
 
 <webResponse>
-... chỉ đặt các khối <tool_call> / <custom_tool_call name="apply_patch"> hoàn chỉnh (không kèm lời dẫn dài, không kèm <thought>) ...
+... chỉ đặt các khối <tool_call> / <custom_tool_call name="apply_patch"> hoàn chỉnh (không kèm lời dẫn, không kèm <thought>), HOẶC nội dung câu trả lời Markdown cuối cùng ...
 </webResponse>
 `;
   }
@@ -498,10 +489,10 @@ Hãy liệt kê đường dẫn file cụ thể, hoặc dùng công cụ semanti
     return `Kế hoạch đã được duyệt và tụi mình đang triển khai ở chế độ Default Mode (không phải Plan Mode):
 - Điểm bị vấp: [${options.code}] ${options.message}
 
-Tuyệt đối không xuất lại cặp thẻ \`<proposed_plan>...</proposed_plan>\` nữa. Hãy gọi thẳng \`<custom_tool_call name="apply_patch">\` / \`<tool_call>\` bọc trong 1 codeblock \`<webResponse>...</webResponse>\` để thực hiện bước tiếp theo, hoặc viết câu trả lời cuối cùng (không kèm \`<proposed_plan>\`) trực tiếp bằng Markdown tự nhiên:
+Tuyệt đối không xuất lại cặp thẻ \`<proposed_plan>...</proposed_plan>\` nữa. Hãy gọi thẳng \`<custom_tool_call name="apply_patch">\` / \`<tool_call>\` để thực hiện bước tiếp theo, hoặc viết câu trả lời cuối cùng (không kèm \`<proposed_plan>\`) trong codeblock theo format sau:
 
 <webResponse>
-... chỉ đặt các khối <tool_call> / <custom_tool_call name="apply_patch"> hoàn chỉnh ...
+... chỉ đặt các khối <tool_call> / <custom_tool_call name="apply_patch"> hoàn chỉnh, HOẶC nội dung câu trả lời Markdown cuối cùng ...
 </webResponse>
 `;
   }
@@ -524,11 +515,11 @@ Bạn giúp mình chia nhỏ \`apply_patch\` thành các hunk ngắn hơn (hoặ
   return `Bạn ơi, tin nhắn vừa rồi bạn gửi hơi lệch quy ước định dạng một chút nên script cầu nối trên máy mình chưa bóc tách để chạy lệnh được (chưa có công cụ nào được chạy ở lượt vừa rồi cả).
 - Điểm bị vấp: [${options.code}] ${options.message}
 
-Nếu cần chạy lệnh/sửa file, bạn giúp mình gửi lại vào 1 codeblock \`\`\`markdown với format bên dưới để script mình đọc lại nhé (còn nếu chỉ là câu trả lời/kết luận cuối cùng không kèm thẻ lệnh thì bạn trả lời trực tiếp bằng Markdown tự nhiên luôn nha):
+Bạn giúp mình gửi lại đúng nội dung bạn vừa định làm ở lượt trước vào codeblock với format này để script mình đọc lại nhé:
 
 
 <webResponse>
-... chỉ đặt các khối lệnh cần chạy hoàn chỉnh ...
+... chỉ đặt các khối lệnh cần chạy hoàn chỉnh hoặc nội dung câu trả lời Markdown cuối cùng ...
 </webResponse>
 `;
 }

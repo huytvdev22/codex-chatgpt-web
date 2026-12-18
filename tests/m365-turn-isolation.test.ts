@@ -546,39 +546,4 @@ describe("M365 multi-turn DOM & cache isolation", () => {
       detectM365MessageQuotaError("You've used your daily chat limit. Please try again tomorrow."),
     ).toBe("You've used your daily chat limit. Please try again tomorrow.");
   });
-
-  test("M365DomObserver tắt fastPathRawText cho Final Answer tự nhiên có văn bản giải thích + codeblock thường", async () => {
-    const harness = createDomHarness();
-    cleanups.push(harness.restore);
-
-    const observer = new M365DomObserver();
-    const baseline = await observer.captureBaseline(harness.page);
-
-    const intro = new FakeElement("p", { text: "Giải thích cấu hình:" });
-    const codeBlock = new FakeElement("div", {
-      className: "scriptor-component-code-block",
-      children: [
-        new FakeElement("div", {
-          attrs: { "data-virtualized-code-find-root": "true" },
-          text: "const x = 1;",
-        }),
-      ],
-    });
-    const reply = new FakeElement("div", {
-      className: "fai-CopilotMessage__content",
-      children: [intro, codeBlock],
-    });
-    const msg = new FakeElement("div", {
-      className: "fai-CopilotMessage",
-      attrs: { "data-content": "ai-message" },
-      children: [reply],
-    });
-    harness.body.appendChild(msg);
-
-    const status = await observer.captureStatus(harness.page, baseline);
-    expect(status.fastPathRawText).toBeNull();
-    expect(status.blocks.length).toBeGreaterThanOrEqual(2);
-    expect(status.blocks.some((b) => b.text.includes("Giải thích cấu hình:"))).toBe(true);
-    expect(status.blocks.some((b) => b.text.includes("const x = 1;"))).toBe(true);
-  });
 });

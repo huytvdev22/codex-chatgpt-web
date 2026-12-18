@@ -99,7 +99,7 @@ describe("TurnTraceRecorder", () => {
           callCount += 1;
           if (callCount === 1) {
             return {
-              rawResponse: '<tool_call>{"name":"exec_command","arguments":{"cmd":"git status"}}</tool_call>',
+              rawResponse: "Xin lỗi, mình trả lời sai format không có thẻ webResponse.",
               conversationId: "conv-web-1",
             };
           }

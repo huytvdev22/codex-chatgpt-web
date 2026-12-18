@@ -1,9 +1,5 @@
 import TurndownService from "turndown";
 import { gfm } from "turndown-plugin-gfm";
-import {
-  isLikelyInlineFilePath,
-  sanitizeWebMangledFileLinks,
-} from "./file-link-normalizer";
 
 const turndown = new TurndownService({
   headingStyle: "atx",
@@ -137,7 +133,16 @@ function inlineFilePath(node: Node): string | undefined {
   }
 
   const path = node.textContent ?? "";
-  return isLikelyInlineFilePath(path) ? path : undefined;
+  if (path !== path.trim() || /[\s`<>()[\]]/.test(path)) return undefined;
+  if (/^[a-z][a-z\d+.-]*:\/\//i.test(path)) return undefined;
+
+  const withoutLocation = path.replace(/:\d+(?::\d+)?$/, "");
+  const separator = Math.max(withoutLocation.lastIndexOf("/"), withoutLocation.lastIndexOf("\\"));
+  if (separator < 0) return undefined;
+
+  const basename = withoutLocation.slice(separator + 1);
+  if (!/\.[a-z\d][a-z\d._-]*$/i.test(basename)) return undefined;
+  return path;
 }
 
 function preserveObsidianWikiLinks(markdown: string): string {
@@ -206,9 +211,7 @@ function linkObsidianWikiLinks(markdown: string): string {
 
 export function htmlToMarkdown(html: string): string {
   if (!html.trim()) return "";
-  return sanitizeWebMangledFileLinks(
-    linkObsidianWikiLinks(preserveObsidianWikiLinks(turndown.turndown(html))),
-  ).trim();
+  return linkObsidianWikiLinks(preserveObsidianWikiLinks(turndown.turndown(html))).trim();
 }
 
 /** @deprecated Dùng htmlToMarkdown từ layer dùng chung. */

@@ -45,7 +45,6 @@ import { CodexPayloadNormalizer, CodexRawPayload } from "./normalization";
 import {
   buildFormatRetryPrompt,
   buildRepeatedFailedToolRecoveryPrompt,
-  buildSoftAccessRefusalRetryPrompt,
   isApplyPatchVerificationError,
   isImplementingPlanRequest,
   isStructuredJsonOutputTurn,
@@ -53,7 +52,6 @@ import {
   mcpToolCatalogRenderer,
   SHORT_OUTPUT_FORMAT_ANCHOR,
 } from "./prompt";
-import { isWebSoftAccessRefusal } from "./protocol/canned-refusal-detector";
 import {
   hasStandaloneProposedPlanTag,
   parseStrictWebResponse,
@@ -838,7 +836,6 @@ export class WebTurnEngine {
         for (let describeRound = 0; ; describeRound += 1) {
           let pendingDescribeCalls: StrictWebToolCall[] | undefined;
           let pendingExternalCallsCount = 0;
-          let lastCannedRefusalWasSoftAccess = false;
 
           protocolResult = await runWebProtocolRetry({
             initialPrompt: roundPrompt,
@@ -863,8 +860,7 @@ export class WebTurnEngine {
                   (isFirstExternalAttempt && forceReloadThisAttempt) ||
                   (isRetry &&
                     previousErrorCode === "CANNED_REFUSAL" &&
-                    this.definition.policies?.reloadConversationOnCannedRefusal === true &&
-                    !lastCannedRefusalWasSoftAccess);
+                    this.definition.policies?.reloadConversationOnCannedRefusal === true);
                 const effectiveIsNewConversation = isFirstExternalAttempt
                   ? isNewConversation
                   : false;
@@ -1149,9 +1145,6 @@ export class WebTurnEngine {
             },
             onProtocolError: result => {
               lastProtocolError = { code: result.code, message: result.message };
-              lastCannedRefusalWasSoftAccess =
-                result.code === "CANNED_REFUSAL" &&
-                isWebSoftAccessRefusal(result.rawResponse);
               console.warn(
                 `[${this.definition.logPrefix}] [Format Error] Lỗi giao thức (${result.code}): ${result.message}`,
               );
@@ -1159,8 +1152,7 @@ export class WebTurnEngine {
             beforeRetry: async (result, context) => {
               if (
                 result.code === "CANNED_REFUSAL" &&
-                this.definition.policies?.reloadConversationOnCannedRefusal === true &&
-                !isWebSoftAccessRefusal(result.rawResponse)
+                this.definition.policies?.reloadConversationOnCannedRefusal === true
               ) {
                 const [minMs, maxMs] =
                   this.definition.policies.cannedRefusalReloadDelayMs ??
@@ -1181,19 +1173,14 @@ export class WebTurnEngine {
               }
             },
             resolveRetryPrompt: (result, context) => {
-              if (result.code === "CANNED_REFUSAL") {
-                if (!structuredOutputFormat && isWebSoftAccessRefusal(result.rawResponse)) {
-                  console.warn(
-                    `[${this.definition.logPrefix}] Phát hiện soft access refusal ở attempt ${context.attempt + 1} — nhắc nối trực tiếp xuất <webResponse><tool_call>.`,
-                  );
-                  return buildSoftAccessRefusalRetryPrompt();
-                }
-                if (this.definition.policies?.reloadConversationOnCannedRefusal === true) {
-                  console.warn(
-                    `[${this.definition.logPrefix}] Phát hiện CANNED_REFUSAL ở attempt ${context.attempt + 1} — reload sạch hội thoại và gửi lại nguyên văn prompt gốc.`,
-                  );
-                  return roundPrompt;
-                }
+              if (
+                result.code === "CANNED_REFUSAL" &&
+                this.definition.policies?.reloadConversationOnCannedRefusal === true
+              ) {
+                console.warn(
+                  `[${this.definition.logPrefix}] Phát hiện CANNED_REFUSAL ở attempt ${context.attempt + 1} — reload sạch hội thoại và gửi lại nguyên văn prompt gốc.`,
+                );
+                return roundPrompt;
               }
               if (structuredOutputFormat) return undefined;
               if (

@@ -604,6 +604,24 @@ export class M365DomObserver {
         return { lang, codeText };
       });
 
+      let fastPathRawText: string | null = null;
+      if (codeData.length === 1) {
+        fastPathRawText = codeData[0].codeText;
+      } else if (codeData.length > 1) {
+        const mdBlock = codeData.find(
+          b =>
+            b.lang === "markdown" ||
+            b.lang === "md" ||
+            b.lang === "plain" ||
+            !b.lang,
+        );
+        fastPathRawText = mdBlock
+          ? mdBlock.codeText
+          : codeData.reduce((prev, curr) =>
+              curr.codeText.length > prev.codeText.length ? curr : prev,
+            ).codeText;
+      }
+
       const clone = contentEl.cloneNode(true) as HTMLElement;
       const allClonedCodeElements = Array.from(
         clone.querySelectorAll(codeBlockQuery),
@@ -676,26 +694,6 @@ export class M365DomObserver {
             }
           }
         });
-      }
-
-      // Chỉ bật fastPathRawText khi toàn bộ tin nhắn là single transport block
-      // (không có chữ tự nhiên bên ngoài và chứa thẻ giao thức thực thi).
-      const isTransportPayload = (text: string): boolean =>
-        /<(?:web|m365)Response\b|<tool_call\b|<custom_tool_call\b|\*{3}\s*Begin Patch/i.test(
-          text,
-        );
-      const outsideClone = clone.cloneNode(true) as HTMLElement;
-      outsideClone.querySelectorAll("pre").forEach(el => el.remove());
-      const outsideText = (outsideClone.textContent || "").trim();
-
-      let fastPathRawText: string | null = null;
-      if (!outsideText && codeData.length === 1 && isTransportPayload(codeData[0].codeText)) {
-        fastPathRawText = codeData[0].codeText;
-      } else if (!outsideText && codeData.length > 1) {
-        const transportBlock = codeData.find(b => isTransportPayload(b.codeText));
-        if (transportBlock) {
-          fastPathRawText = transportBlock.codeText;
-        }
       }
 
       const blockTags = new Set([

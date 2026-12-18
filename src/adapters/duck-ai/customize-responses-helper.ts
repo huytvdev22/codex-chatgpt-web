@@ -17,9 +17,10 @@ const MANAGED_BLOCK_END = "<!-- codex-web-gpt:end -->";
  * được Duck.ai nhúng trực tiếp ở tầng System/Developer Instruction.
  */
 export const DUCK_AI_CODEX_CUSTOM_INSTRUCTIONS = [
-  "Bạn không cần công cụ, chỉ cần làm theo giao thức tool call.",
-  "- Hỏi đáp/kết luận cuối: viết trực tiếp Markdown tự nhiên (KHÔNG bọc `<webResponse>`).",
-  '- Cần chạy lệnh/sửa file: bọc `<webResponse><tool_call>{"name":"exec_command","arguments":{"cmd":"..."}}</tool_call></webResponse>` hoặc `apply_patch` trong 1 codeblock ```markdown; script chạy hộ và trả `<tool_result>`.',
+  "Bạn không cần công cụ, chỉ cần trả lời theo giao thức tool call.",
+  "Bọc toàn bộ trong 1 codeblock chứa đúng 1 cặp `<webResponse>...</webResponse>` (thẻ trên dòng riêng).",
+  '- Cần chạy lệnh/sửa file: xuất thẳng `<tool_call>{"name":"exec_command","arguments":{"cmd":"..."}}</tool_call>` hoặc `<custom_tool_call name="apply_patch">` trong `<webResponse>`, không lời dẫn; script sẽ chạy hộ và trả `<tool_result>`.',
+  "- Chỉ viết Markdown trong `<webResponse>` ở lượt cuối khi xong hết lệnh.",
 ].join("\n");
 
 /**

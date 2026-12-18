@@ -205,8 +205,6 @@ export class ConversationScenarioBuilder {
 
         if (input.isPlanMode) {
           sections.push(SHORT_OUTPUT_FORMAT_PLAN_ANCHOR);
-        } else if (projectContext.length > 0 && input.actionContractText) {
-          sections.push(SHORT_OUTPUT_FORMAT_ANCHOR);
         }
         break;
       }

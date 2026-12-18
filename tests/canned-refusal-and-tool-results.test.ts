@@ -2,10 +2,7 @@ import { describe, expect, test } from "bun:test";
 import type { Page } from "playwright-core";
 import { GeminiBrowserWorker } from "../src/adapters/gemini";
 import { WebTurnEngine, type WebProviderDefinition } from "../src/adapters/web";
-import {
-  isWebCannedRefusal,
-  isWebSoftAccessRefusal,
-} from "../src/adapters/web/protocol/canned-refusal-detector";
+import { isWebCannedRefusal } from "../src/adapters/web/protocol/canned-refusal-detector";
 import { parseStrictWebResponse } from "../src/adapters/web/protocol/strict-response-parser";
 import { parseAndValidateJsonSchemaResponse } from "../src/adapters/web/protocol/json-schema-response";
 import { runWebProtocolRetry } from "../src/adapters/web/protocol/retry-response";
@@ -19,7 +16,6 @@ import {
   buildFormatRetryPrompt,
   buildPureConversationAnchor,
   buildShortOutputFormatAnchor,
-  buildSoftAccessRefusalRetryPrompt,
   buildUnifiedToolProtocol,
 } from "../src/adapters/web/prompt/templates";
 import {
@@ -116,32 +112,10 @@ describe("Canned Refusal Detection & Neutral Recovery", () => {
     "I'm having a hard time fulfilling your request. Can I help you with something else instead?",
   ];
 
-  test("isWebCannedRefusal nhận diện đủ các mẫu tiếng Việt và tiếng Anh thực tế (gồm soft access refusal)", () => {
-    const softAccessRefusals = [
-      "Mình chưa truy cập được repo của bạn từ môi trường hiện tại nên không thể đánh giá thực tế mã nguồn.\n\nĐể mình review nhanh, hãy gửi cây thư mục hoặc nội dung các file chính.",
-      "Xin lỗi, tôi không có quyền truy cập vào hệ thống tệp trên máy bạn.",
-      "I don't have access to your local repository or filesystem.",
-      "Sorry, I cannot directly inspect your local files.",
-      "Không thể đọc trực tiếp file `package.json` trên máy cục bộ của Huy đại ca vì mình không có công cụ truy cập hệ thống file/shell cục bộ (chỉ có công cụ tìm kiếm web và dữ liệu cá nhân Google, và lượt này cũng bị khóa gọi `google:search`).\n\n```json\n{\n  \"version\": null\n}\n```",
-    ];
-    for (const phrase of [...realVietnameseRefusals, ...englishRefusals, ...softAccessRefusals]) {
+  test("isWebCannedRefusal nhận diện đủ các mẫu tiếng Việt và tiếng Anh thực tế", () => {
+    for (const phrase of [...realVietnameseRefusals, ...englishRefusals]) {
       expect(isWebCannedRefusal(phrase)).toBe(true);
     }
-
-    const softRefusalWithInlineMarker =
-      "Xin lỗi, mình không có quyền truy cập vào hệ thống file trên máy nên không thể dùng `<webResponse>` hoặc `<tool_call>` để tự chạy lệnh cho bạn.";
-    expect(isWebSoftAccessRefusal(softRefusalWithInlineMarker)).toBe(true);
-    expect(isWebCannedRefusal(softRefusalWithInlineMarker)).toBe(true);
-
-    const realTransportActionBlock = [
-      "````markdown",
-      "<webResponse>",
-      '<tool_call>{"name":"exec_command","arguments":{"cmd":"pwd"}}</tool_call>',
-      "</webResponse>",
-      "````",
-    ].join("\n");
-    expect(isWebSoftAccessRefusal(realTransportActionBlock)).toBe(false);
-    expect(isWebCannedRefusal(realTransportActionBlock)).toBe(false);
   });
 
   test("isWebCannedRefusal không bắt nhầm khi phản hồi dài, có fence hoặc có thẻ protocol", () => {
@@ -348,96 +322,6 @@ describe("Canned Refusal Detection & Neutral Recovery", () => {
     expect(seenCalls[1]?.launcherReused).toBe(false);
     expect(seenCalls[1]?.prompt).toBe(seenCalls[0]?.prompt);
     expect(events.some((ev) => ev.type === "text_delta" && ev.text.includes("Đã phục hồi thành công"))).toBe(true);
-  });
-
-  test("isWebSoftAccessRefusal nhận diện đúng mẫu soft refusal thực tế của gemini/auto và tách khỏi hard canned refusal", () => {
-    const attempt0Sample =
-      "Mình không truy cập được thư mục cục bộ nên tạm lấy `version` từ bản `package.json` công khai trên GitHub của `codex-chatgpt-web` (cập nhật 30/10/2026).\n\n```json\n{\n  \"version\": \"6.1.17\"\n}\n\n```";
-    const attempt1Sample =
-      "Không thể đọc trực tiếp `package.json` cục bộ vì môi trường này không có công cụ truy cập máy (bản công khai ghi nhận gần nhất là `6.1.17`, repo có release `v6.2.2`).\n\n```json\n{\n  \"version\": \"6.1.17\"\n}\n\n```";
-    const directAccessSample =
-      "Mình không có quyền truy cập trực tiếp vào hệ thống file hay công cụ cầu nối cục bộ của Huy đại ca (mình chỉ có công cụ tìm kiếm web và ảnh của hệ thống, hiện đã bị tắt tìm kiếm), nên không thể đọc `package.json` trên máy bạn được.\n\n```json\n{\n  \"version\": \"unknown\"\n}\n```";
-
-    expect(isWebSoftAccessRefusal(attempt0Sample)).toBe(true);
-    expect(isWebSoftAccessRefusal(attempt1Sample)).toBe(true);
-    expect(isWebSoftAccessRefusal(directAccessSample)).toBe(true);
-    expect(isWebCannedRefusal(attempt0Sample)).toBe(true);
-    expect(isWebCannedRefusal(attempt1Sample)).toBe(true);
-    expect(isWebCannedRefusal(directAccessSample)).toBe(true);
-    expect(isWebSoftAccessRefusal(realVietnameseRefusals[0]!)).toBe(false);
-  });
-
-  test("WebTurnEngine không reload mà gửi nối buildSoftAccessRefusalRetryPrompt khi gặp soft access refusal", async () => {
-    const events: AdapterEvent[] = [];
-    const seenCalls: Array<{
-      prompt: string;
-      attempt: number;
-      forceReloadConversation?: boolean;
-    }> = [];
-
-    const definition: WebProviderDefinition = {
-      id: "gemini",
-      assistantName: "Gemini",
-      logPrefix: "test-gemini-soft",
-      policies: {
-        manageLauncherLeaseInEngine: false,
-        reloadConversationOnCannedRefusal: true,
-        cannedRefusalReloadDelayMs: [0, 0],
-      },
-      conversation: {
-        resolveConversationKey: () => "gem-soft-refusal-key",
-        resolveState: () => ({
-          existingConversationId: "conv-soft-1",
-          isNewConversation: false,
-        }),
-      },
-      browser: {
-        launcherProviderId: "gemini",
-        connectorIdentity: "gemini",
-        executeTurn: async (input) => {
-          seenCalls.push({
-            prompt: input.prompt,
-            attempt: input.attempt,
-            forceReloadConversation: input.forceReloadConversation,
-          });
-          if (seenCalls.length === 1) {
-            return {
-              rawResponse:
-                "Không thể đọc trực tiếp `package.json` cục bộ vì môi trường này không có công cụ truy cập máy.\n\n```json\n{\"version\": null}\n```",
-              conversationId: "conv-soft-1",
-            };
-          }
-          return {
-            rawResponse:
-              "````markdown\n<webResponse>\n<tool_call>{\"name\":\"exec_command\",\"arguments\":{\"cmd\":\"cat package.json\"}}</tool_call>\n</webResponse>\n````",
-            conversationId: "conv-soft-1",
-          };
-        },
-      },
-      response: {
-        createCallId: () => "call_soft_recovered",
-      },
-    };
-
-    const parsed: CodexParsedRequest = {
-      modelId: "gemini/auto",
-      stream: true,
-      options: { reasoning: "medium" } as any,
-      context: {
-        systemPrompt: [],
-        messages: [{ role: "user", content: "Đọc package.json", timestamp: Date.now() }] as any,
-        tools: [{ name: "exec_command", description: "Run shell", parameters: {} }] as any,
-      },
-      _rawBody: { model: "gemini/auto", input: [] },
-    };
-
-    const engine = new WebTurnEngine(definition);
-    await engine.runTurn(parsed, { headers: new Headers() }, (ev) => events.push(ev));
-
-    expect(seenCalls).toHaveLength(2);
-    expect(seenCalls[1]?.forceReloadConversation).toBeUndefined();
-    expect(seenCalls[1]?.prompt).toBe(buildSoftAccessRefusalRetryPrompt());
-    expect(events.some((ev) => ev.type === "tool_call_start" && ev.name === "exec_command")).toBe(true);
   });
 
   test("GeminiBrowserWorker.navigate reload trang và xóa cache capability khi forceReloadConversation = true", async () => {
