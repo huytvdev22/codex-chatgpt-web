@@ -57,10 +57,13 @@ const { createResponseParseStore } = require("./infra/response-parse-store.cjs")
 const { MAX_BROWSER_TABS } = require("./browser/turn-tab-manager.cjs");
 const { createModelsStore } = require("./infra/models-store.cjs");
 const { createLimitsStore } = require("./infra/limits-store.cjs");
+const { createAssistantConfigStore } = require("./infra/assistant-config-store.cjs");
+const { createCodexTelegramMcpStore } = require("./infra/codex-telegram-mcp-store.cjs");
 const { embeddedRuntimeInvocation, runtimeBundlePaths } = require("./runtime/runtime-command.cjs");
 const { RuntimeHost } = require("./runtime/runtime-host.cjs");
 const { ensurePackagedRuntime, waitForPackagedRuntimeSource } = require("./runtime/runtime-install.cjs");
 const { RuntimeSupervisor } = require("./runtime/runtime-supervisor.cjs");
+const { AssistantSupervisor } = require("./runtime/assistant-supervisor.cjs");
 
 const isDev = Boolean(process.env.VITE_DEV_SERVER_URL);
 const SOURCE_ROOT = path.resolve(__dirname, "../..");
@@ -109,6 +112,8 @@ let finishRuntimeStartup;
 const runtimeStartup = new Promise(resolve => { finishRuntimeStartup = resolve; });
 let browserControl = null;
 let runtimeSupervisor = null;
+let assistantSupervisor = null;
+let assistantConfigStore = null;
 let trayController = null;
 let catalogMonitor = null;
 let authRefreshScheduler = null;
@@ -298,6 +303,7 @@ async function requestQuit() {
     if (activeOperation) {
       throw new Error(`Wait for ${activeOperation} to finish before quitting Codex Hub`);
     }
+    await assistantSupervisor?.shutdown({ timeoutMs: 3000 }).catch(() => {});
     await runtimeSupervisor?.shutdown({ cancelActiveTurns: true, force: true });
     catalogMonitor?.stop();
     authRefreshScheduler?.stop?.();
@@ -551,6 +557,21 @@ async function start() {
     () => runtimeHost?.runtimeConfigSnapshot?.()?.config ?? null,
     () => browserHost?.listProviders?.() ?? [],
   );
+  assistantConfigStore = createAssistantConfigStore({
+    dataDir: LAUNCHER_PROFILE.assistantDataDir,
+    workspaceDir: LAUNCHER_PROFILE.assistantWorkspaceDir,
+    coreHome: CORE_HOME,
+    gatewayUrlProvider: () => {
+      const cfg = runtimeHost?.runtimeConfigSnapshot?.()?.config;
+      if (cfg && Number.isInteger(cfg.port) && cfg.port > 0) {
+        return `http://${cfg.host || "127.0.0.1"}:${cfg.port}`;
+      }
+      return "http://127.0.0.1:17841";
+    },
+  });
+  const codexTelegramMcpStore = createCodexTelegramMcpStore({
+    codexConfigPath: path.join(LAUNCHER_PROFILE.codexHome, "config.toml"),
+  });
 
   let limitsWatchDebounce = null;
   let limitsWatcher = null;
@@ -606,6 +627,9 @@ async function start() {
       () => runtimeHost?.runtimeConfigSnapshot?.()?.config ?? null,
     ),
     limitsStore,
+    assistantConfigStore,
+    codexTelegramMcpStore,
+    getAssistantSupervisor: () => assistantSupervisor,
     syncFailoverSettings,
     syncAudioMute: (muted) => audioMuteController.setMuted(muted),
     launcherProfile: LAUNCHER_PROFILE,
@@ -696,6 +720,25 @@ async function start() {
     launcherProfile: LAUNCHER_PROFILE.kind,
     publishOperation,
     supervisor: runtimeSupervisor,
+  });
+  assistantSupervisor = new AssistantSupervisor({
+    app,
+    logger,
+    sourceRoot: SOURCE_ROOT,
+    runtimeRootProvider,
+    launcherProfile: LAUNCHER_PROFILE.kind,
+    coreHome: CORE_HOME,
+    launcherUserData,
+    configStore: assistantConfigStore,
+    codexTelegramMcpStore,
+    gatewayUrlProvider: () => {
+      const cfg = runtimeHost?.runtimeConfigSnapshot?.()?.config;
+      if (cfg && Number.isInteger(cfg.port) && cfg.port > 0) {
+        return `http://${cfg.host || "127.0.0.1"}:${cfg.port}`;
+      }
+      return "http://127.0.0.1:17841";
+    },
+    onStateChanged: (assistantState) => send("launcher:assistant-state", assistantState),
   });
   const legacyChromeTempRoot = path.join(launcherUserData, "chrome-login-tmp");
   try {
@@ -1037,6 +1080,17 @@ async function start() {
     send("launcher:state-changed", state);
     publishOperation({ name: "runtime-start", status: "failed", message });
   }).finally(finishRuntimeStartup);
+
+  if (!launcherSmokeTest && !IS_DEV_PROFILE) {
+    void runtimeStartup.then(() => {
+      if (quitting || !assistantConfigStore?.shouldAutoStart?.()) return;
+      void assistantSupervisor?.start?.().catch((error) => {
+        logger.warn("assistant.autostart_failed", {
+          message: error instanceof Error ? error.message : String(error),
+        });
+      });
+    });
+  }
 
   app.on("before-quit", (event) => {
     authRefreshScheduler?.stop?.();

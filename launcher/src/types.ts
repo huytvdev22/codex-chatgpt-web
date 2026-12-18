@@ -2,7 +2,7 @@ import languages from "../electron/languages.json";
 
 export type Language = keyof typeof languages;
 export type LauncherProfile = "production" | "development";
-export type Surface = "browser" | "setup" | "models" | "settings" | "personalization" | "skills" | "mcp" | "usage" | "performance" | "response-parser";
+export type Surface = "browser" | "setup" | "models" | "settings" | "personalization" | "skills" | "mcp" | "assistant" | "usage" | "performance" | "response-parser";
 
 export type DiagnosticsEventCategory = "parse" | "browser" | "quota" | "loop_guard" | "bridge";
 export type DiagnosticsSeverity = "info" | "warn" | "error";
@@ -808,6 +808,223 @@ export interface LauncherSnapshot {
   updaterSettings?: UpdaterSettings | null;
 }
 
+export interface AssistantCodexBinaryInfo {
+  found: boolean;
+  path: string | null;
+  version: string | null;
+  source: "configured" | "path" | "discovered" | "missing";
+  error?: string | null;
+}
+
+export interface AssistantMcpServerEntry {
+  id: string;
+  name: string;
+  description: string;
+  enabled: boolean;
+  preset: boolean;
+  command: string;
+  args: string[];
+  env?: Record<string, string>;
+}
+
+export interface AssistantPublicSettings {
+  version: 1;
+  telegram: {
+    hasBotToken: boolean;
+    botTokenMasked: string;
+    botUsername: string;
+    allowedChatId: string;
+    allowedUserId: string;
+    maxReplayAgeSec: number;
+  };
+  gateway: {
+    baseUrl: string;
+    allowM365Copilot: boolean;
+    defaultModel: string;
+    reasoningEffort: "low" | "medium" | "high";
+    healthPollIntervalSec: number;
+    limitWarnThresholdPercent: number;
+  };
+  security: {
+    allowedRoots: string[];
+    autoApproveMcpServers: string[];
+  };
+  mcp: {
+    servers: AssistantMcpServerEntry[];
+  };
+  skills: {
+    inheritHostCodexSkills: boolean;
+    inheritedHostSkillNames: string[];
+    disabledSkills: string[];
+    extraDirs: string[];
+  };
+  codex: {
+    binaryPath: string;
+  };
+  launcher: {
+    autoStart: boolean;
+  };
+}
+
+export interface AssistantSettingsPatch {
+  telegram?: Partial<Omit<AssistantPublicSettings["telegram"], "hasBotToken" | "botTokenMasked">> & {
+    botToken?: string;
+    clearBotToken?: boolean;
+  };
+  gateway?: Partial<AssistantPublicSettings["gateway"]>;
+  security?: Partial<AssistantPublicSettings["security"]>;
+  mcp?: Partial<AssistantPublicSettings["mcp"]>;
+  skills?: Partial<AssistantPublicSettings["skills"]>;
+  codex?: Partial<AssistantPublicSettings["codex"]>;
+  launcher?: Partial<AssistantPublicSettings["launcher"]>;
+}
+
+export interface AssistantGatewayHealth {
+  checkedAt: string | null;
+  online: boolean;
+  version: string | null;
+  activeHttpTurns: number;
+  activeBrowserTurns: number;
+  error: string | null;
+  profileIssues: Array<{
+    providerId: string;
+    profileId: string;
+    profileName: string;
+    status: string;
+  }>;
+  limitWarnings: Array<{
+    providerId: string;
+    profileName: string;
+    usedPercent: number;
+  }>;
+}
+
+export interface AssistantCatalogModel {
+  slug: string;
+  displayName: string;
+  description: string;
+  provider: string;
+  isM365: boolean;
+  supportedReasoningLevels: Array<{
+    effort: "low" | "medium" | "high";
+    description: string;
+  }>;
+}
+
+export interface AssistantCodexMcpState {
+  enabled: boolean;
+  managed: boolean;
+  configPath: string;
+  configured: boolean;
+  defaultChatId: string | null;
+  allowedChatIds: string[];
+}
+
+export interface AssistantStateSnapshot {
+  status: "stopped" | "starting" | "running" | "stopping" | "error";
+  pid: number | null;
+  startedAt: string | null;
+  lastError: string | null;
+  isDevProfile: boolean;
+  paths: {
+    dataDir: string;
+    workspaceDir: string;
+    codexHomeDir: string;
+    assistantSkillsDir: string;
+    hostCodexSkillsDir: string;
+    memoryDir: string;
+  };
+  settings: AssistantPublicSettings;
+  codexBinary: AssistantCodexBinaryInfo;
+  daemon: {
+    pid: number | null;
+    uptimeSec: number;
+    workspaceDir: string;
+    assistantSkillsDir: string;
+    codexHomeDir: string;
+    controlUrl?: string;
+  };
+  telegram: {
+    state: string;
+    botUsername: string | null;
+    lastError: string | null;
+    offset: number;
+  };
+  codex: {
+    running: boolean;
+    initialized: boolean;
+    pid: number | null;
+    lastError: string | null;
+    commandPath?: string | null;
+  };
+  activeTurns: Array<{
+    threadKey: string;
+    turnId: string;
+    model: string;
+    startedAtMs: number;
+  }>;
+  pendingApprovals: number;
+  gateway: AssistantGatewayHealth;
+  models: AssistantCatalogModel[];
+  effectiveModel: string;
+  hardDenylist: string[];
+  codexMcp?: AssistantCodexMcpState | null;
+}
+
+export interface AssistantManagedSkill {
+  name: string;
+  description: string;
+  source: "workspace" | "extra" | "host";
+  sourceDir: string;
+  skillDir: string;
+  skillFilePath: string;
+  enabled: boolean;
+}
+
+export interface AssistantHostSkill {
+  name: string;
+  description: string;
+  skillDir: string;
+  skillFilePath: string;
+}
+
+export interface AssistantSkillsSnapshot {
+  ok: boolean;
+  workspaceSkillsDir: string;
+  hostCodexSkillsDir: string;
+  skills: AssistantManagedSkill[];
+  hostSkills: AssistantHostSkill[];
+}
+
+export interface AssistantMemoryFiles {
+  profile: string;
+  preferences: string;
+  notes: string;
+}
+
+export interface AssistantThreadRecord {
+  threadKey: string;
+  chatId: string;
+  topicId: number | null;
+  title: string;
+  codexThreadId: string | null;
+  threadToken: string;
+  modelOverride: string | null;
+  reasoningEffort: "low" | "medium" | "high" | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AssistantAuditEntry {
+  id: number;
+  kind: string;
+  threadKey: string | null;
+  actor: string;
+  summary: string;
+  detail: Record<string, unknown>;
+  createdAt: string;
+}
+
 export interface LauncherApi {
   snapshot(): Promise<LauncherSnapshot>;
   setLanguage(language: Language): Promise<LauncherState>;
@@ -924,6 +1141,35 @@ export interface LauncherApi {
   installUpdate(): Promise<UpdateInstallResult | boolean>;
   windowState(): Promise<{ fullScreen: boolean; maximized: boolean }>;
   windowControl(action: "close" | "minimize" | "zoom"): void;
+  getAssistantState(): Promise<AssistantStateSnapshot>;
+  startAssistant(): Promise<AssistantStateSnapshot>;
+  stopAssistant(): Promise<AssistantStateSnapshot>;
+  restartAssistant(): Promise<AssistantStateSnapshot>;
+  saveAssistantSettings(patch: AssistantSettingsPatch): Promise<AssistantPublicSettings>;
+  setAssistantCodexMcp(enabled: boolean): Promise<{ ok: boolean; codexMcp: AssistantCodexMcpState }>;
+  pairAssistantTelegram(botToken: string): Promise<{
+    ok: boolean;
+    pair: {
+      botUsername: string;
+      chatId: string;
+      userId: string;
+      label?: string;
+    };
+    settings: AssistantPublicSettings;
+  }>;
+  refreshAssistantGateway(): Promise<{ ok: boolean; gateway: AssistantGatewayHealth | null }>;
+  getAssistantSkills(): Promise<AssistantSkillsSnapshot>;
+  getAssistantMemory(): Promise<{ ok: boolean; memory: AssistantMemoryFiles }>;
+  saveAssistantMemory(
+    target: "profile" | "preferences" | "notes",
+    content: string,
+  ): Promise<{ ok: boolean; memory: AssistantMemoryFiles }>;
+  getAssistantThreads(): Promise<{ ok: boolean; threads: AssistantThreadRecord[] }>;
+  getAssistantAuditLogs(limit?: number): Promise<{ ok: boolean; logs: AssistantAuditEntry[] }>;
+  pickAssistantDirectory(): Promise<{ canceled: boolean; path: string | null }>;
+  pickAssistantCodexBinary(): Promise<{ canceled: boolean; path: string | null }>;
+  openAssistantPath(targetPath: string): Promise<{ ok: boolean; path: string }>;
+  onAssistantStateChanged(listener: (state: AssistantStateSnapshot) => void): () => void;
   onWindowStateChanged(listener: (state: { fullScreen: boolean; maximized: boolean }) => void): () => void;
   onConnectorNameChanged(listener: (connectorName: string) => void): () => void;
   onStateChanged(listener: (state: LauncherState) => void): () => void;

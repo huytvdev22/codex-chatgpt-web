@@ -214,6 +214,7 @@ describe("Canned Refusal Detection & Neutral Recovery", () => {
     expect(assistantRetry0).not.toContain("bộ lọc");
     expect(assistantRetry0).not.toContain("hiểu nhầm");
     expect(assistantRetry0).toContain("Markdown");
+    expect(assistantRetry0).toContain("<webResponse>...</webResponse>");
 
     const assistantRetry1 = buildAssistantFormatRetryPrompt({
       code: "CANNED_REFUSAL",
@@ -222,6 +223,7 @@ describe("Canned Refusal Detection & Neutral Recovery", () => {
     });
     expect(assistantRetry1).not.toContain("bộ lọc");
     expect(assistantRetry1).not.toContain("từ chối");
+    expect(assistantRetry1).toContain("<webResponse>...</webResponse>");
   });
 
   test("runWebProtocolRetry truyền đúng attempt cho buildFormatRetryPrompt qua từng lần thử", async () => {

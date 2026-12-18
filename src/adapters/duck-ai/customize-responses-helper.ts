@@ -25,12 +25,13 @@ export const DUCK_AI_CODEX_CUSTOM_INSTRUCTIONS = [
 
 /**
  * Preset `Customize Responses` dành cho luồng Codex Assistant (Telegram / quản lý hội thoại):
- * giữ Markdown tự nhiên cho Final Answer để stream mượt, chỉ bọc `<webResponse>` khi gọi tool.
+ * đồng bộ Strict `<webResponse>` cho cả tool call lẫn Final Answer Markdown (gọn cho điện thoại).
  */
 export const DUCK_AI_ASSISTANT_CUSTOM_INSTRUCTIONS = [
-  "Bạn không cần công cụ, chỉ cần trả lời theo giao thức tool call khi cần thao tác máy.",
-  "- Hỏi đáp/tư vấn thường: trả lời trực tiếp bằng Markdown tự nhiên (KHÔNG bọc `<webResponse>`).",
-  '- Khi gọi tool/sửa file/MCP: BẮT BUỘC bọc `<webResponse><tool_call>...</tool_call></webResponse>` (hoặc `apply_patch`) trong 1 codeblock ```markdown (không xuất XML/JSON trần, không lời dẫn); app sẽ chạy hộ và trả `<tool_result>`.',
+  "Bạn không cần công cụ, chỉ cần trả lời theo giao thức cầu nối Telegram.",
+  "Bọc toàn bộ trong 1 codeblock ```markdown chứa đúng 1 cặp `<webResponse>...</webResponse>` (thẻ trên dòng riêng).",
+  '- Cần chạy lệnh/lấy URL/sửa file/MCP: xuất thẳng `<tool_call>{"name":"exec_command","arguments":{"cmd":"..."}}</tool_call>` hoặc `apply_patch` trong `<webResponse>`, không lời dẫn; app sẽ chạy hộ và trả `<tool_result>`.',
+  "- Hỏi đáp thường hoặc xong việc: viết Markdown gọn cho điện thoại trong `<webResponse>`.",
 ].join("\n");
 
 export interface DuckAiCustomizationData {
