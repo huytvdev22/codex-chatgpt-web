@@ -58,6 +58,7 @@ const { MAX_BROWSER_TABS } = require("./browser/turn-tab-manager.cjs");
 const { createModelsStore } = require("./infra/models-store.cjs");
 const { createLimitsStore } = require("./infra/limits-store.cjs");
 const { createAssistantConfigStore } = require("./infra/assistant-config-store.cjs");
+const { createCodexTelegramMcpStore } = require("./infra/codex-telegram-mcp-store.cjs");
 const { embeddedRuntimeInvocation, runtimeBundlePaths } = require("./runtime/runtime-command.cjs");
 const { RuntimeHost } = require("./runtime/runtime-host.cjs");
 const { ensurePackagedRuntime, waitForPackagedRuntimeSource } = require("./runtime/runtime-install.cjs");
@@ -568,6 +569,9 @@ async function start() {
       return "http://127.0.0.1:17841";
     },
   });
+  const codexTelegramMcpStore = createCodexTelegramMcpStore({
+    codexConfigPath: path.join(LAUNCHER_PROFILE.codexHome, "config.toml"),
+  });
 
   let limitsWatchDebounce = null;
   let limitsWatcher = null;
@@ -624,6 +628,7 @@ async function start() {
     ),
     limitsStore,
     assistantConfigStore,
+    codexTelegramMcpStore,
     getAssistantSupervisor: () => assistantSupervisor,
     syncFailoverSettings,
     syncAudioMute: (muted) => audioMuteController.setMuted(muted),
@@ -725,6 +730,7 @@ async function start() {
     coreHome: CORE_HOME,
     launcherUserData,
     configStore: assistantConfigStore,
+    codexTelegramMcpStore,
     gatewayUrlProvider: () => {
       const cfg = runtimeHost?.runtimeConfigSnapshot?.()?.config;
       if (cfg && Number.isInteger(cfg.port) && cfg.port > 0) {

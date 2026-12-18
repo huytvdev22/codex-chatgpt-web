@@ -171,3 +171,73 @@ test("AssistantSupervisor sends string signals (SIGTERM -> SIGKILL) instead of i
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("AssistantSupervisor.cleanupStaleDaemons finds and kills orphan daemon matching --control-descriptor even without pid files", async () => {
+  const { spawn } = require("node:child_process");
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "codex-hub-assistant-orphan-"));
+  let orphanChild = null;
+  try {
+    const homeDir = path.join(root, "home");
+    const coreHome = path.join(homeDir, ".codex-chatgpt-web-dev");
+    const dataDir = path.join(coreHome, "assistant-data");
+    const workspaceDir = path.join(coreHome, "assistant-workspace");
+    const launcherUserData = path.join(coreHome, "launcher");
+    fs.mkdirSync(launcherUserData, { recursive: true });
+
+    const configStore = createAssistantConfigStore({ homeDir, dataDir, workspaceDir, coreHome });
+    const descriptorPath = path.join(launcherUserData, "assistant-control.json");
+    const otherDescriptorPath = path.join(root, "other-profile", "assistant-control.json");
+
+    // Spawn a real dummy process so processRunning + process.kill verify genuine termination.
+    orphanChild = spawn(process.execPath, ["-e", "setInterval(() => {}, 5000)"], {
+      detached: true,
+      stdio: "ignore",
+    });
+    const orphanPid = orphanChild.pid;
+    assert.ok(Number.isInteger(orphanPid) && orphanPid > 0);
+
+    const fakeOtherPid = orphanPid + 100000;
+    const supervisor = new AssistantSupervisor({
+      app: { isPackaged: false },
+      logger: { info() {}, warn() {}, error() {} },
+      sourceRoot: path.resolve(__dirname, "../.."),
+      runtimeRootProvider: () => null,
+      launcherProfile: "development",
+      coreHome,
+      launcherUserData,
+      configStore,
+      listProcessesImpl: () => [
+        `${orphanPid} bun run /repo/src/cli.ts assistant serve --control-descriptor ${descriptorPath}`,
+        `${fakeOtherPid} bun run /repo/src/cli.ts assistant serve --control-descriptor ${otherDescriptorPath}`,
+        `999991 bun run /repo/src/cli.ts serve`,
+      ].join("\n"),
+    });
+    supervisor.isAssistantServePid = (pid) => pid === orphanPid;
+
+    assert.deepEqual(supervisor.findOrphanAssistantPids(), [orphanPid]);
+    await supervisor.cleanupStaleDaemons();
+
+    // Give kernel a brief moment to reap the terminated process.
+    let stillAlive = true;
+    for (let i = 0; i < 20; i += 1) {
+      try {
+        process.kill(orphanPid, 0);
+        await new Promise((r) => setTimeout(r, 40));
+      } catch {
+        stillAlive = false;
+        break;
+      }
+    }
+    assert.equal(stillAlive, false, "Orphan daemon matching --control-descriptor must be killed");
+  } finally {
+    if (orphanChild?.pid) {
+      try {
+        process.kill(-orphanChild.pid, "SIGKILL");
+      } catch {}
+      try {
+        process.kill(orphanChild.pid, "SIGKILL");
+      } catch {}
+    }
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

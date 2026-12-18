@@ -94,6 +94,7 @@ contextBridge.exposeInMainWorld("codexWebLauncher", {
   stopAssistant: () => ipcRenderer.invoke("launcher:assistant-stop"),
   restartAssistant: () => ipcRenderer.invoke("launcher:assistant-restart"),
   saveAssistantSettings: (patch) => ipcRenderer.invoke("launcher:assistant-save-settings", patch),
+  setAssistantCodexMcp: (enabled) => ipcRenderer.invoke("launcher:assistant-set-codex-mcp", Boolean(enabled)),
   pairAssistantTelegram: (botToken) => ipcRenderer.invoke("launcher:assistant-pair-telegram", botToken),
   refreshAssistantGateway: () => ipcRenderer.invoke("launcher:assistant-refresh-gateway"),
   getAssistantSkills: () => ipcRenderer.invoke("launcher:assistant-get-skills"),

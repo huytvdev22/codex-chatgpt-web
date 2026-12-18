@@ -36,6 +36,8 @@ export function TelegramGatewayTab({
   const [pairing, setPairing] = useState(false);
   const [pairSecondsLeft, setPairSecondsLeft] = useState(0);
   const [pairNotice, setPairNotice] = useState<string | null>(null);
+  const [codexMcpBusy, setCodexMcpBusy] = useState(false);
+  const [codexMcpNotice, setCodexMcpNotice] = useState<string | null>(null);
 
   useEffect(() => {
     setAllowedChatId(state.settings.telegram.allowedChatId);
@@ -110,6 +112,28 @@ export function TelegramGatewayTab({
     const picked = await api.pickAssistantCodexBinary();
     if (!picked.canceled && picked.path) {
       setCodexBinaryPath(picked.path);
+    }
+  };
+
+  const codexMcp = state.codexMcp ?? null;
+  const codexMcpEnabled = codexMcp?.enabled === true;
+  const codexMcpConfigured = codexMcp?.configured === true;
+
+  const handleToggleCodexMcp = async () => {
+    const nextEnabled = !codexMcpEnabled;
+    setError(null);
+    setCodexMcpNotice(null);
+    setCodexMcpBusy(true);
+    try {
+      await api.setAssistantCodexMcp(nextEnabled);
+      setCodexMcpNotice(
+        "Updated ~/.codex/config.toml. Restart Codex Desktop or CLI once for changes to take effect.",
+      );
+      await onPaired();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setCodexMcpBusy(false);
     }
   };
 
@@ -194,6 +218,60 @@ export function TelegramGatewayTab({
           </button>
           {pairNotice ? <span className="assistant-inline-success">{pairNotice}</span> : null}
         </div>
+      </div>
+
+      <div className="assistant-card">
+        <div className="assistant-card-head">
+          <h3>
+            Codex Desktop / CLI Integration (<code>codex_telegram</code> MCP)
+          </h3>
+          <span className={`assistant-pill ${codexMcpEnabled ? "is-ok" : "is-muted"}`}>
+            {codexMcpEnabled ? "Enabled" : "Disabled"}
+          </span>
+        </div>
+        <p className="personalization-hint">
+          Allow Codex Desktop and CLI to send messages, screenshots, and files directly to your paired Telegram
+          chats. Reads your bot settings on demand without requiring the Telegram Assistant daemon to run, while
+          enforcing the Hard Denylist and Allowed Chat IDs.
+        </p>
+
+        <div className="setting-row assistant-setting-inline">
+          <div>
+            <strong>Expose Telegram MCP to Codex Desktop / CLI</strong>
+            <p>
+              {!codexMcpConfigured && !codexMcpEnabled
+                ? "Pair a Telegram bot and set an Allowed Chat ID above before enabling this MCP."
+                : "Writes a managed [mcp_servers.codex_telegram] block into ~/.codex/config.toml."}
+            </p>
+          </div>
+          <button
+            aria-checked={codexMcpEnabled}
+            className={`switch${codexMcpEnabled ? " is-on" : ""}`}
+            disabled={busy || pairing || codexMcpBusy || (!codexMcpEnabled && !codexMcpConfigured)}
+            onClick={() => void handleToggleCodexMcp()}
+            role="switch"
+            type="button"
+          >
+            <span />
+          </button>
+        </div>
+
+        <div className="assistant-kv-list">
+          <div>
+            <span>Default target chat</span>
+            <code>{codexMcp?.defaultChatId || "Not set"}</code>
+          </div>
+          <div>
+            <span>Exposed tools</span>
+            <code>telegram_send_message, telegram_send_photo, telegram_send_file</code>
+          </div>
+          <div>
+            <span>Config path</span>
+            <code>{codexMcp?.configPath || "~/.codex/config.toml"}</code>
+          </div>
+        </div>
+
+        {codexMcpNotice ? <p className="assistant-inline-success">{codexMcpNotice}</p> : null}
       </div>
 
       <div className="assistant-card">

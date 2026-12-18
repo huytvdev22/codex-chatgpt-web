@@ -8,6 +8,7 @@ const {
   terminateOwnedProcessTree,
 } = require("./process-tree.cjs");
 const { runtimeInvocation } = require("./runtime-command.cjs");
+const { parseAllowedChatIds } = require("../infra/codex-telegram-mcp-store.cjs");
 const { windowsTrustEnvironment } = require("../infra/windows-trust.cjs");
 
 const RESTART_WINDOW_MS = 60_000;
@@ -44,10 +45,12 @@ class AssistantSupervisor {
     coreHome,
     launcherUserData,
     configStore,
+    codexTelegramMcpStore = null,
     gatewayUrlProvider = () => "http://127.0.0.1:17841",
     onStateChanged = null,
     spawnImpl = spawn,
     fetchImpl = globalThis.fetch,
+    listProcessesImpl = null,
   }) {
     this.app = app;
     this.logger = logger;
@@ -57,10 +60,12 @@ class AssistantSupervisor {
     this.coreHome = coreHome;
     this.launcherUserData = launcherUserData;
     this.configStore = configStore;
+    this.codexTelegramMcpStore = codexTelegramMcpStore;
     this.gatewayUrlProvider = gatewayUrlProvider;
     this.onStateChanged = onStateChanged;
     this.spawnImpl = spawnImpl;
     this.fetchImpl = fetchImpl;
+    this.listProcessesImpl = listProcessesImpl;
 
     this.status = "stopped";
     this.child = null;
@@ -202,6 +207,39 @@ class AssistantSupervisor {
     }
   }
 
+  findOrphanAssistantPids() {
+    if (!this.listProcessesImpl && process.platform === "win32") {
+      return [];
+    }
+    let output = "";
+    try {
+      output = this.listProcessesImpl
+        ? String(this.listProcessesImpl() || "")
+        : execFileSync("ps", ["-eo", "pid=,command="], {
+            encoding: "utf8",
+            timeout: 2000,
+          });
+    } catch {
+      return [];
+    }
+
+    const descriptorFlag = `--control-descriptor ${this.descriptorPath}`;
+    const pids = [];
+    for (const rawLine of output.split(/\r?\n/)) {
+      const match = rawLine.match(/^\s*(\d+)\s+(.+)$/);
+      if (!match) continue;
+      const pid = Number.parseInt(match[1], 10);
+      const command = match[2];
+      if (!Number.isInteger(pid) || pid < 1 || pid === process.pid || pid === this.child?.pid) {
+        continue;
+      }
+      if (command.includes("assistant") && command.includes("serve") && command.includes(descriptorFlag)) {
+        pids.push(pid);
+      }
+    }
+    return pids;
+  }
+
   async cleanupStaleDaemons() {
     const candidates = new Map();
     if (fs.existsSync(this.descriptorPath)) {
@@ -231,6 +269,17 @@ class AssistantSupervisor {
           });
         }
       } catch {}
+    }
+
+    for (const orphanPid of this.findOrphanAssistantPids()) {
+      if (!candidates.has(orphanPid)) {
+        candidates.set(orphanPid, {
+          pid: orphanPid,
+          port: null,
+          token: null,
+          trustedDescriptor: false,
+        });
+      }
     }
 
     for (const candidate of candidates.values()) {
@@ -557,6 +606,9 @@ class AssistantSupervisor {
           models: Array.isArray(live.models) ? live.models : offlineModels,
           effectiveModel: live.effectiveModel || offlineEffectiveModel,
           hardDenylist: live.hardDenylist || this.configStore.getHardDenylistSummary(),
+          codexMcp: this.codexTelegramMcpStore
+            ? this.codexTelegramMcpStore.inspect({ publicSettings })
+            : null,
         };
       } catch (err) {
         this.logger?.warn?.("assistant.control_status_failed", {
@@ -609,6 +661,37 @@ class AssistantSupervisor {
       models: offlineModels,
       effectiveModel: offlineEffectiveModel,
       hardDenylist: this.configStore.getHardDenylistSummary(),
+      codexMcp: this.codexTelegramMcpStore
+        ? this.codexTelegramMcpStore.inspect({ publicSettings })
+        : null,
+    };
+  }
+
+  async setCodexMcpEnabled(enabled) {
+    if (!this.codexTelegramMcpStore) {
+      throw new Error("codex_telegram MCP store is unavailable");
+    }
+    const publicSettings = this.configStore.readPublicSettings();
+    const wantsEnable = Boolean(enabled);
+    if (wantsEnable) {
+      const allowedChatIds = parseAllowedChatIds(publicSettings.telegram.allowedChatId);
+      if (!publicSettings.telegram.hasBotToken || allowedChatIds.length === 0) {
+        throw new Error(
+          "Pair a Telegram bot and configure an Allowed Chat ID before enabling codex_telegram MCP.",
+        );
+      }
+    }
+    const invocation = this.runtimeCommand(["mcp", "telegram"]);
+    this.codexTelegramMcpStore.setEnabled(wantsEnable, {
+      command: invocation.executable,
+      args: invocation.args,
+      dataDir: this.configStore.paths.dataDir,
+    });
+    const codexMcp = this.codexTelegramMcpStore.inspect({ publicSettings });
+    this.emitStateChange();
+    return {
+      ok: true,
+      codexMcp,
     };
   }
 

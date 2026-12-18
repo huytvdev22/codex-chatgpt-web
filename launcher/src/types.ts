@@ -911,6 +911,15 @@ export interface AssistantCatalogModel {
   }>;
 }
 
+export interface AssistantCodexMcpState {
+  enabled: boolean;
+  managed: boolean;
+  configPath: string;
+  configured: boolean;
+  defaultChatId: string | null;
+  allowedChatIds: string[];
+}
+
 export interface AssistantStateSnapshot {
   status: "stopped" | "starting" | "running" | "stopping" | "error";
   pid: number | null;
@@ -959,6 +968,7 @@ export interface AssistantStateSnapshot {
   models: AssistantCatalogModel[];
   effectiveModel: string;
   hardDenylist: string[];
+  codexMcp?: AssistantCodexMcpState | null;
 }
 
 export interface AssistantManagedSkill {
@@ -1136,6 +1146,7 @@ export interface LauncherApi {
   stopAssistant(): Promise<AssistantStateSnapshot>;
   restartAssistant(): Promise<AssistantStateSnapshot>;
   saveAssistantSettings(patch: AssistantSettingsPatch): Promise<AssistantPublicSettings>;
+  setAssistantCodexMcp(enabled: boolean): Promise<{ ok: boolean; codexMcp: AssistantCodexMcpState }>;
   pairAssistantTelegram(botToken: string): Promise<{
     ok: boolean;
     pair: {

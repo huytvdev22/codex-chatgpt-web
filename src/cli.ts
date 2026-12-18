@@ -43,7 +43,7 @@ Usage:
   codex-chatgpt-web serve
   codex-chatgpt-web service <status|install|start|restart|stop|cancel-turns>
   codex-chatgpt-web assistant <serve|setup|doctor|status>
-  codex-chatgpt-web mcp <schedule|assistant-telegram>
+  codex-chatgpt-web mcp <schedule|assistant-telegram|telegram>
   codex-chatgpt-web uninstall --yes
 
 Setup options:
@@ -478,8 +478,13 @@ async function main(): Promise<void> {
         "./telegram-assistant/mcp/assistant-telegram-mcp-server"
       );
       await runAssistantTelegramMcpServer();
+    } else if (action === "telegram") {
+      const { runCodexTelegramMcpServer } = await import(
+        "./telegram-assistant/mcp/codex-telegram-mcp-server"
+      );
+      await runCodexTelegramMcpServer();
     } else {
-      throw new Error("MCP command must be: mcp <schedule|assistant-telegram>");
+      throw new Error("MCP command must be: mcp <schedule|assistant-telegram|telegram>");
     }
   } else if (command === "assistant") {
     const { runAssistantCli } = await import("./telegram-assistant/assistant-cli");

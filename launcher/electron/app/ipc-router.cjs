@@ -68,6 +68,7 @@ class IpcRouter {
       modelsStore,
       limitsStore,
       assistantConfigStore,
+      codexTelegramMcpStore,
       getAssistantSupervisor,
       syncFailoverSettings,
       syncAudioMute,
@@ -752,6 +753,9 @@ class IpcRouter {
         models,
         effectiveModel: assistantConfigStore.resolveEffectiveModel(internal, models),
         hardDenylist: assistantConfigStore.getHardDenylistSummary(),
+        codexMcp: codexTelegramMcpStore
+          ? codexTelegramMcpStore.inspect({ publicSettings })
+          : null,
       };
     });
     handle("launcher:assistant-start", async () => {
@@ -774,6 +778,15 @@ class IpcRouter {
       if (supervisor) return supervisor.saveSettings(patch && typeof patch === "object" ? patch : {});
       if (!assistantConfigStore) throw new Error("Assistant config store is unavailable");
       return assistantConfigStore.updateSettings(patch && typeof patch === "object" ? patch : {});
+    });
+    handle("launcher:assistant-set-codex-mcp", async (_event, enabled = false) => {
+      const supervisor = getAssistantSupervisor?.();
+      if (!supervisor) throw new Error("Telegram Assistant supervisor is not ready");
+      const result = await supervisor.setCodexMcpEnabled(Boolean(enabled));
+      if (mcpServersStore) {
+        send("launcher:mcp-changed", mcpServersStore.read());
+      }
+      return result;
     });
     handle("launcher:assistant-pair-telegram", async (_event, botToken = "") => {
       const supervisor = getAssistantSupervisor?.();

@@ -29,6 +29,7 @@ test("Telegram Assistant surface and IPC channels are fully wired", () => {
     "launcher:assistant-stop",
     "launcher:assistant-restart",
     "launcher:assistant-save-settings",
+    "launcher:assistant-set-codex-mcp",
     "launcher:assistant-pair-telegram",
     "launcher:assistant-refresh-gateway",
     "launcher:assistant-get-skills",

@@ -197,4 +197,63 @@ export class PathPolicy {
       };
     }
   }
+
+  /**
+   * Kiểm tra tệp trước khi gửi từ Codex Desktop/CLI qua MCP `codex_telegram`.
+   * Vẫn chặn cứng Hard Denylist, nhưng cho phép tệp thuộc repo bất kỳ hoặc `/tmp`
+   * thay vì ép buộc nằm trong `~/CodexAssistant`.
+   */
+  checkCodexTelegramSend(rawTarget: string, { maxBytes = 49 * 1024 * 1024 } = {}): PathCheckResult {
+    const resolvedPath = resolveSafeRealPath(rawTarget, this.paths.homeDir);
+    if (!resolvedPath) {
+      return {
+        allowed: false,
+        tier: "denied",
+        resolvedPath: "",
+        reason: "Đường dẫn trống hoặc không hợp lệ.",
+      };
+    }
+
+    const denyReason = this.matchesHardDeny(resolvedPath);
+    if (denyReason) {
+      return {
+        allowed: false,
+        tier: "denied",
+        resolvedPath,
+        reason: denyReason,
+      };
+    }
+
+    try {
+      const stat = fs.statSync(resolvedPath);
+      if (!stat.isFile()) {
+        return {
+          allowed: false,
+          tier: "denied",
+          resolvedPath,
+          reason: "Đích không phải tệp tin hợp lệ.",
+        };
+      }
+      if (stat.size > maxBytes) {
+        return {
+          allowed: false,
+          tier: "denied",
+          resolvedPath,
+          reason: `Kích thước tệp (${Math.round(stat.size / (1024 * 1024))}MB) vượt giới hạn Telegram (~49MB).`,
+        };
+      }
+      return {
+        allowed: true,
+        tier: "allowed_root",
+        resolvedPath,
+      };
+    } catch {
+      return {
+        allowed: false,
+        tier: "denied",
+        resolvedPath,
+        reason: "Không tìm thấy tệp hoặc không có quyền đọc.",
+      };
+    }
+  }
 }
