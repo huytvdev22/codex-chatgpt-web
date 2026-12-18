@@ -2,6 +2,13 @@ import { afterEach, describe, expect, test } from "bun:test";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import {
+  AUTO_SANDBOX_APPROVAL_POLICY,
+  buildAssistantSandboxPolicy,
+  resolveTurnApprovalPolicy,
+  resolveTurnSandboxMode,
+  TIERED_APPROVAL_POLICY,
+} from "../src/telegram-assistant/codex/turn-queue-manager";
 import { resolveAssistantPaths } from "../src/telegram-assistant/config/paths";
 import { SettingsStore } from "../src/telegram-assistant/config/settings-store";
 import {
@@ -277,5 +284,35 @@ describe("telegram-assistant approval policy & runtime handler", () => {
     } finally {
       env.assistantDb.close();
     }
+  });
+
+  test("TurnQueueManager ánh xạ approvalMode sang approvalPolicy & sandboxPolicy: full mở toàn quyền giống Codex Desktop", () => {
+    const workspaceDir = "/tmp/codex-assistant-ws";
+
+    expect(resolveTurnApprovalPolicy("full")).toBe("never");
+    expect(resolveTurnSandboxMode("full")).toBe("danger-full-access");
+    expect(buildAssistantSandboxPolicy(workspaceDir, "full")).toEqual({
+      type: "dangerFullAccess",
+    });
+
+    expect(resolveTurnApprovalPolicy("auto")).toEqual(AUTO_SANDBOX_APPROVAL_POLICY);
+    expect(resolveTurnSandboxMode("auto")).toBe("workspace-write");
+    expect(buildAssistantSandboxPolicy(workspaceDir, "auto")).toEqual({
+      type: "workspaceWrite",
+      writableRoots: [workspaceDir],
+      networkAccess: false,
+      excludeTmpdirEnvVar: false,
+      excludeSlashTmp: false,
+    });
+
+    expect(resolveTurnApprovalPolicy("ask")).toEqual(TIERED_APPROVAL_POLICY);
+    expect(resolveTurnSandboxMode("ask")).toBe("workspace-write");
+    expect(buildAssistantSandboxPolicy(workspaceDir, "ask")).toEqual({
+      type: "workspaceWrite",
+      writableRoots: [workspaceDir],
+      networkAccess: false,
+      excludeTmpdirEnvVar: false,
+      excludeSlashTmp: false,
+    });
   });
 });

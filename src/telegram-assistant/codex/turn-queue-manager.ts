@@ -121,16 +121,32 @@ export const AUTO_SANDBOX_APPROVAL_POLICY: v2.AskForApproval = {
 
 /**
  * Ánh xạ ApprovalMode của người dùng sang AskForApproval gửi xuống codex app-server.
- * Không bao giờ dùng "never" để luôn giữ sandbox & cơ chế kiểm tra PathPolicy ở runtime.
+ * - "full": mở toàn quyền ("never") giống hệt nút Full access trên Codex Desktop.
+ * - "auto" / "ask": giữ sandbox & cơ chế kiểm tra PathPolicy theo từng cấp độ.
  */
 export function resolveTurnApprovalPolicy(mode: ApprovalMode): v2.AskForApproval {
-  if (mode === "auto" || mode === "full") {
+  if (mode === "full") {
+    return "never";
+  }
+  if (mode === "auto") {
     return AUTO_SANDBOX_APPROVAL_POLICY;
   }
   return TIERED_APPROVAL_POLICY;
 }
 
-export function buildAssistantSandboxPolicy(workspaceDir: string): v2.SandboxPolicy {
+export function resolveTurnSandboxMode(
+  mode: ApprovalMode,
+): "workspace-write" | "danger-full-access" {
+  return mode === "full" ? "danger-full-access" : "workspace-write";
+}
+
+export function buildAssistantSandboxPolicy(
+  workspaceDir: string,
+  mode: ApprovalMode = "ask",
+): v2.SandboxPolicy {
+  if (mode === "full") {
+    return { type: "dangerFullAccess" };
+  }
   return {
     type: "workspaceWrite",
     writableRoots: [workspaceDir],
@@ -469,7 +485,16 @@ export class TurnQueueManager {
       ? this.approvalModeStore!.getMode(buildApprovalUserScopeKey(normalizedUserId!))
       : DEFAULT_APPROVAL_MODE;
     const effectiveApprovalPolicy = resolveTurnApprovalPolicy(effectiveApprovalMode);
-    const effectivePolicyJson = JSON.stringify(effectiveApprovalPolicy);
+    const effectiveSandboxMode = resolveTurnSandboxMode(effectiveApprovalMode);
+    const effectiveSandboxPolicy = buildAssistantSandboxPolicy(
+      this.paths.workspaceDir,
+      effectiveApprovalMode,
+    );
+    const effectiveApprovalPolicyJson = JSON.stringify(effectiveApprovalPolicy);
+    const effectivePolicyKey = JSON.stringify({
+      approvalPolicy: effectiveApprovalPolicy,
+      sandbox: effectiveSandboxMode,
+    });
 
     let codexThreadId = thread.codexThreadId;
     if (codexThreadId) {
@@ -480,19 +505,19 @@ export class TurnQueueManager {
           reasoningEffort: effectiveEffort,
           cwd: this.paths.workspaceDir,
           approvalPolicy: effectiveApprovalPolicy,
-          sandbox: "workspace-write",
+          sandbox: effectiveSandboxMode,
           developerInstructions,
         });
         // codex app-server giữ nguyên config cũ nếu thread đã nạp trong bộ nhớ;
-        // cần unsubscribe để ép nạp lại model_reasoning_effort / model / approvalPolicy mới.
+        // cần unsubscribe để ép nạp lại model_reasoning_effort / model / approvalPolicy / sandbox mới.
         const effortMismatch =
           resumed.reasoningEffort !== undefined && resumed.reasoningEffort !== effectiveEffort;
         const modelMismatch = Boolean(resumed.model) && resumed.model !== model;
         const prevAppliedPolicy = this.appliedApprovalPolicyByThreadKey.get(thread.threadKey);
         const policyMismatch =
           (resumed.approvalPolicy !== undefined &&
-            JSON.stringify(resumed.approvalPolicy) !== effectivePolicyJson) ||
-          (prevAppliedPolicy !== undefined && prevAppliedPolicy !== effectivePolicyJson);
+            JSON.stringify(resumed.approvalPolicy) !== effectiveApprovalPolicyJson) ||
+          (prevAppliedPolicy !== undefined && prevAppliedPolicy !== effectivePolicyKey);
         if (effortMismatch || modelMismatch || policyMismatch) {
           await this.client.unsubscribeThread(codexThreadId);
           resumed = await this.client.resumeThread({
@@ -501,7 +526,7 @@ export class TurnQueueManager {
             reasoningEffort: effectiveEffort,
             cwd: this.paths.workspaceDir,
             approvalPolicy: effectiveApprovalPolicy,
-            sandbox: "workspace-write",
+            sandbox: effectiveSandboxMode,
             developerInstructions,
           });
         }
@@ -517,7 +542,7 @@ export class TurnQueueManager {
         reasoningEffort: effectiveEffort,
         cwd: this.paths.workspaceDir,
         approvalPolicy: effectiveApprovalPolicy,
-        sandbox: "workspace-write",
+        sandbox: effectiveSandboxMode,
         developerInstructions,
       });
       codexThreadId = started.threadId;
@@ -525,7 +550,7 @@ export class TurnQueueManager {
     }
 
     this.codexThreadToKey.set(codexThreadId, thread.threadKey);
-    this.appliedApprovalPolicyByThreadKey.set(thread.threadKey, effectivePolicyJson);
+    this.appliedApprovalPolicyByThreadKey.set(thread.threadKey, effectivePolicyKey);
 
     const userInputs: v2.UserInput[] = [];
     if (input.promptText.trim()) {
@@ -570,7 +595,7 @@ export class TurnQueueManager {
       model,
       effort: effectiveEffort,
       approvalPolicy: effectiveApprovalPolicy,
-      sandboxPolicy: buildAssistantSandboxPolicy(this.paths.workspaceDir),
+      sandboxPolicy: effectiveSandboxPolicy,
     });
 
     return await new Promise<TurnExecutionResult>((resolve) => {

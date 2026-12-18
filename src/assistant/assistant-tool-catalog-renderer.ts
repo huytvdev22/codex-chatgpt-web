@@ -1,4 +1,7 @@
-import type { NormalizedTool } from "../adapters/web/normalization/canonical-types";
+import type {
+  NormalizedPermissionContext,
+  NormalizedTool,
+} from "../adapters/web/normalization/canonical-types";
 import type { McpToolDeltaOptions } from "../adapters/web/prompt/mcp-tool-catalog-renderer";
 import {
   INTERNAL_TOOL_DESCRIBE_NAME,
@@ -20,7 +23,12 @@ const HIDDEN_ASSISTANT_TOOLS = new Set([
  * Bộ tham số cốt lõi cho `exec_command` giúp giảm ~70% dung lượng JSON ở Turn 1
  * nhưng vẫn giữ đủ `sandbox_permissions` & `justification` để xin quyền duyệt trên Telegram.
  */
-const EXEC_COMMAND_ESSENTIAL_PARAMS = new Set([
+const EXEC_COMMAND_BASE_PARAMS = new Set([
+  "cmd",
+  "workdir",
+]);
+
+const EXEC_COMMAND_ESCALATION_PARAMS = new Set([
   "cmd",
   "workdir",
   "sandbox_permissions",
@@ -34,6 +42,7 @@ const EXEC_COMMAND_ESSENTIAL_PARAMS = new Set([
 const ASSISTANT_CORE_TOOLS = new Set([
   "exec_command",
   "apply_patch",
+  "request_permissions",
   "request_user_input",
   "view_image",
   "tool_search",
@@ -46,6 +55,15 @@ const ASSISTANT_CORE_TOOLS = new Set([
 export interface AssistantInitialCatalogOptions {
   tools: NormalizedTool[];
   deferredNamespaces?: string[];
+  permissionContext?: NormalizedPermissionContext;
+}
+
+function shouldExposeExecEscalation(permissionContext?: NormalizedPermissionContext): boolean {
+  if (!permissionContext) return true;
+  return (
+    permissionContext.approvalMechanism === "escalate_user" ||
+    permissionContext.approvalMechanism === "escalate_auto_review"
+  );
 }
 
 function formatCompactParamSignature(
@@ -86,10 +104,19 @@ function formatCompactParamSignature(
   return `(${entries.join(", ")})`;
 }
 
-function compactShortDescription(tool: NormalizedTool): string {
+function compactShortDescription(
+  tool: NormalizedTool,
+  permissionContext?: NormalizedPermissionContext,
+): string {
   const wireName = tool.identity.qualifiedName || tool.identity.name;
   if (wireName === "exec_command") {
-    return "Chạy lệnh shell cục bộ (dùng sandbox_permissions=\"require_escalated\" + justification nếu cần quyền ngoài workspace).";
+    if (shouldExposeExecEscalation(permissionContext)) {
+      return "Chạy lệnh shell cục bộ (dùng sandbox_permissions=\"require_escalated\" + justification nếu cần mạng hoặc quyền ngoài workspace).";
+    }
+    return "Chạy lệnh shell cục bộ trong phạm vi quyền hiện tại.";
+  }
+  if (wireName === "request_permissions") {
+    return "Xin thêm quyền mạng hoặc ghi ngoài workspace.";
   }
   if (wireName === "apply_patch") {
     return "Tạo/sửa 1 tệp bằng raw patch trong <custom_tool_call name=\"apply_patch\">.";
@@ -139,7 +166,7 @@ function isHiddenDeferredNamespace(entry: string): boolean {
  */
 export class AssistantToolCatalogRenderer {
   public renderInitialCatalog(options: AssistantInitialCatalogOptions): string {
-    const { tools, deferredNamespaces = [] } = options;
+    const { tools, deferredNamespaces = [], permissionContext } = options;
     const visibleTools = tools.filter((tool) => {
       const name = tool.identity.name;
       if (tool.identity.namespace && /^multi_agent_v1\b/i.test(tool.identity.namespace)) {
@@ -165,12 +192,15 @@ export class AssistantToolCatalogRenderer {
     }
 
     const lines: string[] = ["Các lệnh cầu nối hỗ trợ:"];
+    const exposeExecEscalation = shouldExposeExecEscalation(permissionContext);
     for (const tool of coreTools) {
       const wireName = tool.identity.qualifiedName || tool.identity.name;
       const allowedParams =
-        wireName === "exec_command" ? EXEC_COMMAND_ESSENTIAL_PARAMS : undefined;
+        wireName === "exec_command"
+          ? (exposeExecEscalation ? EXEC_COMMAND_ESCALATION_PARAMS : EXEC_COMMAND_BASE_PARAMS)
+          : undefined;
       const sig = formatCompactParamSignature(tool, allowedParams);
-      lines.push(`- ${wireName}${sig}: ${compactShortDescription(tool)}`);
+      lines.push(`- ${wireName}${sig}: ${compactShortDescription(tool, permissionContext)}`);
     }
 
     if (extendedTools.length > 0) {

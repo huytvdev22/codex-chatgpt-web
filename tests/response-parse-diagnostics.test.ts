@@ -229,7 +229,7 @@ describe("ResponseParseDiagnostics & ResponseParseLogStore", () => {
     const diagnostics = new ResponseParseDiagnostics(store);
 
     const pureParser = new AssistantResponseParser();
-    const pureRes = pureParser.parse("Natural answer");
+    const pureRes = pureParser.parse("```markdown\n<webResponse>\nNatural answer\n</webResponse>\n```");
     expect(pureRes.kind).toBe("final_answer");
     expect(existsSync(filePath)).toBe(false);
 

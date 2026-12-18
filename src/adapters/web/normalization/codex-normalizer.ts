@@ -219,17 +219,38 @@ export class CodexPayloadNormalizer {
     ) {
       approvalMechanism = "never";
     } else if (/Approval policy is\s+`?granular`?/i.test(text)) {
-      const promptableSection = text.split(/automatically rejected instead of prompting/i)[0] || "";
-      const mentionedInText =
-        /#\s*request_permissions\s+Tool/i.test(text) ||
-        /-\s*`?request_permissions`?/i.test(promptableSection);
-      // Nếu request đã gửi danh sách tool thực tế, chỉ cho gọi request_permissions khi tool này thực sự có mặt.
-      const supportsRequestPermissions = hasActiveToolCatalog
-        ? hasRequestPermissionsTool
-        : hasRequestPermissionsTool || mentionedInText;
-      approvalMechanism = supportsRequestPermissions
-        ? "granular_request_permissions"
-        : "granular_blocked";
+      const promptableMatch = text.match(
+        /These approval categories may still prompt[^\n:]*:\s*([\s\S]*?)(?=\n(?:These approval categories are automatically rejected|#\s|$))/i,
+      );
+      const rejectedMatch = text.match(
+        /These approval categories are automatically rejected[^\n:]*:\s*([\s\S]*?)(?=\n(?:These approval categories may still prompt|#\s|$))/i,
+      );
+      const promptableSection = promptableMatch
+        ? promptableMatch[1]
+        : (text.split(/These approval categories are automatically rejected/i)[0] || "");
+      const rejectedSection = rejectedMatch ? rejectedMatch[1] : "";
+      const sandboxExplicitlyRejected = /-\s*`?sandbox_approval`?/i.test(rejectedSection);
+      const supportsSandboxApproval =
+        /-\s*`?sandbox_approval`?/i.test(promptableSection) ||
+        (!sandboxExplicitlyRejected &&
+          (/#\s*Escalation Requests/i.test(text) || /\brequire_escalated\b/i.test(text)));
+
+      if (supportsSandboxApproval) {
+        approvalMechanism = /`?approvals_reviewer`?\s+is\s+`?auto_review`?/i.test(text)
+          ? "escalate_auto_review"
+          : "escalate_user";
+      } else {
+        const mentionedInText =
+          /#\s*request_permissions\s+Tool/i.test(text) ||
+          /-\s*`?request_permissions`?/i.test(promptableSection);
+        // Nếu request đã gửi danh sách tool thực tế, chỉ cho gọi request_permissions khi tool này thực sự có mặt.
+        const supportsRequestPermissions = hasActiveToolCatalog
+          ? hasRequestPermissionsTool
+          : hasRequestPermissionsTool || mentionedInText;
+        approvalMechanism = supportsRequestPermissions
+          ? "granular_request_permissions"
+          : "granular_blocked";
+      }
     } else if (/`?approvals_reviewer`?\s+is\s+`?auto_review`?/i.test(text)) {
       approvalMechanism = "escalate_auto_review";
     } else if (/#\s*Escalation Requests/i.test(text) || /\brequire_escalated\b/i.test(text)) {

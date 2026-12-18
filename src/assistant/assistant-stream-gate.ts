@@ -8,6 +8,7 @@ import type { AssistantStreamGateState } from "./types";
 const START_TOOL_MARKERS = [
   "<tool_call",
   "<custom_tool_call",
+  "<step_note",
   "*** begin patch",
   "<thought",
   "<thinking",
@@ -18,6 +19,8 @@ const OPTIONAL_OPEN_WRAPPERS = [
   "````md\n",
   "````xml\n",
   "````text\n",
+  "````webresponse\n",
+  "````webresponse",
   "````\n",
   "````<webresponse>\n",
   "````<webresponse>",
@@ -25,6 +28,8 @@ const OPTIONAL_OPEN_WRAPPERS = [
   "```md\n",
   "```xml\n",
   "```text\n",
+  "```webresponse\n",
+  "```webresponse",
   "```\n",
   "```<webresponse>\n",
   "```<webresponse>",
@@ -33,7 +38,7 @@ const OPTIONAL_OPEN_WRAPPERS = [
 ];
 
 const MIDSTREAM_TOOL_REGEX =
-  /<webResponse\b|<tool_call\b|<custom_tool_call\b|<\/?(?:thought|thinking)\b|\*{3}\s*Begin Patch/i;
+  /<webResponse\b|<tool_call\b|<custom_tool_call\b|<step_note\b|<\/?(?:thought|thinking)\b|\*{3}\s*Begin Patch/i;
 
 const TRAILING_MARKER_PREFIXES = [
   "<webresponse",
@@ -41,6 +46,7 @@ const TRAILING_MARKER_PREFIXES = [
   "</webresponse>",
   "<tool_call",
   "<custom_tool_call",
+  "<step_note",
   "<thought",
   "<thinking",
   "*** begin patch",
@@ -64,48 +70,71 @@ function isPrefixOfAny(candidateLower: string, targets: readonly string[]): bool
 function stripOptionalOpeningWrappers(input: string): {
   stripped: string;
   stillAmbiguous: boolean;
+  sawEnvelope: boolean;
 } {
   let cursor = input.trimStart();
+  let sawEnvelope = false;
+
   while (cursor.length > 0) {
     const lower = cursor.toLowerCase();
 
-    const quadOpenWithNewline = /^`{4}(?:markdown|md|xml|text|txt)?[ \t]*\r?\n/i.exec(cursor);
+    const quadOpenWithNewline =
+      /^`{4}(?:markdown|md|xml|text|txt|webresponse)?[ \t]*\r?\n/i.exec(cursor);
     if (quadOpenWithNewline) {
+      if (/^`{4}webresponse\b/i.test(quadOpenWithNewline[0])) {
+        sawEnvelope = true;
+      }
       cursor = cursor.slice(quadOpenWithNewline[0].length).trimStart();
       continue;
     }
 
     // Hỗ trợ cả khối 3-backtick lẫn 4-backtick khi `<webResponse>` dính liền ngay sau backtick
     // (ví dụ: ```<webResponse> hoặc ```<webResponse>\n<tool_call>...).
-    const fenceOpen = /^`{3,4}(?:markdown|md|xml|text|txt)?[ \t]*(?:\r?\n)?/i.exec(cursor);
+    const fenceOpen =
+      /^`{3,4}(?:markdown|md|xml|text|txt|webresponse)?[ \t]*(?:\r?\n)?/i.exec(cursor);
     if (fenceOpen) {
+      const isWebResponseLangTag = /^`{3,4}webresponse\b/i.test(fenceOpen[0]);
       const afterOpen = cursor.slice(fenceOpen[0].length).trimStart();
       const afterLower = afterOpen.toLowerCase();
-      if (!afterOpen || isPrefixOfAny(afterLower, ["<webresponse>\n", "<webresponse>"])) {
-        return { stripped: cursor, stillAmbiguous: true };
+
+      if (isWebResponseLangTag) {
+        if (!afterOpen || !/\r?\n/.test(fenceOpen[0])) {
+          return { stripped: cursor, stillAmbiguous: true, sawEnvelope };
+        }
+        sawEnvelope = true;
+        cursor = afterOpen;
+        continue;
       }
-      if (/^<webResponse\b/i.test(afterOpen)) {
+
+      if (
+        !afterOpen ||
+        isPrefixOfAny(afterLower, ["<webresponse>\n", "<webresponse>", "\\<webresponse>"])
+      ) {
+        return { stripped: cursor, stillAmbiguous: true, sawEnvelope };
+      }
+      if (/^\\?<webResponse\b/i.test(afterOpen)) {
         cursor = afterOpen;
         continue;
       }
       break;
     }
 
-    const envOpen = /^<webResponse\b[^>]*>\s*/i.exec(cursor);
+    const envOpen = /^\\?<webResponse\b[^>]*>\s*/i.exec(cursor);
     if (envOpen) {
+      sawEnvelope = true;
       cursor = cursor.slice(envOpen[0].length).trimStart();
       continue;
     }
 
     if (isPrefixOfAny(lower, OPTIONAL_OPEN_WRAPPERS)) {
-      return { stripped: cursor, stillAmbiguous: true };
+      return { stripped: cursor, stillAmbiguous: true, sawEnvelope };
     }
     break;
   }
-  return { stripped: cursor, stillAmbiguous: false };
+  return { stripped: cursor, stillAmbiguous: false, sawEnvelope };
 }
 
-const TRANSPORT_FENCE_TAGS = ["markdown", "md", "xml", "text", "txt"] as const;
+const TRANSPORT_FENCE_TAGS = ["markdown", "md", "xml", "text", "txt", "webresponse"] as const;
 
 function isTransportFenceOpening(
   fenceLen: number,
@@ -331,9 +360,15 @@ function extractAlignedRemainingText(
 export class AssistantStreamGate {
   private state: AssistantStreamGateState = "BUFFERING";
   private readonly buffer = new FastPathStreamBuffer();
+  private readonly requireEnvelope: boolean;
   private emittedText = "";
 
-  constructor(private readonly onTextDelta: (delta: string) => void) {}
+  constructor(
+    private readonly onTextDelta: (delta: string) => void,
+    options?: { requireEnvelope?: boolean },
+  ) {
+    this.requireEnvelope = options?.requireEnvelope ?? true;
+  }
 
   public getState(): AssistantStreamGateState {
     return this.state;
@@ -354,7 +389,7 @@ export class AssistantStreamGate {
     const fullRaw = this.buffer.getText();
     if (!fullRaw) return;
 
-    const { stripped, stillAmbiguous } = stripOptionalOpeningWrappers(fullRaw);
+    const { stripped, stillAmbiguous, sawEnvelope } = stripOptionalOpeningWrappers(fullRaw);
     if (stillAmbiguous || !stripped) {
       return;
     }
@@ -368,6 +403,9 @@ export class AssistantStreamGate {
         return;
       }
       if (isPrefixOfAny(lower, START_TOOL_MARKERS)) {
+        return;
+      }
+      if (this.requireEnvelope && !sawEnvelope) {
         return;
       }
       // Chờ thêm một chút nếu bắt đầu bằng ký tự có thể mở thẻ/fence mà chưa đủ rõ ràng.

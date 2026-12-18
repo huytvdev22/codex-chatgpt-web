@@ -260,11 +260,11 @@ function renderApprovalModeView(params: {
     "🛡️ <b>Chế độ duyệt (/approval · /approve)</b>",
     `Hiện tại: <b>${escapeTelegramHtml(currentLabel)}</b> (<code>${escapeTelegramHtml(currentMode)}</code>) · User: <code>${escapeTelegramHtml(userId)}</code>`,
     "",
-    "• <b>Ask for approval</b> (<code>ask</code>): Luôn hỏi trên Telegram.",
-    "• <b>Approve for me</b> (<code>auto</code>): Giảm hỏi quy tắc/skill trong sandbox &amp; tự cấp quyền đọc/workspace (không phải toàn quyền).",
-    "• <b>Full access</b> (<code>full</code>): Tự cấp thêm quyền ghi trong <code>Allowed Roots</code> theo lượt, cần xác nhận riêng (không phải toàn quyền).",
+    "• <b>Ask for approval</b> (<code>ask</code>): Giữ sandbox, luôn hỏi duyệt trên Telegram.",
+    "• <b>Approve for me</b> (<code>auto</code>): Giữ sandbox, tự duyệt quy tắc/skill &amp; đọc/ghi trong workspace; vẫn hỏi khi vượt sandbox/mở mạng.",
+    "• <b>Full access</b> (<code>full</code>): Mở toàn quyền như Codex Desktop (<code>danger-full-access</code>, mở mạng, chạy lệnh/sửa tệp không hỏi duyệt; cần xác nhận riêng).",
     "",
-    "🔒 <i>Luôn giữ sandbox &amp; hard-deny (PathPolicy). Lệnh shell, sửa tệp thiếu ngữ cảnh, mạng và MCP vẫn hỏi thủ công trên Telegram.</i>",
+    "🔒 <i>Chế độ <code>ask</code>/<code>auto</code> luôn giữ sandbox &amp; hard-deny (PathPolicy); khi bật <code>Full access</code>, quyền mạng và lệnh thực thi được mở hoàn toàn.</i>",
   ].join("\n");
 
   const replyMarkup: InlineKeyboardMarkup = {
@@ -304,7 +304,7 @@ function renderApprovalFullConfirmView(params: {
     "⚠️ <b>Xác nhận bật chế độ Full access</b>",
     `Áp dụng cho user <code>${escapeTelegramHtml(userId)}</code> (<code>full</code>).`,
     "",
-    "🔒 <i>Full access không phải toàn quyền: vẫn giữ sandbox, hard-deny (PathPolicy) và hỏi thủ công trên Telegram cho lệnh shell, sửa tệp thiếu ngữ cảnh, mạng và MCP.</i>",
+    "🔓 <i>Chế độ này mở toàn quyền như Codex Desktop (<code>danger-full-access</code>, <code>approvalPolicy=&quot;never&quot;</code>): mở truy cập mạng, tự động chạy lệnh shell và đọc/ghi tệp trên máy không cần hỏi duyệt từng bước.</i>",
     "",
     "Xác nhận lưu chế độ <b>Full access</b>?",
   ].join("\n");
@@ -327,10 +327,14 @@ function renderApprovalModeSavedView(params: {
   savedMode: ApprovalMode;
 }): { textHtml: string; replyMarkup: InlineKeyboardMarkup } {
   const label = formatApprovalModeLabel(params.savedMode);
+  const noteLine =
+    params.savedMode === "full"
+      ? "🔓 <i>Đang mở toàn quyền (<code>danger-full-access</code>, mở mạng, không hỏi duyệt lệnh/tệp). Gõ /approval bất kỳ lúc nào để hạ về Ask/Auto.</i>"
+      : "🔒 <i>Luôn giữ sandbox &amp; hard-deny (PathPolicy).</i>";
   return {
     textHtml: [
       `🛡️ Đã đặt chế độ duyệt: <b>${escapeTelegramHtml(label)}</b> (<code>${escapeTelegramHtml(params.savedMode)}</code>) · User: <code>${escapeTelegramHtml(params.userId)}</code>`,
-      "🔒 <i>Luôn giữ sandbox &amp; hard-deny (PathPolicy).</i>",
+      noteLine,
     ].join("\n"),
     replyMarkup: { inline_keyboard: [] },
   };

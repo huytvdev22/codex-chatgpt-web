@@ -330,6 +330,33 @@ export class AssistantResponseParser {
     const outerTransport = extractOuterTransportFence(normalized);
     if (outerTransport) {
       const strictResult = parseStrictWebResponse(toCanonicalQuadTransportFence(outerTransport.inner));
+      const hasOuterEnvelope = /^<webResponse\b[^>]*>[\s\S]*<\/\s*webResponse\s*>$/i.test(
+        outerTransport.inner.trim(),
+      );
+      if (strictResult.kind === "final_answer" && !hasOuterEnvelope) {
+        if (isWebCannedRefusal(outerTransport.inner.trim())) {
+          return {
+            parsed: {
+              kind: "protocol_error",
+              code: "CANNED_REFUSAL",
+              message:
+                "Hệ thống lọc tự động của Web AI vừa trả về câu từ chối mẫu (canned refusal) thay vì xử lý yêu cầu.",
+              rawResponse,
+            },
+            normalized,
+          };
+        }
+        return {
+          parsed: {
+            kind: "protocol_error",
+            code: "MISSING_RESPONSE_ENVELOPE",
+            message:
+              "Phản hồi nằm trong code block nhưng chưa bọc trong cặp thẻ `<webResponse>...</webResponse>`.",
+            rawResponse,
+          },
+          normalized,
+        };
+      }
       return {
         parsed: this.mapStrictResult(strictResult, rawResponse),
         normalized,
@@ -378,7 +405,20 @@ export class AssistantResponseParser {
     if (RESERVED_CONTROL_MARKER_REGEX.test(plainOutsideCode)) {
       const preparedForStrict = unescapeTurndownInsideToolTags(normalized);
       const strictResult = parseStrictWebResponse(preparedForStrict);
+      const hasCompleteBareEnvelope = /^<webResponse\b[^>]*>[\s\S]*<\/\s*webResponse\s*>$/i.test(
+        preparedForStrict.trim(),
+      );
       if (strictResult.kind === "final_answer") {
+        if (hasCompleteBareEnvelope) {
+          return {
+            parsed: {
+              kind: "final_answer",
+              content: strictResult.content,
+              rawResponse,
+            },
+            normalized: preparedForStrict,
+          };
+        }
         // Phòng trường hợp marker xuất hiện với biến thể ngoài khả năng nhận diện của `strict-response-parser`
         return {
           parsed: {
@@ -410,11 +450,13 @@ export class AssistantResponseParser {
       };
     }
 
-    // 4. Final Answer Markdown tự nhiên thuần túy.
+    // 4. Bắt buộc mọi phản hồi phải bọc trong `<webResponse>...</webResponse>` (Strict Envelope).
     return {
       parsed: {
-        kind: "final_answer",
-        content: trimmedRaw,
+        kind: "protocol_error",
+        code: "MISSING_RESPONSE_ENVELOPE",
+        message:
+          "Phản hồi chưa được bọc trong 1 codeblock chứa `<webResponse>...</webResponse>`.",
         rawResponse,
       },
       normalized,

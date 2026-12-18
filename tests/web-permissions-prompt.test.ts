@@ -222,6 +222,57 @@ describe("Web Permission & Approval Two-Layer Prompt Tests", () => {
     expect(normWithoutTool.environmentContext).not.toContain("gọi tool request_permissions");
   });
 
+  test("Granular + sandbox_approval: true (Telegram Assistant): phân loại escalate_user và kích hoạt SANDBOX_ESCALATION_HINT khi curl gặp lỗi mạng", () => {
+    const rawWire: any = {
+      model: "gemini/4-hydrogen",
+      tools: [makeExecTool()],
+      input: [
+        makePermMessage(
+          [
+            "Filesystem sandboxing defines which files can be read or written. `sandbox_mode` is `workspace-write`: The sandbox permits reading files, and editing files in `cwd` and `writable_roots`. Network access is restricted.",
+            "# Approval Requests",
+            "Approval policy is `granular`. Categories set to `false` are automatically rejected instead of prompting the user.",
+            "These approval categories may still prompt the user when needed:",
+            "- `sandbox_approval`",
+            "- `request_permissions`",
+            "- `mcp_elicitations`",
+            "These approval categories are automatically rejected instead of prompting the user:",
+            "- `rules`",
+            "- `skill_approval`",
+          ].join("\n"),
+        ),
+        makeEnvMessage("/Users/test/CodexAssistant", false),
+        { type: "message", role: "user", content: "dịch bài viết trên X" },
+        {
+          type: "function_call",
+          call_id: "call_curl_1",
+          name: "exec_command",
+          arguments: JSON.stringify({ cmd: "curl -sL https://api.fxtwitter.com/demo/status/1" }),
+        },
+        {
+          type: "function_call_output",
+          call_id: "call_curl_1",
+          output: "Process exited with code 6\ncurl: (6) Could not resolve host: api.fxtwitter.com",
+        },
+      ],
+    };
+
+    const parsed = parseRequest(rawWire);
+    const normalized = CodexPayloadNormalizer.normalize(CodexRawPayload.from(rawWire), { parsed });
+    expect(normalized.permissionContext?.approvalMechanism).toBe("escalate_user");
+    expect(normalized.environmentContext).toContain('chế độ "Ask for approval"');
+    expect(normalized.environmentContext).toContain('sandbox_permissions="require_escalated"');
+
+    const compiled = promptCompiler.compile({
+      parsed,
+      normalized,
+      isNewConversation: false,
+      includePersonalization: false,
+      includeSkills: false,
+    });
+    expect(compiled.finalPrompt).toContain(SANDBOX_ESCALATION_HINT);
+  });
+
   test("Đổi mode giữa phiên (Full access -> Approve for me): lấy block <permissions instructions> mới nhất và WebPromptSessionStore tự bật includeEnvironment", () => {
     const sessionStore = new WebPromptSessionStore();
 
