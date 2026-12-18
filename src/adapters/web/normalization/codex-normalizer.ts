@@ -438,9 +438,9 @@ export class CodexPayloadNormalizer {
       return `Tool search failed (status: ${item.status}).`;
     }
     if (wireNames.length > 0) {
-      return `Tool search loaded these tools — they are now available. Call by EXACT name (use tools.describe if you need inputSchema): ${wireNames.join(", ")}.`;
+      return `Tool search loaded these tools — they are now available (full inputSchema is in [MCP TOOL DELTA] above; call directly by EXACT name without calling tools.describe): ${wireNames.join(", ")}.`;
     }
-    return "Tool search returned no tools.";
+    return "Tool search returned no tools. (Retry with descriptive English capability keywords instead of raw mcp__* namespace names.)";
   }
 
   /**
@@ -731,9 +731,11 @@ export class CodexPayloadNormalizer {
 
       if (item.type === "tool_search_output") {
         const callId = String((item as any).call_id || "");
+        const callInfo = callMap.get(callId);
         trailingResults.unshift({
           callId,
           toolName: "tool_search",
+          ...(callInfo?.summary ? { callSummary: callInfo.summary } : {}),
           kind: "function",
           output: this.formatToolSearchOutput(item as { status?: unknown; tools?: unknown }),
         });

@@ -159,7 +159,7 @@ const CANONICAL_CURATED_DESCRIPTIONS: Readonly<Record<string, string>> = {
   "image_gen.imagegen":
     "Tạo hoặc chỉnh sửa hình ảnh khi người dùng yêu cầu.",
   tool_search:
-    "Tìm và nạp thêm các deferred tools (như multi_agent_v1 hoặc extra MCP) cho lượt tiếp theo.",
+    "Tìm và nạp thêm các deferred tools (như multi_agent_v1 hoặc extra MCP) cho lượt tiếp theo — truyền query bằng từ khóa mô tả chức năng (tiếng Anh, vd 'local date timezone', 'node repl js'), không truyền nguyên tên prefix mcp__*.",
   schedule:
     "Hẹn giờ chờ bất đồng bộ (1–3600 giây) trước khi tự đánh thức lượt tiếp theo để kiểm tra tiến độ tác vụ nền. Ưu tiên dùng thay cho sleep trong shell.",
   "codex_schedule.schedule":
@@ -341,7 +341,11 @@ export class WebToolRegistry {
   static cleanDescription(name: string, rawDesc?: string): string {
     if (!rawDesc) return "No description provided.";
     let desc = rawDesc.trim();
-    desc = desc.replace(/¨C[a-zA-Z0-9_-]+C/g, "").replace(/\s{2,}/g, " ").trim();
+    desc = desc
+      .replace(/¨C[a-zA-Z0-9_-]+C/g, "")
+      .replace(/\s*This tool is part of plugin `[^`]+`\.?/gi, "")
+      .replace(/\s{2,}/g, " ")
+      .trim();
 
     if (name.includes("exec_command") || name.includes("execcommand")) {
       const firstPart = desc.split(/Windows safety rules:/i)[0].trim();
@@ -363,7 +367,11 @@ export class WebToolRegistry {
     return desc.trim();
   }
 
-  static getCuratedDescription(tool: NormalizedTool, compact: boolean): string {
+  static getCuratedDescription(
+    tool: NormalizedTool,
+    compact: boolean,
+    maxCharsOverride?: number,
+  ): string {
     const wireName = tool.identity.qualifiedName || tool.identity.name;
     const curated =
       CANONICAL_CURATED_DESCRIPTIONS[wireName] ||
@@ -375,9 +383,12 @@ export class WebToolRegistry {
       .replace(/\s+/g, " ")
       .trim();
     const cleaned = this.cleanDescription(wireName, raw);
-    const maxChars = compact
-      ? MAX_COMPACT_DESCRIPTION_CHARS
-      : MAX_FULL_DESCRIPTION_CHARS;
+    const maxChars =
+      typeof maxCharsOverride === "number" && maxCharsOverride > 0
+        ? maxCharsOverride
+        : compact
+          ? MAX_COMPACT_DESCRIPTION_CHARS
+          : MAX_FULL_DESCRIPTION_CHARS;
     return cleaned.length > maxChars
       ? `${cleaned.slice(0, maxChars).trimEnd()}…`
       : cleaned;

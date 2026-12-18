@@ -171,9 +171,15 @@ export class InternalBridgeToolHandler {
     },
   ): string {
     const blocks: string[] = [];
-    for (const entry of dispatchResult.results) {
+    const total = dispatchResult.results.length;
+    for (let idx = 0; idx < total; idx += 1) {
+      const entry = dispatchResult.results[idx]!;
+      const label =
+        total > 1
+          ? `Kết quả tra cứu #${idx + 1} (${entry.toolName}):`
+          : `Kết quả tra cứu (${entry.toolName}):`;
       blocks.push(
-        `Mình gửi kết quả tool_result nhé name="${entry.toolName}":\n\`\`\`json\n${JSON.stringify(entry.payload)}\n\`\`\``,
+        `${label}\n\`\`\`json\n${JSON.stringify(entry.payload)}\n\`\`\``,
       );
     }
 
@@ -283,24 +289,36 @@ export class InternalBridgeToolHandler {
             describedToolNames: describedNames,
           };
         }
-      } else if (server && summary.tools.length === 1 && !summary.truncated) {
-        const singleToolName = summary.tools[0]!.name;
-        const singleLookup = WebToolRegistry.describeTools([singleToolName], visibleTools, {
+      } else if (
+        server &&
+        summary.tools.length >= 1 &&
+        summary.tools.length <= 3 &&
+        !summary.truncated
+      ) {
+        const toolNames = summary.tools.map((item) => item.name);
+        const smallServerLookup = WebToolRegistry.describeTools(toolNames, visibleTools, {
           allowMcpShortNameFallback: effectiveSettings.shortNameFallback,
         });
-        if (singleLookup.found.length > 0) {
+        if (smallServerLookup.found.length > 0) {
           const cappedPayload = this.capToolDescribePayload(
-            singleLookup.found,
+            smallServerLookup.found,
             [],
             maxChars,
             false,
             context.deferredNamespaces,
           );
+          const describedNames = (
+            Array.isArray(cappedPayload.found)
+              ? (cappedPayload.found as Array<{ name?: string }>)
+              : []
+          )
+            .map((item) => item.name)
+            .filter((name): name is string => Boolean(name));
           return {
             toolName: INTERNAL_TOOL_DESCRIBE_NAME,
-            requestedSummary: [`server:${server}->${singleToolName}`],
+            requestedSummary: [`server:${server}->${toolNames.join(",")}`],
             payload: cappedPayload,
-            describedToolNames: [singleToolName],
+            describedToolNames: describedNames,
           };
         }
       }

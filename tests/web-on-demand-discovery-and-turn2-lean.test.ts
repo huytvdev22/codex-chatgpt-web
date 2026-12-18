@@ -17,9 +17,14 @@ import {
   buildToolReminderPrompt,
 } from "../src/adapters/web/prompt/templates";
 import {
+  WebToolBridge,
   internalBridgeToolHandler,
   validateWebToolCall,
 } from "../src/adapters/web/tools";
+import {
+  CodexPayloadNormalizer,
+  CodexRawPayload,
+} from "../src/adapters/web/normalization";
 import { parseRequest } from "../src/responses/parser";
 import { SkillPromptBuilder, createDefaultSkillsSettings } from "../src/skills";
 import type { AdapterEvent, CodexTool } from "../src/types";
@@ -399,8 +404,8 @@ describe("On-Demand Discovery, Lean Turn 2+ & Protocol Hardening", () => {
       );
 
       expect(capturedPrompts).toHaveLength(2);
-      expect(capturedPrompts[1]).toContain('tool_result nhé name="tools.describe"');
-      expect(capturedPrompts[1]).toContain('tool_result nhé name="skills.describe"');
+      expect(capturedPrompts[1]).toContain("Kết quả tra cứu #1 (tools.describe):");
+      expect(capturedPrompts[1]).toContain("Kết quả tra cứu #2 (skills.describe):");
       expect(capturedPrompts[1]).toContain("Chạy lệnh `bun test` ngay.");
       expect(capturedPrompts[1]).not.toContain("tool_resule");
       expect(events.some((e) => e.type === "tool_call_start")).toBe(false);
@@ -570,5 +575,148 @@ describe("On-Demand Discovery, Lean Turn 2+ & Protocol Hardening", () => {
     const winHint = buildApplyPatchErrorRecoveryHint({ isWindowsShell: true, hasReadFileTool: true });
     expect(winHint).toContain("Get-Content");
     expect(winHint).toContain("read_file");
+  });
+
+  test("WebToolBridge tự mở rộng query tool_search dạng mcp__* namespace, server nhỏ trả thẳng inputSchema và MCP TOOL DELTA giữ trọn mô tả sandbox", () => {
+    const deferredNamespaces = [
+      "mcp__codex_app: Check the user's local date and timezone.",
+      "mcp__node_repl: Use `js` for `node_repl` execution with top-level await.",
+      "mcp__codex_schedule: Tools in the mcp__codex_schedule namespace.",
+    ];
+
+    // 1. Tự mở rộng query tên namespace ẩn sang từ khóa chức năng, giữ nguyên query tự nhiên
+    expect(
+      WebToolBridge.normalizeToolSearchQuery("mcp__codex_app", deferredNamespaces),
+    ).toBe("codex app Check the user's local date and timezone");
+    expect(
+      WebToolBridge.normalizeToolSearchQuery("mcp__node_repl", deferredNamespaces),
+    ).toBe("Use js for node repl execution with top-level await");
+    expect(
+      WebToolBridge.normalizeToolSearchQuery("mcp__codex_schedule", deferredNamespaces),
+    ).toBe("codex schedule");
+    expect(
+      WebToolBridge.normalizeToolSearchQuery("local date timezone", deferredNamespaces),
+    ).toBe("local date timezone");
+
+    const mappedSearch = WebToolBridge.mapToolCall(
+      { name: "tool_search", arguments: { query: "mcp__codex_app", limit: 5 } },
+      [
+        {
+          name: "tool_search",
+          description: "Search deferred tools",
+          parameters: {
+            type: "object",
+            properties: { query: { type: "string" }, limit: { type: "integer" } },
+            required: ["query"],
+          },
+        },
+      ],
+      { deferredNamespaces },
+    );
+    expect(JSON.parse(mappedSearch.arguments).query).toBe(
+      "codex app Check the user's local date and timezone",
+    );
+
+    // 2. tools.describe({ server }) cho server nhỏ (<= 3 lệnh) trả thẳng full found + inputSchema
+    const smallServerTools: any[] = [
+      {
+        kind: "function",
+        identity: { namespace: "mcp__cua_repl", name: "js", qualifiedName: "mcp__cua_repl.js" },
+        description: "Run CUA JS",
+        rawParameters: {
+          type: "object",
+          properties: { code: { type: "string" } },
+          required: ["code"],
+        },
+      },
+      {
+        kind: "function",
+        identity: { namespace: "mcp__cua_repl", name: "js_reset", qualifiedName: "mcp__cua_repl.js_reset" },
+        description: "Reset CUA session",
+        rawParameters: { type: "object", properties: {} },
+      },
+    ];
+    const smallServerRes = internalBridgeToolHandler.dispatch(
+      [{ name: "tools.describe", arguments: { server: "mcp__cua_repl" } }],
+      { activeTools: smallServerTools },
+    );
+    const foundSmall = smallServerRes.results[0]?.payload.found as Array<{
+      name: string;
+      inputSchema?: Record<string, unknown>;
+    }>;
+    expect(foundSmall).toHaveLength(2);
+    expect(foundSmall[0]?.inputSchema).toBeDefined();
+    const followUp = internalBridgeToolHandler.formatFollowUpPrompt(smallServerRes, {
+      anchor: "---\nNhắc nhanh",
+    });
+    expect(followUp).toContain("Kết quả tra cứu (tools.describe):");
+    expect(followUp).not.toContain("Mình gửi kết quả tool_result nhé");
+
+    // 3. [MCP TOOL DELTA] giữ mô tả dài tới 360 ký tự, lược hậu tố plugin và bỏ inputSchema rỗng
+    const longReplDesc =
+      "Execute JavaScript in a persistent node_repl with top-level await. Top-level bindings persist until js_reset or an idle reset and can be redeclared. Use const for stable values and let for changing values. Use dynamic imports such as await import('node:process') or await import('node:os') instead of global process. This tool is part of plugin `node-repl-tools`.";
+    const deltaText = mcpToolCatalogRenderer.renderToolDelta({
+      currentTools: [],
+      addedTools: [
+        {
+          kind: "function",
+          identity: { namespace: "mcp__node_repl", name: "js", qualifiedName: "mcp__node_repl.js" },
+          description: longReplDesc,
+          rawParameters: {
+            type: "object",
+            properties: { code: { type: "string" } },
+            required: ["code"],
+          },
+        },
+        {
+          kind: "function",
+          identity: { namespace: "mcp__codex_app", name: "list_projects", qualifiedName: "mcp__codex_app.list_projects" },
+          description: "List workspace projects. This tool is part of plugin `codex-app-tools`.",
+          rawParameters: { type: "object", properties: {} },
+        },
+      ],
+    });
+    expect(deltaText).toContain("await import('node:process')");
+    expect(deltaText).not.toContain("This tool is part of plugin");
+    const parsedDeltaJson = JSON.parse(deltaText.match(/```json\n([\s\S]+?)\n```/)![1]!);
+    expect(parsedDeltaJson.added[0].inputSchema).toBeDefined();
+    expect(parsedDeltaJson.added[1].inputSchema).toBeUndefined();
+
+    // 4. tool_search_output có callSummary, không còn bảo gọi tools.describe và gợi ý query lại khi rỗng
+    const searchRaw = CodexRawPayload.from({
+      model: "gemini/4-neon",
+      input: [
+        { type: "message", role: "user", content: "test mcp" },
+        {
+          type: "tool_search_call",
+          call_id: "ts_1",
+          arguments: { query: "local date timezone" },
+        },
+        {
+          type: "tool_search_call",
+          call_id: "ts_2",
+          arguments: { query: "mcp__codex_schedule" },
+        },
+        {
+          type: "tool_search_output",
+          call_id: "ts_1",
+          status: "completed",
+          tools: [{ type: "function", name: "mcp__codex_app.list_projects" }],
+        },
+        {
+          type: "tool_search_output",
+          call_id: "ts_2",
+          status: "completed",
+          tools: [],
+        },
+      ],
+    });
+    const trailing = CodexPayloadNormalizer.extractTrailingToolResults(searchRaw);
+    expect(trailing).toHaveLength(2);
+    expect(trailing[0]?.callSummary).toBe("local date timezone");
+    expect(trailing[0]?.output).toContain("[MCP TOOL DELTA]");
+    expect(trailing[0]?.output).not.toContain("use tools.describe if you need inputSchema");
+    expect(trailing[1]?.callSummary).toBe("mcp__codex_schedule");
+    expect(trailing[1]?.output).toContain("descriptive English capability keywords");
   });
 });

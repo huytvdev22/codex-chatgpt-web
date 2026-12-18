@@ -137,7 +137,7 @@ describe("WebTurnEngine MCP Catalog, Internal Lookup & Session Delta", () => {
     expect(capturedPrompts.length).toBe(2);
     expect(capturedPrompts[0]).toContain("Các lệnh cầu nối hỗ trợ");
     expect(capturedPrompts[0]).toContain('{"full":1}');
-    expect(capturedPrompts[1]).toContain('name="tools.describe"');
+    expect(capturedPrompts[1]).toContain("Kết quả tra cứu (tools.describe):");
     expect(capturedPrompts[1]).toContain('"search_query"');
 
     const emittedTools = events
@@ -446,7 +446,7 @@ describe("WebTurnEngine MCP Catalog, Internal Lookup & Session Delta", () => {
     );
 
     expect(capturedPrompts.length).toBe(2);
-    expect(capturedPrompts[1]).toContain('name="tools.describe"');
+    expect(capturedPrompts[1]).toContain("Kết quả tra cứu (tools.describe):");
     expect(capturedPrompts[1]).toContain('"name":"exec_command"');
     expect(capturedPrompts[1]).toContain('"name":"web.run"');
   });

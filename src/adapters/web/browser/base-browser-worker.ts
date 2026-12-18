@@ -576,6 +576,19 @@ export abstract class BaseWebBrowserWorker<
     );
   }
 
+  /**
+   * Nhận diện các chuỗi placeholder do nền tảng web ghi ra khi bấm Stop (EN/VI).
+   * Tuyệt đối không được salvage chuỗi này như một phản hồi thật khi chạm timeout.
+   */
+  protected isStoppedResponsePlaceholder(text?: string): boolean {
+    if (!text) return false;
+    const normalized = text.replace(/\s+/g, " ").trim();
+    if (!normalized || normalized.length > 160) return false;
+    return /^(?:you stopped (?:this response|generating this response)|i'?ve stopped generating(?: the response)?|stopped generating(?: the response)?|response stopped|generation stopped|bạn đã dừng (?:phản hồi|câu trả lời) này|tôi đã dừng tạo (?:phản hồi|câu trả lời)|đã dừng tạo (?:phản hồi|câu trả lời)|đã dừng phản hồi)\.?$/i.test(
+      normalized,
+    );
+  }
+
   protected createResult(
     result: BaseBrowserTurnResult,
     _options?: TOptions,
@@ -636,21 +649,32 @@ export abstract class BaseWebBrowserWorker<
       }
 
       if (now - startedAt >= hardTimeoutMs) {
-        await this.stopGeneration(page).catch(() => false);
-        const refreshed = await this.captureFinalObservationOnTimeout(
+        // Chụp DOM cuối TRƯỚC khi bấm Stop để không bị web ghi đè thành "You stopped this response"
+        const rawRefreshed = await this.captureFinalObservationOnTimeout(
           page,
           baseline,
           lastObservation,
           options,
         ).catch(() => undefined);
-        const effectiveLast = refreshed ?? lastObservation;
+        const refreshed =
+          rawRefreshed && !this.isStoppedResponsePlaceholder(rawRefreshed.text)
+            ? rawRefreshed
+            : undefined;
+        await this.stopGeneration(page).catch(() => false);
+        const effectiveLast =
+          refreshed ??
+          (lastObservation && !this.isStoppedResponsePlaceholder(lastObservation.text)
+            ? lastObservation
+            : undefined);
         const hardTimeoutError = new BrowserHardTimeoutError(hardTimeoutMs);
         const fallback = await this.onWaitTimeout(
           hardTimeoutError,
           effectiveLast,
           options,
         );
-        if (fallback) return fallback;
+        if (fallback && !this.isStoppedResponsePlaceholder(fallback.text)) {
+          return fallback;
+        }
         console.warn(
           `[${this.logPrefix}] [timeout] ${hardTimeoutError.message} elapsedMs=${now - startedAt} polls=${polls} activityKey=${JSON.stringify(effectiveLast?.activityKey ?? lastActivityKey ?? "")}`,
         );
@@ -758,14 +782,23 @@ export abstract class BaseWebBrowserWorker<
       }
 
       if (stalledTimeoutMs !== undefined && timeoutPhase !== undefined) {
-        await this.stopGeneration(page).catch(() => false);
-        const refreshed = await this.captureFinalObservationOnTimeout(
+        // Chụp DOM cuối TRƯỚC khi bấm Stop để cứu nội dung thật (trước khi web thay bằng "You stopped this response").
+        const rawRefreshed = await this.captureFinalObservationOnTimeout(
           page,
           baseline,
           lastObservation,
           options,
         ).catch(() => undefined);
-        const effectiveLast = refreshed ?? lastObservation;
+        const refreshed =
+          rawRefreshed && !this.isStoppedResponsePlaceholder(rawRefreshed.text)
+            ? rawRefreshed
+            : undefined;
+        await this.stopGeneration(page).catch(() => false);
+        const effectiveLast =
+          refreshed ??
+          (lastObservation && !this.isStoppedResponsePlaceholder(lastObservation.text)
+            ? lastObservation
+            : undefined);
         const refreshedObservedLen =
           refreshed?.observedTextLength ??
           refreshed?.text.trim().length ??
@@ -806,7 +839,9 @@ export abstract class BaseWebBrowserWorker<
           effectiveLast,
           options,
         );
-        if (fallback) return fallback;
+        if (fallback && !this.isStoppedResponsePlaceholder(fallback.text)) {
+          return fallback;
+        }
         console.warn(
           `[${this.logPrefix}] [timeout] ${idleTimeoutError.message} elapsedMs=${now - startedAt} polls=${polls} activityKey=${JSON.stringify(timeoutContext.activityKey ?? "")}`,
         );

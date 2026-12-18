@@ -1,6 +1,6 @@
 # 208: Khắc phục báo lỗi oan `TOOL_ERROR_FEEDBACK` khi `exec_command` thoát `code 1` rỗng (`grep`/`rg` no-match) & đính kèm `callSummary` cho batch tool results
 
-> **Trạng thái:** ⏳ Chờ User Test & Confirm  
+> **Trạng thái:** ✅ Đã Confirm  
 > **Providers:** `all-providers`, `web`, `prompt`, `normalization`, `assistant`  
 > **Keywords:** `TOOL_ERROR_FEEDBACK`, `TOOL_ERROR_FEEDBACK_PROMPT`, `isToolResultError`, `isSilentExitCodeOneOutput`, `callSummary`, `formatTrailingToolResultsSection`, `exec_command`, `exit code 1`
 

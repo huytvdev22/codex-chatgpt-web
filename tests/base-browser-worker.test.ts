@@ -706,4 +706,78 @@ describe("BaseWebBrowserWorker", () => {
     expect(err.context?.isThinking).toBe(true);
     expect(err.context?.activityKey).toBe("thinking:static");
   });
+
+  test("chụp DOM salvage TRƯỚC stopGeneration() và tuyệt đối không salvage chuỗi 'You stopped this response'", async () => {
+    const order: string[] = [];
+
+    class StoppedPlaceholderWorker extends TestBrowserWorker {
+      protected override shouldEnforceIdleTimeout(
+        observation: BrowserObservation,
+      ): boolean {
+        return !observation.isGenerating;
+      }
+
+      protected override resolveGeneratingStallTimeoutMs(): number {
+        return 25;
+      }
+
+      protected override async captureFinalObservationOnTimeout(): Promise<
+        BrowserObservation | undefined
+      > {
+        order.push("capture");
+        return {
+          text: "You stopped this response",
+          isGenerating: false,
+          isCompleted: false,
+          hasNewResponse: true,
+          observedTextLength: 25,
+          activityKey: "stopped-placeholder",
+        };
+      }
+
+      protected override async stopGeneration(): Promise<boolean> {
+        order.push("stop");
+        return true;
+      }
+
+      protected override onWaitTimeout(
+        _error: BrowserHardTimeoutError | BrowserIdleTimeoutError,
+        lastObservation: BrowserObservation | undefined,
+      ): BrowserObservation | undefined {
+        if (lastObservation?.text.trim()) {
+          return lastObservation;
+        }
+        return undefined;
+      }
+    }
+
+    const worker = new StoppedPlaceholderWorker();
+    let caught: unknown;
+    try {
+      await worker.executeTurn(createFakePage(), {
+        prompt: "Test stopped placeholder",
+        pollingIntervalMs: 5,
+        observations: [
+          {
+            text: "",
+            isGenerating: true,
+            isCompleted: false,
+            hasNewResponse: false,
+            networkInFlight: true,
+            networkState: "in_flight",
+            observedTextLength: 0,
+            activityKey: "thinking:static",
+          },
+        ],
+      });
+    } catch (err) {
+      caught = err;
+    }
+
+    expect(order).toEqual(["capture", "stop"]);
+    expect(caught).toBeInstanceOf(BrowserIdleTimeoutError);
+    const err = caught as BrowserIdleTimeoutError;
+    expect(err.context?.observedTextLength).toBe(0);
+    expect(err.context?.hasNewResponse).toBe(false);
+  });
 });

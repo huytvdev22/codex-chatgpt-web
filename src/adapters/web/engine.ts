@@ -1489,6 +1489,7 @@ export class WebTurnEngine {
         emitWebProtocolResponse({
           result: resultToEmit,
           clientTools: parsed.context.tools || [],
+          deferredNamespaces: normalized.deferredNamespaces,
           emit: trackedEmit,
           createCallId:
             this.definition.response?.createCallId ??

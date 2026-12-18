@@ -124,11 +124,82 @@ export function normalizeRequestUserInputArgs(args: Record<string, any>): { ques
  */
 export class WebToolBridge {
   /**
+   * Chuẩn hóa query `tool_search` khi model truyền nguyên tên deferred namespace (vd `mcp__codex_app`,
+   * `mcp__node_repl`) thay vì từ khóa mô tả chức năng: bỏ prefix `mcp__`, tách dấu gạch dưới và
+   * nối thêm câu mô tả ngắn của namespace đó (nếu có trong `deferredNamespaces`) để tăng tỷ lệ khớp.
+   */
+  static normalizeToolSearchQuery(
+    rawQuery: string,
+    deferredNamespaces?: readonly string[],
+  ): string {
+    const trimmed = String(rawQuery || "").trim();
+    if (!trimmed || /\s/.test(trimmed)) {
+      return trimmed;
+    }
+
+    const lower = trimmed.toLowerCase();
+    const parsedEntries = (deferredNamespaces ?? [])
+      .map((entry) => WebToolRegistry.parseDeferredNamespaceEntry(entry))
+      .filter((entry) => Boolean(entry.name));
+
+    const matchedEntry = parsedEntries.find((entry) => {
+      const entryLower = entry.name.toLowerCase();
+      return (
+        entryLower === lower ||
+        entryLower.replace(/^mcp__/, "") === lower.replace(/^mcp__/, "")
+      );
+    });
+
+    const isRawMcpNamespace = /^mcp__[a-z0-9_.-]+$/i.test(trimmed);
+    if (!matchedEntry && !isRawMcpNamespace) {
+      return trimmed;
+    }
+
+    const readableBase = (matchedEntry?.name || trimmed)
+      .replace(/^mcp__/i, "")
+      .replace(/[_./-]+/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+
+    const desc = matchedEntry?.description?.trim() || "";
+    const isGenericDesc =
+      !desc ||
+      desc.toLowerCase().replace(/\.+$/, "") ===
+        `tools in the ${(matchedEntry?.name || "").toLowerCase()} namespace`;
+
+    if (isGenericDesc) {
+      return readableBase || trimmed;
+    }
+
+    const firstClause = (
+      desc.split(/(?:\.\s+|\s*;\s*)/)[0]?.replace(/\.+$/, "") || desc
+    )
+      .replace(/[`"]/g, "")
+      .replace(/[_]+/g, " ")
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(0, 90)
+      .trim();
+
+    if (!firstClause) {
+      return readableBase || trimmed;
+    }
+    if (
+      readableBase &&
+      !firstClause.toLowerCase().includes(readableBase.toLowerCase())
+    ) {
+      return `${readableBase} ${firstClause}`.trim();
+    }
+    return firstClause;
+  }
+
+  /**
    * Chuẩn hóa và forward tool call sang đúng native tool do Codex quảng bá.
    */
   static mapToolCall(
     raw: WebRawToolCall,
-    clientTools: CodexTool[] = []
+    clientTools: CodexTool[] = [],
+    options?: { deferredNamespaces?: readonly string[] },
   ): WebMappedToolCall {
 
     const normalized = normalizeWebToolArguments(raw.name, raw.arguments);
@@ -180,6 +251,19 @@ export class WebToolBridge {
 
     if (toolName === "request_user_input") {
       parsedArgs = normalizeRequestUserInputArgs(parsedArgs);
+    }
+
+    if (toolName === "tool_search" && typeof parsedArgs.query === "string") {
+      const expandedQuery = WebToolBridge.normalizeToolSearchQuery(
+        parsedArgs.query,
+        options?.deferredNamespaces,
+      );
+      if (expandedQuery && expandedQuery !== parsedArgs.query) {
+        console.log(
+          `[WEB TOOL BRIDGE] Expanded namespace tool_search query "${parsedArgs.query}" -> "${expandedQuery}"`,
+        );
+        parsedArgs = { ...parsedArgs, query: expandedQuery };
+      }
     }
 
     if (toolName === "exec_command" || toolName === "run_command") {

@@ -14,6 +14,7 @@ type SuccessfulWebProtocolResult = Exclude<
 export interface EmitWebProtocolResponseOptions {
   result: SuccessfulWebProtocolResult;
   clientTools: CodexTool[];
+  deferredNamespaces?: readonly string[];
   emit: (event: AdapterEvent) => void;
   createCallId: () => string;
   usage?: CodexUsage;
@@ -34,6 +35,7 @@ export function emitWebProtocolResponse(
   const {
     result,
     clientTools,
+    deferredNamespaces,
     emit,
     createCallId,
     usage,
@@ -71,7 +73,9 @@ export function emitWebProtocolResponse(
   }
 
   for (const rawCall of result.calls) {
-    const mapped = WebToolBridge.mapToolCall(rawCall, clientTools);
+    const mapped = WebToolBridge.mapToolCall(rawCall, clientTools, {
+      deferredNamespaces,
+    });
     const callId = rawCall.id || createCallId();
     const serializedArguments = typeof mapped.arguments === "string"
       ? mapped.arguments
