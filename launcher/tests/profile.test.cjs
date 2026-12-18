@@ -24,8 +24,12 @@ test("DEV launcher profile isolates every durable home from production", () => {
   assert.notEqual(development.codexHome, production.codexHome);
   assert.notEqual(development.userData, production.userData);
   assert.notEqual(development.browserPartition, production.browserPartition);
+  assert.notEqual(development.assistantDataDir, production.assistantDataDir);
+  assert.notEqual(development.assistantWorkspaceDir, production.assistantWorkspaceDir);
   assert.equal(development.userData, path.join(development.coreHome, "launcher"));
   assert.equal(development.codexHome, path.join(development.coreHome, "codex-home"));
+  assert.equal(development.assistantDataDir, path.join(development.coreHome, "assistant-data"));
+  assert.equal(development.assistantWorkspaceDir, path.join(development.coreHome, "assistant-workspace"));
 });
 
 test("DEV launcher refuses an explicit home collision with production", () => {

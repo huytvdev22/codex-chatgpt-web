@@ -42,7 +42,8 @@ Usage:
   codex-chatgpt-web performance get --session ID_OR_NAME [--json]
   codex-chatgpt-web serve
   codex-chatgpt-web service <status|install|start|restart|stop|cancel-turns>
-  codex-chatgpt-web mcp schedule
+  codex-chatgpt-web assistant <serve|setup|doctor|status>
+  codex-chatgpt-web mcp <schedule|assistant-telegram>
   codex-chatgpt-web uninstall --yes
 
 Setup options:
@@ -470,8 +471,19 @@ async function main(): Promise<void> {
   } else if (command === "mcp") {
     const action = args.shift();
     assertNoArgs(args);
-    if (action !== "schedule") throw new Error("MCP command must be: mcp schedule");
-    await runScheduleMcpServer();
+    if (action === "schedule") {
+      await runScheduleMcpServer();
+    } else if (action === "assistant-telegram") {
+      const { runAssistantTelegramMcpServer } = await import(
+        "./telegram-assistant/mcp/assistant-telegram-mcp-server"
+      );
+      await runAssistantTelegramMcpServer();
+    } else {
+      throw new Error("MCP command must be: mcp <schedule|assistant-telegram>");
+    }
+  } else if (command === "assistant") {
+    const { runAssistantCli } = await import("./telegram-assistant/assistant-cli");
+    await runAssistantCli(args);
   } else if (command === "service") await serviceCommand(args);
   else if (command === "hook") {
     const action = args.shift();

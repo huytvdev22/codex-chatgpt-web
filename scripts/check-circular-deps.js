@@ -110,6 +110,7 @@ if (isMain) {
     ? [path.isAbsolute(explicitArg) ? explicitArg : path.join(projectRoot, explicitArg)]
     : [
         path.join(projectRoot, "src/adapters/web"),
+        path.join(projectRoot, "src/telegram-assistant"),
         ...fs
           .readdirSync(path.join(projectRoot, "src/adapters"), { withFileTypes: true })
           .filter((entry) => entry.isDirectory() && entry.name !== "web")

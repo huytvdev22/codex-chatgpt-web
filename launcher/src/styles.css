@@ -6131,3 +6131,308 @@ dialog.models-edit-dialog::backdrop {
   flex-shrink: 0;
 }
 
+
+/* Telegram Assistant Surface */
+.assistant-header .assistant-title-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.assistant-beta-badge {
+  display: inline-flex;
+  align-items: center;
+  vertical-align: middle;
+  margin-left: 6px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: var(--text-xs);
+  font-weight: 600;
+  background: var(--color-background-tertiary);
+  color: var(--color-text-secondary);
+  border: 1px solid var(--color-border-light);
+}
+
+.assistant-banner {
+  padding: 10px 14px;
+  margin-bottom: 14px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--color-border-light);
+  background: var(--color-background-surface);
+  color: var(--color-text-secondary);
+  font-size: var(--text-sm);
+}
+
+.assistant-control-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+}
+
+.assistant-autostart-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  font-size: var(--text-sm);
+  color: var(--color-text-secondary);
+}
+
+.assistant-subtabs {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 16px;
+}
+
+.assistant-tab-stack {
+  display: grid;
+  gap: 14px;
+}
+
+.assistant-cards-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 12px;
+}
+
+.assistant-card {
+  display: grid;
+  gap: 10px;
+  padding: 14px 16px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--color-border-light);
+  background: var(--color-background-surface);
+}
+
+.assistant-card h3 {
+  margin: 0;
+  font-size: var(--text-base);
+}
+
+.assistant-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.assistant-card-meta {
+  margin: 0;
+  font-size: var(--text-xs);
+  color: var(--color-text-secondary);
+  word-break: break-word;
+}
+
+.assistant-card-error {
+  margin: 0;
+  font-size: var(--text-xs);
+  color: var(--color-text-error);
+  word-break: break-word;
+}
+
+.assistant-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: var(--text-xs);
+  font-weight: 600;
+  border: 1px solid var(--color-border-light);
+}
+
+.assistant-pill.is-ok {
+  color: var(--color-text-success, #16a34a);
+  background: color-mix(in srgb, #16a34a 12%, transparent);
+}
+
+.assistant-pill.is-warn {
+  color: var(--color-text-warning, #d97706);
+  background: color-mix(in srgb, #d97706 12%, transparent);
+}
+
+.assistant-pill.is-error {
+  color: var(--color-text-error);
+  background: color-mix(in srgb, var(--color-text-error) 12%, transparent);
+}
+
+.assistant-pill.is-muted {
+  color: var(--color-text-secondary);
+  background: var(--color-background-tertiary);
+}
+
+.assistant-row-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.assistant-kv-list {
+  display: grid;
+  gap: 6px;
+}
+
+.assistant-kv-list > div {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  font-size: var(--text-xs);
+  color: var(--color-text-secondary);
+}
+
+.assistant-form-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 12px;
+}
+
+.assistant-field {
+  display: grid;
+  gap: 6px;
+  font-size: var(--text-xs);
+  color: var(--color-text-secondary);
+}
+
+.assistant-field-wide {
+  grid-column: 1 / -1;
+}
+
+.assistant-field input,
+.assistant-field select,
+.assistant-inline-input input,
+.assistant-card select,
+.assistant-memory-editor {
+  padding: 7px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--color-border-light);
+  background: var(--color-background-primary, var(--color-background-surface));
+  color: var(--color-text-primary);
+  font-size: var(--text-sm);
+}
+
+.assistant-inline-input {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.assistant-inline-input input {
+  flex: 1;
+  min-width: 0;
+}
+
+.assistant-setting-inline {
+  padding: 8px 0 0;
+  border-top: 1px solid var(--color-border-light);
+}
+
+.assistant-inline-success {
+  font-size: var(--text-xs);
+  color: var(--color-text-success, #16a34a);
+}
+
+.assistant-chip-list {
+  display: grid;
+  gap: 8px;
+}
+
+.assistant-list-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--color-border-light);
+  background: var(--color-background-tertiary);
+}
+
+.assistant-list-row code {
+  word-break: break-all;
+  font-size: var(--text-xs);
+}
+
+.assistant-sub-label {
+  font-size: var(--text-xs);
+  font-weight: 600;
+  color: var(--color-text-secondary);
+}
+
+.assistant-pill-wrap {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-top: 6px;
+}
+
+.assistant-host-skills {
+  display: grid;
+  gap: 4px;
+}
+
+.assistant-mcp-meta {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.assistant-denylist {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.assistant-deny-tag {
+  padding: 3px 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--color-border-light);
+  background: var(--color-background-tertiary);
+  font-size: var(--text-xs);
+}
+
+.assistant-memory-editor {
+  width: 100%;
+  resize: vertical;
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  line-height: 1.5;
+  box-sizing: border-box;
+}
+
+.assistant-table-wrap {
+  overflow-x: auto;
+}
+
+.assistant-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--text-xs);
+}
+
+.assistant-table th,
+.assistant-table td {
+  text-align: left;
+  padding: 7px 8px;
+  border-bottom: 1px solid var(--color-border-light);
+  vertical-align: top;
+}
+
+.assistant-muted {
+  margin: 0;
+  font-size: var(--text-xs);
+  color: var(--color-text-tertiary);
+}
+
+.assistant-alert-list {
+  margin: 0;
+  padding-left: 18px;
+  font-size: var(--text-xs);
+}
