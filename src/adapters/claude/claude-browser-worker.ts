@@ -174,6 +174,18 @@ export class ClaudeBrowserWorker extends BaseWebBrowserWorker<
   }
 
   /**
+   * Phát hiện sớm hộp `Paused` / `safeguards flagged` / `[reasoning_extraction]`
+   * thay thế ô nhập liệu trên Claude.ai để fail-fast thay vì chờ timeout composer.
+   */
+  public async assertNotSafeguardPaused(page: Page): Promise<void> {
+    const safeguardError = await this.domObserver
+      .detectVisibleSafeguardError(page)
+      .catch(() => "");
+    if (!safeguardError) return;
+    throw new Error(`[Claude Web Error] ${safeguardError}`);
+  }
+
+  /**
    * Đóng các popup/dialog chặn màn hình trên Claude.ai (ví dụ modal
    * `Upgrade to keep chatting` với nút `Not now` hoặc nút `Close` / phím `Escape`).
    */
@@ -358,6 +370,7 @@ export class ClaudeBrowserWorker extends BaseWebBrowserWorker<
       metrics ? metrics.measure(field, operation) : operation();
     this.assertNotAuthRedirect(page.url());
     await this.assertNotAtUsageLimit(page);
+    await this.assertNotSafeguardPaused(page);
     await this.dismissBlockingDialogs(page, options.signal).catch(() => false);
     await measure("composerReadyMs", () =>
       this.waitForVisibleComposer(page, 20_000, options.signal),
@@ -839,6 +852,7 @@ export class ClaudeBrowserWorker extends BaseWebBrowserWorker<
     }
 
     await this.assertNotAtUsageLimit(page);
+    await this.assertNotSafeguardPaused(page);
     const errorMessage = `[claude-worker] Không thể xác nhận prompt đã được gửi trong 15 giây (clickAttempted=${clickAttempted}, clickOutcome=${clickOutcome}, trialFailures=${trialFailures}, composerLength=${lastComposerLength ?? "unreadable"}, domBusy=${lastDomBusy}, inFlight=${this.hasInFlightGeneration(page)}${lastErrorDetail ? `, detail=${lastErrorDetail}` : ""}).`;
     if (!clickAttempted && lastDomBusy) {
       throw new BrowserComposerBusyError(errorMessage);
@@ -1102,6 +1116,7 @@ export class ClaudeBrowserWorker extends BaseWebBrowserWorker<
     signal?: AbortSignal,
   ): Promise<void> {
     const deadline = Date.now() + timeoutMs;
+    let pollCount = 0;
     while (Date.now() < deadline) {
       if (signal?.aborted) {
         throw new DOMException("Claude turn aborted", "AbortError");
@@ -1111,8 +1126,13 @@ export class ClaudeBrowserWorker extends BaseWebBrowserWorker<
         CLAUDE_SELECTORS.composer,
       );
       if (visible) return;
+      pollCount += 1;
+      if (pollCount % 5 === 0) {
+        await this.assertNotSafeguardPaused(page);
+      }
       await page.waitForTimeout(100);
     }
+    await this.assertNotSafeguardPaused(page);
     throw new Error(
       `[claude-worker] Không tìm thấy ô nhập liệu Claude hiển thị sau ${timeoutMs}ms.`,
     );

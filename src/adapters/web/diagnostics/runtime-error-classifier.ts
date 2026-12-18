@@ -141,6 +141,20 @@ export function classifyRuntimeDiagnosticError(
   }
 
   if (
+    lower.includes("safeguards flagged") ||
+    lower.includes("safeguard flagged") ||
+    lower.includes("reasoning_extraction") ||
+    lower.includes("content_policy_violation")
+  ) {
+    return {
+      category: "bridge",
+      errorCode: "SAFEGUARD_BLOCKED",
+      errorMessage,
+      stack,
+    };
+  }
+
+  if (
     lower.includes("cdp") ||
     lower.includes("playwright") ||
     lower.includes("target closed") ||

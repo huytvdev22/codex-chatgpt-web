@@ -11,6 +11,7 @@ import {
   ClaudeDomObserver,
   claudeConversationKey,
   createClaudeAdapter,
+  detectClaudeSafeguardPausedError,
   detectClaudeUsageLimitError,
   isClaudeAuthUrl,
   isClaudeGenerationRequest,
@@ -25,7 +26,11 @@ import { BrowserComposerBusyError } from "../src/adapters/web/browser";
 import type { WebProviderDefinition } from "../src/adapters/web/definition";
 import { WebTurnEngine } from "../src/adapters/web/engine";
 import type { CodexParsedRequest } from "../src/types";
-import { adapterFailureFromMessage, isInsufficientQuotaMessage } from "../src/lib/errors";
+import {
+  adapterFailureFromMessage,
+  isInsufficientQuotaMessage,
+  isSafeguardPolicyMessage,
+} from "../src/lib/errors";
 import { classifyRuntimeDiagnosticError } from "../src/adapters/web/diagnostics/runtime-error-classifier";
 import { parseQuotaResetDelayMs } from "../src/limits/profile-cooldown-store";
 
@@ -1016,5 +1021,286 @@ describe("ClaudeAdapter contract, URL helpers, discovery & response selection", 
         { prompt: "hi", onChunk: () => {} },
       ),
     ).toBe(450);
+  });
+
+  test("detectClaudeSafeguardPausedError, ClaudeDomObserver, ClaudeBrowserWorker & error classifiers nhận diện hộp Paused [reasoning_extraction]", async () => {
+    const samplePaused =
+      "Paused Edit and retry with Sonnet 5.5 Sonnet 5.5's safeguards flagged this message. This sometimes happens with safe, normal conversations. Send feedback or learn more. Details: [reasoning_extraction]";
+
+    expect(detectClaudeSafeguardPausedError(samplePaused)).toBe(samplePaused);
+    expect(detectClaudeSafeguardPausedError("Normal assistant text")).toBe("");
+
+    // Phân loại HTTP 400 content_policy_violation + SAFEGUARD_BLOCKED, không nhầm 429/401
+    const wrappedErr = `[Claude Web Error] ${samplePaused}`;
+    expect(isSafeguardPolicyMessage(wrappedErr)).toBe(true);
+    expect(isInsufficientQuotaMessage(wrappedErr)).toBe(false);
+    const failure = adapterFailureFromMessage(wrappedErr);
+    expect(failure.httpStatus).toBe(400);
+    expect(failure.error.type).toBe("invalid_request_error");
+    expect(failure.error.code).toBe("content_policy_violation");
+
+    const diag = classifyRuntimeDiagnosticError(new Error(wrappedErr));
+    expect(diag?.category).toBe("bridge");
+    expect(diag?.errorCode).toBe("SAFEGUARD_BLOCKED");
+
+    // applyStatus phải ném lỗi ngay cả khi câu trả lời cắt cụt vẫn có nút Copy và đã ổn định
+    const observer = new ClaudeDomObserver();
+    const obsState = observer.createRuntimeState();
+    const baseline = {
+      assistantCount: 0,
+      userCount: 1,
+      initialLatestText: "",
+      previousLatestText: "",
+      hasSeenGenerating: false,
+      stableCount: 0,
+    };
+    expect(() =>
+      observer.applyStatus(obsState, baseline, {
+        url: "https://claude.ai/chat/14d0c7c7-9f04-3a39-9e50-aa69f13cac35",
+        isGenerating: false,
+        isStreamingAttr: false,
+        hasNewResponse: true,
+        turnStatusText: "",
+        hasCopyControl: true,
+        rawHtml: "<p>Board (row, col): O has G7 (6,6),</p>",
+        rawText: "Board (row, col): O has G7 (6,6),",
+        singleCodeBlockText: null,
+        lightweightLength: 32,
+        detectedWebError: samplePaused,
+        hasCloudflareChallenge: false,
+      }),
+    ).toThrow(/\[Claude Web Error\].*reasoning_extraction/);
+
+    // Kiểm tra quét DOM bằng TreeWalker (cả dạng banner alert lẫn hộp Paused thay thế composer)
+    // và đảm bảo không bắt nhầm nội dung bên trong assistant-message / user-message
+    interface FakeDomNode {
+      nodeType: number;
+      tagName?: string;
+      textContent: string;
+      innerText?: string;
+      innerHTML?: string;
+      attributes?: Record<string, string>;
+      children?: FakeDomNode[];
+      parentElement: FakeDomNode | null;
+      nextElementSibling: FakeDomNode | null;
+      getBoundingClientRect?: () => { width: number; height: number };
+      getAttribute?: (k: string) => string | null;
+      matches?: (sel: string) => boolean;
+      closest?: (sel: string) => FakeDomNode | null;
+      querySelectorAll?: (sel: string) => FakeDomNode[];
+      querySelector?: (sel: string) => FakeDomNode | null;
+      cloneNode?: (deep?: boolean) => FakeDomNode;
+      remove?: () => void;
+    }
+
+    const matchesPart = (el: FakeDomNode, part: string): boolean => {
+      if (el.nodeType !== 1) return false;
+      const attrs = el.attributes || {};
+      if (part === '[data-testid="assistant-message"]') {
+        return attrs["data-testid"] === "assistant-message";
+      }
+      if (part === '[data-testid="user-message"]') {
+        return attrs["data-testid"] === "user-message";
+      }
+      if (part === '[role="alert"]') return attrs.role === "alert";
+      if (part === '[data-cds="Banner"]') return attrs["data-cds"] === "Banner";
+      if (part === '[data-testid="hub-composer-notices"]') {
+        return attrs["data-testid"] === "hub-composer-notices";
+      }
+      if (part === '[data-testid="hub-turn-failure-announcer"]') {
+        return attrs["data-testid"] === "hub-turn-failure-announcer";
+      }
+      if (part === "nav" || part === "aside" || part === "script" || part === "style") {
+        return (el.tagName || "").toLowerCase() === part;
+      }
+      return false;
+    };
+
+    const makeNode = (
+      nodeType: number,
+      tagName: string | undefined,
+      attrs: Record<string, string>,
+      textContent: string,
+    ): FakeDomNode => {
+      const node: FakeDomNode = {
+        nodeType,
+        tagName,
+        textContent,
+        innerText: textContent,
+        innerHTML: `<p>${textContent}</p>`,
+        attributes: attrs,
+        children: [],
+        parentElement: null,
+        nextElementSibling: null,
+        getBoundingClientRect: () => ({ width: 400, height: 80 }),
+        getAttribute: (k: string) => node.attributes?.[k] ?? null,
+        matches(sel: string) {
+          return sel
+            .split(",")
+            .map((s) => s.trim())
+            .some((part) => matchesPart(node, part));
+        },
+        closest(sel: string) {
+          let cur: FakeDomNode | null = node;
+          while (cur) {
+            if (cur.matches?.(sel)) return cur;
+            cur = cur.parentElement;
+          }
+          return null;
+        },
+        querySelectorAll(sel: string) {
+          const out: FakeDomNode[] = [];
+          const walk = (cur: FakeDomNode) => {
+            for (const c of cur.children || []) {
+              if (c.nodeType === 1 && c.matches?.(sel)) out.push(c);
+              walk(c);
+            }
+          };
+          walk(node);
+          return out;
+        },
+        querySelector(sel: string) {
+          return node.querySelectorAll?.(sel)[0] ?? null;
+        },
+        cloneNode() {
+          return makeNode(node.nodeType, node.tagName, { ...(node.attributes || {}) }, node.textContent);
+        },
+        remove() {},
+      };
+      return node;
+    };
+
+    const appendChild = (parent: FakeDomNode, child: FakeDomNode) => {
+      child.parentElement = parent;
+      parent.children?.push(child);
+    };
+
+    const buildTreeWalkerDoc = (bodyEl: FakeDomNode) => ({
+      body: bodyEl,
+      title: "Claude",
+      querySelectorAll: (sel: string) => bodyEl.querySelectorAll?.(sel) ?? [],
+      querySelector: (sel: string) => bodyEl.querySelector?.(sel) ?? null,
+      createTreeWalker: (rootEl: FakeDomNode) => {
+        const textNodes: FakeDomNode[] = [];
+        const walk = (cur: FakeDomNode) => {
+          if (cur.nodeType === 3) textNodes.push(cur);
+          for (const c of cur.children || []) walk(c);
+        };
+        walk(rootEl);
+        let idx = -1;
+        return {
+          nextNode: () => {
+            idx += 1;
+            return textNodes[idx] ?? null;
+          },
+        };
+      },
+    });
+
+    const origDoc = (globalThis as Record<string, unknown>).document;
+    const origWin = (globalThis as Record<string, unknown>).window;
+    const origGetComputedStyle = (globalThis as Record<string, unknown>).getComputedStyle;
+    const origNodeFilter = (globalThis as Record<string, unknown>).NodeFilter;
+    const origLoc = (globalThis as Record<string, unknown>).location;
+
+    (globalThis as Record<string, unknown>).window = {
+      getComputedStyle: () => ({ display: "block", visibility: "visible" }),
+    };
+    (globalThis as Record<string, unknown>).getComputedStyle = () => ({
+      display: "block",
+      visibility: "visible",
+    });
+    (globalThis as Record<string, unknown>).NodeFilter = { SHOW_TEXT: 4 };
+    (globalThis as Record<string, unknown>).location = {
+      href: "https://claude.ai/chat/14d0c7c7-9f04-3a39-9e50-aa69f13cac35",
+    };
+
+    try {
+      const fakePage = {
+        evaluate: async <T, A>(fn: (arg: A) => T, arg: A) => fn(arg),
+        waitForTimeout: async () => {},
+      } as unknown as Page;
+
+      // Case A: Hộp Paused là div thay thế composer (không có role="alert")
+      const bodyA = makeNode(1, "BODY", {}, "");
+      const assistantMsg = makeNode(
+        1,
+        "DIV",
+        { "data-testid": "assistant-message" },
+        "Board (row, col): O has G7 (6,6),",
+      );
+      const pausedBox = makeNode(1, "DIV", {}, samplePaused);
+      const pausedHeading = makeNode(1, "DIV", {}, "");
+      appendChild(pausedHeading, makeNode(3, undefined, {}, "Paused"));
+      const pausedDesc = makeNode(1, "P", {}, "");
+      appendChild(
+        pausedDesc,
+        makeNode(
+          3,
+          undefined,
+          {},
+          "Sonnet 5.5's safeguards flagged this message.",
+        ),
+      );
+      const pausedDetails = makeNode(1, "DIV", {}, "");
+      appendChild(
+        pausedDetails,
+        makeNode(3, undefined, {}, "Details: [reasoning_extraction]"),
+      );
+      appendChild(pausedBox, pausedHeading);
+      appendChild(pausedBox, pausedDesc);
+      appendChild(pausedBox, pausedDetails);
+      appendChild(bodyA, assistantMsg);
+      appendChild(bodyA, pausedBox);
+      (globalThis as Record<string, unknown>).document = buildTreeWalkerDoc(bodyA);
+
+      const detectedA = await observer.detectVisibleSafeguardError(fakePage);
+      expect(detectedA).toContain("safeguards flagged");
+      expect(detectedA).toContain("reasoning_extraction");
+
+      const statusA = await observer.captureStatus(fakePage, baseline);
+      expect(statusA.detectedWebError).toContain("safeguards flagged");
+
+      const worker = new ClaudeBrowserWorker();
+      await expect(worker.assertNotSafeguardPaused(fakePage)).rejects.toThrow(
+        /\[Claude Web Error\].*reasoning_extraction/,
+      );
+
+      // Case B: Chuỗi chỉ nằm trong assistant-message / user-message -> không được bắt nhầm
+      const bodyB = makeNode(1, "BODY", {}, "");
+      const userMsgB = makeNode(1, "DIV", { "data-testid": "user-message" }, "");
+      appendChild(
+        userMsgB,
+        makeNode(3, undefined, {}, "Tại sao báo Details: [reasoning_extraction]?"),
+      );
+      const assistantMsgB = makeNode(
+        1,
+        "DIV",
+        { "data-testid": "assistant-message" },
+        "",
+      );
+      appendChild(
+        assistantMsgB,
+        makeNode(
+          3,
+          undefined,
+          {},
+          "Lỗi safeguards flagged this message thường là false positive.",
+        ),
+      );
+      appendChild(bodyB, userMsgB);
+      appendChild(bodyB, assistantMsgB);
+      (globalThis as Record<string, unknown>).document = buildTreeWalkerDoc(bodyB);
+
+      expect(await observer.detectVisibleSafeguardError(fakePage)).toBe("");
+      const statusB = await observer.captureStatus(fakePage, baseline);
+      expect(statusB.detectedWebError).toBe("");
+    } finally {
+      (globalThis as Record<string, unknown>).document = origDoc;
+      (globalThis as Record<string, unknown>).window = origWin;
+      (globalThis as Record<string, unknown>).getComputedStyle = origGetComputedStyle;
+      (globalThis as Record<string, unknown>).NodeFilter = origNodeFilter;
+      (globalThis as Record<string, unknown>).location = origLoc;
+    }
   });
 });

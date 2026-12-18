@@ -92,6 +92,16 @@ export function isModelTemporarilyUnavailableMessage(text: string): boolean {
   );
 }
 
+export function isSafeguardPolicyMessage(text: string): boolean {
+  const lower = text.toLowerCase();
+  return (
+    lower.includes("safeguards flagged") ||
+    lower.includes("safeguard flagged") ||
+    lower.includes("reasoning_extraction") ||
+    lower.includes("content_policy_violation")
+  );
+}
+
 export function isInsufficientQuotaMessage(text: string): boolean {
   const lower = text.toLowerCase();
   return (
@@ -214,6 +224,9 @@ export function classifyError(status: number, type: string, message: string): Co
   ) {
     return { message, type: "invalid_request_error", code: "invalid_request_error" };
   }
+  if (isSafeguardPolicyMessage(text)) {
+    return { message, type: "invalid_request_error", code: "content_policy_violation" };
+  }
   if (status >= 500) {
     return { message, type: "server_error", code: "upstream_server_error" };
   }
@@ -263,6 +276,7 @@ export function inferHttpStatusFromAdapterMessage(message: string): number {
     lower.includes("temporarily") ||
     lower.includes("server is busy")
   ) return 503;
+  if (isSafeguardPolicyMessage(lower)) return 400;
   if (
     lower.includes("invalid") ||
     lower.includes("not found") ||

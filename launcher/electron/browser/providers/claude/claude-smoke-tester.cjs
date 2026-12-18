@@ -111,7 +111,7 @@ class ClaudeSmokeTester {
           const r = alertEl.getBoundingClientRect();
           if (r.width <= 0 && r.height <= 0) continue;
           const alertText = (alertEl.innerText || alertEl.textContent || "").trim();
-          if (alertText && /limit|error|expired|too many|overloaded|try again/i.test(alertText)) {
+          if (alertText && /limit|error|expired|too many|overloaded|try again|safeguards?\s+flagged|reasoning_extraction/i.test(alertText)) {
             return { ok: false, error: alertText };
           }
         }

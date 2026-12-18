@@ -67,8 +67,27 @@ export interface ClaudeObserverRuntimeState {
 const CLAUDE_USAGE_LIMIT_REGEX =
   /usage limit|reached your (?:[\w-]+\s+){0,3}limit|hit your (?:[\w-]+\s+){0,3}limit|message limit|limit resets|limit reached|out of (?:free )?messages|too many requests|rate limit|hết lượt|đạt giới hạn|giới hạn (?:sử dụng|tin nhắn)|hết tin nhắn/i;
 
+const CLAUDE_SAFEGUARD_PAUSED_REGEX =
+  /(?:safeguards?\s+flagged(?:\s+this\s+message)?|reasoning_extraction|edit and retry with\b)/i;
+
 const CLAUDE_WEB_ERROR_REGEX =
-  /usage limit|reached your (?:[\w-]+\s+){0,3}limit|hit your (?:[\w-]+\s+){0,3}limit|message limit|limit resets|limit reached|out of (?:free )?messages|too many requests|rate limit|overloaded|try again later|something went wrong|session has expired|unable to|error generating|hết lượt|đạt giới hạn|giới hạn (?:sử dụng|tin nhắn)|hết tin nhắn/i;
+  /usage limit|reached your (?:[\w-]+\s+){0,3}limit|hit your (?:[\w-]+\s+){0,3}limit|message limit|limit resets|limit reached|out of (?:free )?messages|too many requests|rate limit|overloaded|try again later|something went wrong|session has expired|unable to|error generating|safeguards?\s+flagged|reasoning_extraction|edit and retry with|hết lượt|đạt giới hạn|giới hạn (?:sử dụng|tin nhắn)|hết tin nhắn/i;
+
+/**
+ * Chuẩn hóa và kiểm tra thông báo hộp `Paused` do safeguard của Claude Web
+ * (ví dụ `Sonnet 5.5's safeguards flagged this message... Details: [reasoning_extraction]`).
+ */
+export function detectClaudeSafeguardPausedError(rawText: string): string {
+  const normalized = (rawText || "").replace(/\s+/g, " ").trim().slice(0, 300);
+  if (!normalized) return "";
+  if (
+    CLAUDE_SAFEGUARD_PAUSED_REGEX.test(normalized) ||
+    (/\bpaused\b/i.test(normalized) && /details:\s*\[/i.test(normalized))
+  ) {
+    return normalized;
+  }
+  return "";
+}
 
 /**
  * Chuẩn hóa và kiểm tra thông báo dính limit của Claude Web (bao gồm banner
@@ -177,6 +196,99 @@ export class ClaudeDomObserver {
     return "";
   }
 
+  /**
+   * Kiểm tra sớm hộp `Paused` / `safeguards flagged` / `[reasoning_extraction]`
+   * đang hiển thị thay thế ô nhập liệu trên Claude.ai.
+   */
+  public async detectVisibleSafeguardError(page: Page): Promise<string> {
+    if (typeof page.evaluate !== "function") return "";
+    const found = await page
+      .evaluate((selectors) => {
+        const isElementVisible = (el: Element): boolean => {
+          const rect = el.getBoundingClientRect();
+          if (rect.width <= 0 || rect.height <= 0) return false;
+          const style = window.getComputedStyle(el);
+          return style.display !== "none" && style.visibility !== "hidden";
+        };
+        const readText = (el: Element): string => {
+          const htmlEl = el as HTMLElement;
+          const raw =
+            typeof htmlEl.innerText === "string" && htmlEl.innerText.trim()
+              ? htmlEl.innerText
+              : el.textContent || "";
+          return raw.replace(/\s+/g, " ").trim();
+        };
+        const isIgnoredRegion = (el: Element): boolean =>
+          Boolean(
+            el.closest(
+              `${selectors.assistantMessage}, ${selectors.userMessage}, nav, aside, script, style`,
+            ),
+          );
+        const matchesSafeguard = (text: string): boolean =>
+          /safeguards?\s+flagged/i.test(text) ||
+          /\breasoning_extraction\b/i.test(text) ||
+          (/\bpaused\b/i.test(text) &&
+            (/details:\s*\[/i.test(text) || /edit and retry/i.test(text)));
+
+        for (const notice of document.querySelectorAll<HTMLElement>(selectors.notices)) {
+          if (isIgnoredRegion(notice)) continue;
+          if (!isElementVisible(notice)) continue;
+          const text = readText(notice);
+          if (text && matchesSafeguard(text)) {
+            return text.slice(0, 300);
+          }
+        }
+
+        if (typeof document.createTreeWalker === "function" && document.body) {
+          const walker = document.createTreeWalker(
+            document.body,
+            NodeFilter.SHOW_TEXT,
+          );
+          let node: Node | null;
+          while ((node = walker.nextNode())) {
+            const raw = (node.textContent || "").trim();
+            if (
+              !raw ||
+              !/safeguards?\s+flagged|reasoning_extraction|edit and retry with/i.test(
+                raw,
+              )
+            ) {
+              continue;
+            }
+            const parent = node.parentElement;
+            if (!parent || isIgnoredRegion(parent) || !isElementVisible(parent)) {
+              continue;
+            }
+            let container: HTMLElement = parent;
+            let cursor: HTMLElement | null = parent.parentElement;
+            for (let depth = 0; depth < 4 && cursor; depth += 1) {
+              if (
+                isIgnoredRegion(cursor) ||
+                cursor.querySelector(
+                  `${selectors.assistantMessage}, ${selectors.userMessage}`,
+                )
+              ) {
+                break;
+              }
+              const candidateText = readText(cursor);
+              if (candidateText.length > 600) break;
+              container = cursor;
+              cursor = cursor.parentElement;
+            }
+            const containerText = readText(container);
+            if (containerText && matchesSafeguard(containerText)) {
+              return containerText.slice(0, 300);
+            }
+          }
+        }
+
+        return "";
+      }, CLAUDE_SELECTORS)
+      .catch(() => "");
+
+    return detectClaudeSafeguardPausedError(found || "");
+  }
+
   public async captureBaseline(page: Page): Promise<ClaudeResponseBaseline> {
     const baseline = await page.evaluate(
       ({ assistantSelector, userSelector }) => {
@@ -273,16 +385,90 @@ export class ClaudeDomObserver {
         }
         if (!detectedWebError) {
           for (const notice of document.querySelectorAll<HTMLElement>(selectors.notices)) {
-            if (notice.closest(selectors.assistantMessage)) continue;
+            if (
+              notice.closest(
+                `${selectors.assistantMessage}, ${selectors.userMessage}, nav, aside`,
+              )
+            ) {
+              continue;
+            }
             if (!isElementVisible(notice)) continue;
             const text = (notice.innerText || notice.textContent || "").trim();
             if (
               text &&
-              /limit|resets|out of (?:free )?messages|too many|overloaded|try again|something went wrong|expired|error|hết lượt|đạt giới hạn|giới hạn|hết tin nhắn/i.test(
+              /limit|resets|out of (?:free )?messages|too many|overloaded|try again|something went wrong|expired|error|safeguards?\s+flagged|reasoning_extraction|edit and retry with|hết lượt|đạt giới hạn|giới hạn|hết tin nhắn/i.test(
                 text,
               )
             ) {
               detectedWebError = text.replace(/\s+/g, " ").slice(0, 300);
+              break;
+            }
+          }
+        }
+        if (
+          !detectedWebError &&
+          typeof document.createTreeWalker === "function" &&
+          document.body
+        ) {
+          const isIgnoredSafeguardRegion = (el: Element): boolean =>
+            Boolean(
+              el.closest(
+                `${selectors.assistantMessage}, ${selectors.userMessage}, nav, aside, script, style`,
+              ),
+            );
+          const readCleanText = (el: Element): string =>
+            ((el as HTMLElement).innerText || el.textContent || "")
+              .replace(/\s+/g, " ")
+              .trim();
+          const walker = document.createTreeWalker(
+            document.body,
+            NodeFilter.SHOW_TEXT,
+          );
+          let textNode: Node | null;
+          while ((textNode = walker.nextNode())) {
+            const raw = (textNode.textContent || "").trim();
+            if (
+              !raw ||
+              !/safeguards?\s+flagged|reasoning_extraction|edit and retry with/i.test(
+                raw,
+              )
+            ) {
+              continue;
+            }
+            const parent = textNode.parentElement;
+            if (
+              !parent ||
+              isIgnoredSafeguardRegion(parent) ||
+              !isElementVisible(parent)
+            ) {
+              continue;
+            }
+            let container: HTMLElement = parent;
+            let cursor: HTMLElement | null = parent.parentElement;
+            for (let depth = 0; depth < 4 && cursor; depth += 1) {
+              if (
+                isIgnoredSafeguardRegion(cursor) ||
+                cursor.querySelector(
+                  `${selectors.assistantMessage}, ${selectors.userMessage}`,
+                )
+              ) {
+                break;
+              }
+              const candidateText = readCleanText(cursor);
+              if (candidateText.length > 600) break;
+              container = cursor;
+              cursor = cursor.parentElement;
+            }
+            const containerText = readCleanText(container);
+            if (
+              containerText &&
+              (/safeguards?\s+flagged/i.test(containerText) ||
+                /\breasoning_extraction\b/i.test(containerText) ||
+                (/\bpaused\b/i.test(containerText) &&
+                  (/details:\s*\[/i.test(containerText) ||
+                    /edit and retry/i.test(containerText))))
+            ) {
+              detectedWebError = containerText.slice(0, 300);
               break;
             }
           }

@@ -19,6 +19,7 @@ import {
 } from "./claude-clipboard-salvage";
 import {
   ClaudeDomObserver,
+  detectClaudeSafeguardPausedError,
   detectClaudeUsageLimitError,
   type ClaudeDomStatus,
   type ClaudeObserverRuntimeState,
@@ -77,6 +78,7 @@ export {
 };
 export {
   ClaudeDomObserver,
+  detectClaudeSafeguardPausedError,
   detectClaudeUsageLimitError,
   type ClaudeDomStatus,
   type ClaudeObserverRuntimeState,
