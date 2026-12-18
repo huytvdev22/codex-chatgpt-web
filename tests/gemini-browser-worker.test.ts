@@ -1890,6 +1890,252 @@ describe("GeminiBrowserWorker, DomObserver & ClipboardSalvage", () => {
     expect(selectedEffort).toBe("high");
   });
 
+  test("GeminiCapabilityPicker không làm đóng hover submenu Base UI khi chuột di chuyển tới Thinking item", async () => {
+    const picker = new GeminiCapabilityPicker();
+    let mainMenuOpen = false;
+    let submenuOpen = false;
+    let selectedEffort = "low" as "low" | "medium" | "high";
+    const triggerBox = { x: 896, y: 701, width: 154, height: 36 };
+    const thinkingTriggerBox = { x: 783, y: 584, width: 224, height: 50 };
+    const submenuBox = { x: 571, y: 584, width: 205, height: 50 };
+
+    const timeoutErr = () => {
+      const err = new Error("locator.click: Timeout 2000ms exceeded");
+      err.name = "TimeoutError";
+      return err;
+    };
+
+    const inBox = (x: number, y: number, b: { x: number; y: number; width: number; height: number }) =>
+      x >= b.x && x <= b.x + b.width && y >= b.y && y <= b.y + b.height;
+
+    const makeSubItem = (effort: "low" | "medium" | "high", label: string) => ({
+      isVisible: async () => submenuOpen,
+      boundingBox: async () => (submenuOpen ? submenuBox : null),
+      innerText: async () => (selectedEffort === effort ? `check_small\n${label}` : label),
+      getAttribute: async (attr: string) =>
+        attr === "aria-checked" ? (selectedEffort === effort ? "true" : "false") : null,
+      click: async () => {
+        if (!submenuOpen) throw timeoutErr();
+        selectedEffort = effort;
+        submenuOpen = false;
+        mainMenuOpen = false;
+      },
+    });
+
+    const subItems = [
+      makeSubItem("low", "Low\nFast and efficient"),
+      makeSubItem("medium", "Medium\nBalanced depth"),
+      makeSubItem("high", "High\nExtra thorough"),
+    ];
+
+    const fakePage = {
+      waitForTimeout: async () => {},
+      keyboard: {
+        press: async () => {
+          mainMenuOpen = false;
+          submenuOpen = false;
+        },
+      },
+      mouse: {
+        move: async (x: number, y: number) => {
+          // Base UI tự đóng hover submenu ngay nếu chuột di chuyển qua vùng ngoài trigger/submenu
+          if (submenuOpen && !inBox(x, y, thinkingTriggerBox) && !inBox(x, y, submenuBox)) {
+            submenuOpen = false;
+          }
+        },
+      },
+      locator: (selector: string) => {
+        if (selector === GEMINI_SELECTORS.modePickerTrigger) {
+          return {
+            first: () => ({
+              isVisible: async () => true,
+              isDisabled: async () => false,
+              boundingBox: async () => triggerBox,
+              getAttribute: async (attr: string) => {
+                if (attr === "aria-controls") return mainMenuOpen ? "_r_54_" : null;
+                if (attr === "aria-expanded") return mainMenuOpen ? "true" : "false";
+                return null;
+              },
+              click: async () => {
+                mainMenuOpen = true;
+              },
+            }),
+            count: async () => 1,
+          };
+        }
+        if (selector === "#_r_54_" || selector === GEMINI_SELECTORS.modeMenu) {
+          return {
+            first: () => ({
+              isVisible: async () => mainMenuOpen,
+              waitFor: async () => {},
+              locator: (inner: string) => {
+                if (inner === GEMINI_SELECTORS.thinkingLevelTrigger) {
+                  return {
+                    first: () => ({
+                      isVisible: async () => mainMenuOpen,
+                      boundingBox: async () => (mainMenuOpen ? thinkingTriggerBox : null),
+                      getAttribute: async (attr: string) =>
+                        attr === "aria-controls" ? (submenuOpen ? "_r_gr_" : null) : null,
+                      hover: async () => {
+                        submenuOpen = true;
+                      },
+                      click: async () => {
+                        submenuOpen = true;
+                      },
+                    }),
+                  };
+                }
+                if (inner.includes("bard-mode-option-56fdd199312815e2")) {
+                  return {
+                    first: () => ({
+                      isVisible: async () => mainMenuOpen,
+                      getAttribute: async (attr: string) =>
+                        attr === "aria-checked" ? "true" : null,
+                    }),
+                  };
+                }
+                return { count: async () => 1, nth: () => ({ isVisible: async () => false }) };
+              },
+            }),
+          };
+        }
+        if (selector === "#_r_gr_") {
+          return {
+            isVisible: async () => submenuOpen,
+            waitFor: async () => {},
+            locator: () => ({
+              count: async () => subItems.length,
+              nth: (i: number) => subItems[i]!,
+            }),
+          };
+        }
+        return { first: () => ({ isVisible: async () => false }) };
+      },
+    } as unknown as Page;
+
+    const result = await picker.ensureCapabilityDetailed(fakePage, {
+      modelSlug: "gemini/4-hydrogen",
+      modelLabel: "4 Hydrogen",
+      remoteModelId: "56fdd199312815e2",
+      thinkingEffort: "high",
+      isAccountDefault: true,
+    });
+
+    expect(result).toEqual({ modelSelected: true, thinkingSelected: true });
+    expect(selectedEffort).toBe("high");
+  });
+
+  test("GeminiCapabilityPicker không báo nhầm thinkingSelected=true khi submenu đóng sớm nhưng menu chính vẫn mở", async () => {
+    const picker = new GeminiCapabilityPicker();
+    let mainMenuOpen = false;
+    let submenuOpen = false;
+    let clickAttempts = 0;
+
+    const timeoutErr = () => {
+      const err = new Error("locator.click: Timeout 2000ms exceeded");
+      err.name = "TimeoutError";
+      return err;
+    };
+
+    const fakePage = {
+      waitForTimeout: async () => {},
+      keyboard: {
+        press: async () => {
+          mainMenuOpen = false;
+          submenuOpen = false;
+        },
+      },
+      context: () => ({}),
+      locator: (selector: string) => {
+        if (selector === GEMINI_SELECTORS.modePickerTrigger) {
+          return {
+            first: () => ({
+              isVisible: async () => true,
+              isDisabled: async () => false,
+              getAttribute: async (attr: string) => {
+                if (attr === "aria-controls") return mainMenuOpen ? "_r_54_" : null;
+                if (attr === "aria-expanded") return mainMenuOpen ? "true" : "false";
+                return null;
+              },
+              click: async () => {
+                mainMenuOpen = true;
+              },
+            }),
+            count: async () => 1,
+          };
+        }
+        if (selector === "#_r_54_" || selector === GEMINI_SELECTORS.modeMenu) {
+          return {
+            first: () => ({
+              isVisible: async () => mainMenuOpen,
+              waitFor: async () => {},
+              locator: (inner: string) => {
+                if (inner === GEMINI_SELECTORS.thinkingLevelTrigger) {
+                  return {
+                    first: () => ({
+                      isVisible: async () => mainMenuOpen,
+                      getAttribute: async (attr: string) =>
+                        attr === "aria-controls" ? (submenuOpen ? "_r_gr_" : null) : null,
+                      hover: async () => {
+                        submenuOpen = true;
+                      },
+                      click: async () => {
+                        submenuOpen = true;
+                      },
+                    }),
+                  };
+                }
+                if (inner.includes("bard-mode-option-56fdd199312815e2")) {
+                  return {
+                    first: () => ({
+                      isVisible: async () => mainMenuOpen,
+                      getAttribute: async (attr: string) =>
+                        attr === "aria-checked" ? "true" : null,
+                    }),
+                  };
+                }
+                return { count: async () => 1, nth: () => ({ isVisible: async () => false }) };
+              },
+            }),
+          };
+        }
+        if (selector === "#_r_gr_") {
+          return {
+            isVisible: async () => submenuOpen,
+            waitFor: async () => {},
+            locator: () => ({
+              count: async () => 1,
+              nth: () => ({
+                isVisible: async () => submenuOpen,
+                innerText: async () => "High\nExtra thorough",
+                getAttribute: async (attr: string) => (attr === "aria-checked" ? "false" : null),
+                evaluate: async () => "unsafe" as const,
+                click: async () => {
+                  clickAttempts += 1;
+                  // Giả lập submenu tự đóng trong khi menu chính vẫn mở
+                  submenuOpen = false;
+                  throw timeoutErr();
+                },
+              }),
+            }),
+          };
+        }
+        return { first: () => ({ isVisible: async () => false }) };
+      },
+    } as unknown as Page;
+
+    const result = await picker.ensureCapabilityDetailed(fakePage, {
+      modelSlug: "gemini/4-hydrogen",
+      modelLabel: "4 Hydrogen",
+      remoteModelId: "56fdd199312815e2",
+      thinkingEffort: "high",
+      isAccountDefault: true,
+    });
+
+    expect(clickAttempts).toBe(2);
+    expect(result).toEqual({ modelSelected: true, thinkingSelected: false });
+  });
+
   test("insertGeminiPrompt dùng .fill() thay vì replaceChildren cho Lexical editor [data-test-id='prompt-input'] khi prompt > 1500 ký tự", async () => {
     const worker = new TestableGeminiWorker();
     const calls: string[] = [];

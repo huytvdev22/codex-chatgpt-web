@@ -5,6 +5,7 @@
 
 | ID | Vấn đề / Lỗi | Providers | Trạng thái | File chi tiết |
 | :--- | :--- | :--- | :--- | :--- |
+| **218** | Gemini Web (React Base UI) không chuyển Thinking level (`high`/`medium`/`low`) do đường chuột đóng hover submenu và false positive `"satisfied"` | `gemini`, `web`, `v2-responses`, `codex` | ⏳ Chờ User Test & Confirm | [218-gemini-base-ui-thinking-level-hover-submenu-false-positive.md](./218-gemini-base-ui-thinking-level-hover-submenu-false-positive.md) |
 | **217** | Nhận diện hộp `Paused` / `safeguards flagged` (`[reasoning_extraction]`) trên Claude Web & phân loại HTTP `400 content_policy_violation` (`SAFEGUARD_BLOCKED`) | `claude`, `web`, `diagnostics`, `errors` | ⏳ Chờ User Test & Confirm | [217-claude-safeguard-paused-reasoning-extraction-detection.md](./217-claude-safeguard-paused-reasoning-extraction-detection.md) |
 | **216** | Tối ưu độ trễ hậu hoàn tất (Post-Completion Network Lag) cho ChatGPT và các Web Adapter trên `/v2/responses` | `chatgpt`, `claude`, `gemini`, `ai-studio`, `duck-ai`, `v2-responses` | ⏳ Chờ User Test & Confirm | [216-chatgpt-and-web-adapters-post-completion-network-lag.md](./216-chatgpt-and-web-adapters-post-completion-network-lag.md) |
 | **215** | Chuẩn hóa OpenAPI 3.0.3 bằng `zod` + `zod-openapi` (shared validation, `/openapi.json`), kiểm định `@apidevtools/swagger-parser` & tối ưu Swagger UI | `all-providers`, `server`, `swagger`, `docs` | ⏳ Chờ User Test & Confirm | [215-openapi-zod-openapi-and-swagger-ui-standardization.md](./215-openapi-zod-openapi-and-swagger-ui-standardization.md) |

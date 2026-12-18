@@ -447,13 +447,34 @@ export class GeminiCapabilityPicker {
     item: Locator,
     options: {
       readonly menuSelector: string;
+      readonly parentMenuSelector?: string;
+      readonly skipMouseMove?: boolean;
       readonly signal?: AbortSignal;
       readonly expectChecked?: boolean;
     },
   ): Promise<void> {
     const rawMenu = page.locator(options.menuSelector);
     const menu = typeof rawMenu.first === "function" ? rawMenu.first() : rawMenu;
+    const rawParentMenu = options.parentMenuSelector
+      ? page.locator(options.parentMenuSelector)
+      : undefined;
+    const parentMenu = rawParentMenu
+      ? typeof rawParentMenu.first === "function"
+        ? rawParentMenu.first()
+        : rawParentMenu
+      : undefined;
     const canEvaluate = typeof item.evaluate === "function";
+
+    const isMenuClosedSatisfied = async (): Promise<boolean> => {
+      if (options.expectChecked === true) return false;
+      const subVisible = await menu.isVisible().catch(() => false);
+      if (subVisible) return false;
+      if (parentMenu && typeof parentMenu.isVisible === "function") {
+        const parentVisible = await parentMenu.isVisible().catch(() => false);
+        if (parentVisible) return false;
+      }
+      return true;
+    };
 
     const isSatisfied = async (): Promise<boolean> => {
       const checked =
@@ -463,20 +484,19 @@ export class GeminiCapabilityPicker {
               .catch(() => null)
           : null;
       if (checked === "true") return true;
-      if (options.expectChecked !== true) {
-        const menuVisible = await menu.isVisible().catch(() => false);
-        if (!menuVisible) return true;
-      }
-      return false;
+      return await isMenuClosedSatisfied();
     };
 
-    const { position } = await geminiHumanDriver.moveMouseToLocator(
-      page,
-      item,
-      { signal: options.signal },
-    );
-    if (position) {
-      await geminiHumanDriver.pause(page, 40, 90, options.signal);
+    let position: { x: number; y: number } | undefined;
+    if (options.skipMouseMove !== true) {
+      ({ position } = await geminiHumanDriver.moveMouseToLocator(
+        page,
+        item,
+        { signal: options.signal },
+      ));
+      if (position) {
+        await geminiHumanDriver.pause(page, 40, 90, options.signal);
+      }
     }
 
     await clickWithVerifiedCdpFallback(page, item, {
@@ -498,14 +518,12 @@ export class GeminiCapabilityPicker {
         }
       },
       readState: async (): Promise<VerifiedClickState> => {
-        if (
-          options.expectChecked !== true &&
-          typeof menu?.isVisible === "function" &&
-          !(await menu.isVisible().catch(() => true))
-        ) {
+        if (await isMenuClosedSatisfied()) {
           return "satisfied";
         }
-        if (!canEvaluate) return "satisfied";
+        if (!canEvaluate) {
+          return options.parentMenuSelector ? "unsafe" : "satisfied";
+        }
         try {
           return await item.evaluate(
             (element, selectors): VerifiedClickState => {
@@ -521,10 +539,13 @@ export class GeminiCapabilityPicker {
                 );
               };
               const menus = Array.from(document.querySelectorAll(selectors.menu)).filter(visible);
+              const parentMenus = selectors.parentMenu
+                ? Array.from(document.querySelectorAll(selectors.parentMenu)).filter(visible)
+                : [];
               if (element.getAttribute("aria-checked") === "true") {
                 return "satisfied";
               }
-              if (!selectors.expectChecked && menus.length === 0) {
+              if (!selectors.expectChecked && menus.length === 0 && parentMenus.length === 0) {
                 return "satisfied";
               }
               if (
@@ -539,6 +560,7 @@ export class GeminiCapabilityPicker {
             },
             {
               menu: options.menuSelector,
+              parentMenu: options.parentMenuSelector ?? "",
               expectChecked: options.expectChecked === true,
             },
             { timeout: 2_500 },
@@ -547,11 +569,7 @@ export class GeminiCapabilityPicker {
           if (options.signal?.aborted) {
             throw new DOMException("Gemini capability selection aborted", "AbortError");
           }
-          if (
-            options.expectChecked !== true &&
-            typeof menu?.isVisible === "function" &&
-            !(await menu.isVisible().catch(() => true))
-          ) {
+          if (await isMenuClosedSatisfied()) {
             return "satisfied";
           }
           return "unsafe";
@@ -900,112 +918,145 @@ export class GeminiCapabilityPicker {
     effort: GeminiThinkingEffort,
     signal?: AbortSignal,
   ): Promise<boolean> {
-    let menu = await this.resolveActiveModeMenu(page);
-    if (!(await menu.isVisible().catch(() => false))) {
-      await this.reopenMenuIfClosed(page, signal);
-      menu = await this.resolveActiveModeMenu(page);
-    }
-    const thinkingTrigger = menu
-      .locator(GEMINI_SELECTORS.thinkingLevelTrigger)
-      .first();
-    if (!(await thinkingTrigger.isVisible().catch(() => false))) {
-      return true;
-    }
-
-    let { submenu, submenuSelector } = await this.resolveThinkingSubmenu(page, thinkingTrigger);
-
-    if (await menu.isVisible().catch(() => false)) {
-      await thinkingTrigger.hover({ timeout: THINKING_HOVER_TIMEOUT_MS }).catch(() => {});
-      // UI Base UI mới chỉ gán aria-controls sau khi hover mở nested submenu.
-      ({ submenu, submenuSelector } = await this.resolveThinkingSubmenu(page, thinkingTrigger));
-      if (typeof submenu.waitFor === "function") {
-        await submenu.waitFor({ state: "visible", timeout: 300 }).catch(() => {});
-      } else {
-        await this.waitBriefly(page, 120);
-      }
-      ({ submenu, submenuSelector } = await this.resolveThinkingSubmenu(page, thinkingTrigger));
-    }
-
-    if (!(await submenu.isVisible().catch(() => false))) {
-      const { position: triggerPos } = await geminiHumanDriver.moveMouseToLocator(
-        page,
-        thinkingTrigger,
-        { signal },
-      );
-      if (triggerPos) {
-        await geminiHumanDriver.pause(page, 40, 90, signal);
-      }
-      await clickWithVerifiedCdpFallback(page, thinkingTrigger, {
-        timeoutMs: 1_500,
-        fallbackTimeoutMs: 3_000,
-        signal,
-        ...(triggerPos ? { clickPosition: triggerPos } : {}),
-        verifyPlaywright: async () => {
-          const refreshed = await this.resolveThinkingSubmenu(page, thinkingTrigger);
-          await refreshed.submenu.waitFor({ state: "visible", timeout: 1_500 });
-        },
-        readState: () =>
-          thinkingTrigger.evaluate(
-            (element, subSel): VerifiedClickState => {
-              const visible = (el: Element) => {
-                const rect = el.getBoundingClientRect();
-                const style = getComputedStyle(el);
-                return (
-                  rect.width > 0 &&
-                  rect.height > 0 &&
-                  style.display !== "none" &&
-                  style.visibility === "visible"
-                );
-              };
-              const controls = element.getAttribute("aria-controls");
-              const controlled = controls ? document.getElementById(controls) : null;
-              if (controlled && visible(controlled)) return "satisfied";
-              const sub = Array.from(document.querySelectorAll(subSel)).find(visible);
-              if (sub) return "satisfied";
-              if (
-                !element.isConnected ||
-                !visible(element) ||
-                element.closest(':disabled, [aria-disabled="true"], [inert]')
-              ) {
-                return "unsafe";
-              }
-              return "ready";
-            },
-            submenuSelector,
-            { timeout: 2_500 },
-          ),
-      }).catch(() => {});
-      await this.waitBriefly(page, 100);
-      ({ submenu, submenuSelector } = await this.resolveThinkingSubmenu(page, thinkingTrigger));
-    }
-
-    if (!(await submenu.isVisible().catch(() => false))) {
-      return false;
-    }
-
-    const subItems = submenu.locator(GEMINI_SELECTORS.modeRadioItem);
-    const subCount = await subItems.count();
     const matcher = EFFORT_LABELS[effort];
-    for (let i = 0; i < subCount; i += 1) {
-      const item = subItems.nth(i);
-      const rawText = (await item.innerText({ timeout: PICKER_READ_TIMEOUT_MS }).catch(() => "")) || "";
-      const text = stripUiIconTokens(rawText);
-      if (!matcher.test(text)) continue;
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      let menu = await this.resolveActiveModeMenu(page);
+      if (!(await menu.isVisible().catch(() => false))) {
+        await this.reopenMenuIfClosed(page, signal);
+        menu = await this.resolveActiveModeMenu(page);
+      }
+      const thinkingTrigger = menu
+        .locator(GEMINI_SELECTORS.thinkingLevelTrigger)
+        .first();
+      if (!(await thinkingTrigger.isVisible().catch(() => false))) {
+        return true;
+      }
 
-      const checked = await item
+      // Cập nhật tọa độ chuột về đúng hàng Thinking level trước khi mở hover submenu
+      // để tránh đường chuột cũ từ ngoài menu làm Base UI tự đóng submenu.
+      await geminiHumanDriver.moveMouseToLocator(page, thinkingTrigger, { signal });
+
+      let { submenu, submenuSelector } = await this.resolveThinkingSubmenu(page, thinkingTrigger);
+
+      if (await menu.isVisible().catch(() => false)) {
+        await thinkingTrigger.hover({ timeout: THINKING_HOVER_TIMEOUT_MS }).catch(() => {});
+        // UI Base UI mới chỉ gán aria-controls sau khi hover mở nested submenu.
+        ({ submenu, submenuSelector } = await this.resolveThinkingSubmenu(page, thinkingTrigger));
+        if (typeof submenu.waitFor === "function") {
+          await submenu.waitFor({ state: "visible", timeout: 300 }).catch(() => {});
+        } else {
+          await this.waitBriefly(page, 120);
+        }
+        ({ submenu, submenuSelector } = await this.resolveThinkingSubmenu(page, thinkingTrigger));
+      }
+
+      if (!(await submenu.isVisible().catch(() => false))) {
+        const { position: triggerPos } = await geminiHumanDriver.moveMouseToLocator(
+          page,
+          thinkingTrigger,
+          { signal },
+        );
+        if (triggerPos) {
+          await geminiHumanDriver.pause(page, 40, 90, signal);
+        }
+        await clickWithVerifiedCdpFallback(page, thinkingTrigger, {
+          timeoutMs: 1_500,
+          fallbackTimeoutMs: 3_000,
+          signal,
+          ...(triggerPos ? { clickPosition: triggerPos } : {}),
+          verifyPlaywright: async () => {
+            const refreshed = await this.resolveThinkingSubmenu(page, thinkingTrigger);
+            await refreshed.submenu.waitFor({ state: "visible", timeout: 1_500 });
+          },
+          readState: () =>
+            thinkingTrigger.evaluate(
+              (element, subSel): VerifiedClickState => {
+                const visible = (el: Element) => {
+                  const rect = el.getBoundingClientRect();
+                  const style = getComputedStyle(el);
+                  return (
+                    rect.width > 0 &&
+                    rect.height > 0 &&
+                    style.display !== "none" &&
+                    style.visibility === "visible"
+                  );
+                };
+                const controls = element.getAttribute("aria-controls");
+                const controlled = controls ? document.getElementById(controls) : null;
+                if (controlled && visible(controlled)) return "satisfied";
+                const sub = Array.from(document.querySelectorAll(subSel)).find(visible);
+                if (sub) return "satisfied";
+                if (
+                  !element.isConnected ||
+                  !visible(element) ||
+                  element.closest(':disabled, [aria-disabled="true"], [inert]')
+                ) {
+                  return "unsafe";
+                }
+                return "ready";
+              },
+              submenuSelector,
+              { timeout: 2_500 },
+            ),
+        }).catch(() => {});
+        await this.waitBriefly(page, 100);
+        ({ submenu, submenuSelector } = await this.resolveThinkingSubmenu(page, thinkingTrigger));
+      }
+
+      if (!(await submenu.isVisible().catch(() => false))) {
+        if (attempt === 0 && !signal?.aborted) {
+          await this.waitBriefly(page, 100);
+          continue;
+        }
+        return false;
+      }
+
+      const subItems = submenu.locator(GEMINI_SELECTORS.modeRadioItem);
+      const subCount = await subItems.count();
+      let matchedItem: Locator | undefined;
+      for (let i = 0; i < subCount; i += 1) {
+        const item = subItems.nth(i);
+        const rawText = (await item.innerText({ timeout: PICKER_READ_TIMEOUT_MS }).catch(() => "")) || "";
+        const text = stripUiIconTokens(rawText);
+        if (matcher.test(text)) {
+          matchedItem = item;
+          break;
+        }
+      }
+
+      if (!matchedItem) {
+        return false;
+      }
+
+      const checked = await matchedItem
         .getAttribute("aria-checked", { timeout: PICKER_READ_TIMEOUT_MS })
         .catch(() => "");
-      if (checked !== "true") {
-        if (await this.isItemDisabled(item)) {
-          return false;
-        }
-        await this.clickMenuItemWithFallback(page, item, {
+      if (checked === "true") {
+        return true;
+      }
+      if (await this.isItemDisabled(matchedItem)) {
+        return false;
+      }
+
+      try {
+        await this.clickMenuItemWithFallback(page, matchedItem, {
           menuSelector: submenuSelector,
+          parentMenuSelector: GEMINI_SELECTORS.modeMenu,
+          skipMouseMove: true,
           signal,
         });
         await this.waitBriefly(page, 100);
+        return true;
+      } catch (error) {
+        if (signal?.aborted) {
+          throw error;
+        }
+        if (attempt === 0) {
+          await this.waitBriefly(page, 100);
+          continue;
+        }
+        return false;
       }
-      return true;
     }
 
     return false;
