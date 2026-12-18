@@ -1150,7 +1150,7 @@ describe("GeminiBrowserWorker, DomObserver & ClipboardSalvage", () => {
                 const itemLoc = {
                   isVisible: async () => true,
                   isDisabled: async () => false,
-                  innerText: async () => "4 Hydrogen",
+                  innerText: async () => "Auto\nAdapts to your needs",
                   getAttribute: async (attr: string) => (attr === "aria-checked" ? "true" : "false"),
                 };
                 return {
@@ -1368,6 +1368,97 @@ describe("GeminiBrowserWorker, DomObserver & ClipboardSalvage", () => {
 
     expect(result).toEqual({ modelSelected: true, thinkingSelected: true });
     expect(touchedDom).toBe(false);
+  });
+
+  test("GeminiCapabilityPicker click đúng mục Tự động (VI) cho gemini/auto và bỏ qua Thinking Level khi skipThinkingSelection=true", async () => {
+    const picker = new GeminiCapabilityPicker();
+    let clickedAuto = false;
+    let triggerClicks = 0;
+    let menuVisible = false;
+    let thinkingTouched = false;
+
+    const fakePage = {
+      waitForTimeout: async () => {},
+      keyboard: { press: async () => { menuVisible = false; } },
+      locator: (selector: string) => {
+        if (selector.includes("bard-mode-menu-button")) {
+          const triggerLoc = {
+            isVisible: async () => true,
+            isDisabled: async () => false,
+            getAttribute: async () => null,
+            click: async () => {
+              triggerClicks += 1;
+              menuVisible = true;
+            },
+          };
+          return {
+            first: () => triggerLoc,
+            count: async () => 1,
+          };
+        }
+        if (selector.includes("gem-mode-menu")) {
+          return {
+            first: () => ({
+              isVisible: async () => menuVisible,
+              waitFor: async () => {},
+              locator: (inner: string) => {
+                if (inner.includes("thinking_level")) {
+                  return {
+                    first: () => ({
+                      isVisible: async () => true,
+                      hover: async () => {
+                        thinkingTouched = true;
+                      },
+                      click: async () => {
+                        thinkingTouched = true;
+                      },
+                    }),
+                  };
+                }
+                return {
+                  count: async () => 2,
+                  nth: (idx: number) => ({
+                    isVisible: async () => true,
+                    isDisabled: async () => false,
+                    innerText: async () =>
+                      idx === 0
+                        ? "Tự động\nThích ứng với nhu cầu của bạn"
+                        : "Trợ giúp hằng ngày\n4 Hydrogen",
+                    getAttribute: async (attr: string) => {
+                      if (attr === "aria-checked") {
+                        return idx === 0 ? (clickedAuto ? "true" : "false") : (clickedAuto ? "false" : "true");
+                      }
+                      if (attr === "aria-disabled") return "false";
+                      return null;
+                    },
+                    click: async () => {
+                      if (idx === 0) {
+                        clickedAuto = true;
+                        menuVisible = false;
+                      }
+                    },
+                  }),
+                };
+              },
+            }),
+          };
+        }
+        return { first: () => ({ isVisible: async () => false }) };
+      },
+    } as unknown as Page;
+
+    const result = await picker.ensureCapabilityDetailed(fakePage, {
+      modelSlug: "gemini/auto",
+      modelLabel: "Auto",
+      isAccountDefault: true,
+      skipThinkingSelection: true,
+      thinkingEffort: "medium",
+    });
+
+    expect(clickedAuto).toBe(true);
+    expect(triggerClicks).toBe(1);
+    expect(thinkingTouched).toBe(false);
+    expect(result).toEqual({ modelSelected: true, thinkingSelected: true });
   });
 
   test("dismissGeminiDiscoveryDialogIfVisible trả về false ngay khi không có discovery-card-dialog", async () => {

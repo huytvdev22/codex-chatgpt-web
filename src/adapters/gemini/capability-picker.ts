@@ -24,6 +24,9 @@ const EFFORT_LABELS: Record<GeminiThinkingEffort, RegExp> = {
   high: /^(?:high|pro|cao)\b/i,
 };
 
+const AUTO_MODE_LABEL_REGEX =
+  /(?:^|[\s\n])(?:auto|tự\s+động)(?:$|[\s\n])|adapts\s+to\s+your\s+needs|thích\s+ứng\s+với\s+nhu\s+cầu/i;
+
 const DEFAULT_SELECTOR_READY_TIMEOUT_MS = 10_000;
 const SELECTOR_READY_POLL_MS = 150;
 const MAX_INSTANT_MOCK_POLLS = 5;
@@ -222,14 +225,16 @@ export class GeminiCapabilityPicker {
         options?.signal,
       );
       const thinkingSelected = modelOutcome.selected
-        ? await this.ensureThinkingLevel(
-            page,
-            target.thinkingEffort,
-            options?.signal,
-          ).catch((error) => {
-            if (options?.signal?.aborted) throw error;
-            return false;
-          })
+        ? target.skipThinkingSelection
+          ? true
+          : await this.ensureThinkingLevel(
+              page,
+              target.thinkingEffort,
+              options?.signal,
+            ).catch((error) => {
+              if (options?.signal?.aborted) throw error;
+              return false;
+            })
         : false;
 
       await this.closePickerIfOpen(page);
@@ -624,6 +629,9 @@ export class GeminiCapabilityPicker {
     ).toLowerCase();
     if (!cleanTrigger) return false;
     if (cleanTrigger === cleanTarget) return true;
+    if (cleanTarget === "auto" && AUTO_MODE_LABEL_REGEX.test(cleanTrigger)) {
+      return true;
+    }
     const shorter = cleanTrigger.length <= cleanTarget.length ? cleanTrigger : cleanTarget;
     if (shorter.length >= 3 && (cleanTrigger.includes(cleanTarget) || cleanTarget.includes(cleanTrigger))) {
       return true;
@@ -748,21 +756,27 @@ export class GeminiCapabilityPicker {
             signal,
           });
           await this.waitBriefly(page, 120);
-          await this.reopenMenuIfClosed(page, signal);
+          if (!target.skipThinkingSelection) {
+            await this.reopenMenuIfClosed(page, signal);
+          }
         }
         return { selected: true, verifiedModel: true };
       }
     }
 
-    // Nếu có modelLabel cụ thể (vd "4 Neon", "4 Hydrogen", "Deeper analysis", "Pro")
+    // Nếu có modelLabel cụ thể (vd "Auto", "4 Neon", "4 Hydrogen", "Deeper analysis", "Pro")
     const normalizedLabel = target.modelLabel?.trim().toLowerCase();
+    const isAutoLabel = normalizedLabel === "auto" || normalizedLabel === "tự động";
     if (normalizedLabel) {
       for (let i = 0; i < count; i += 1) {
         const item = items.nth(i);
         const text = stripUiIconTokens(
           (await item.innerText({ timeout: PICKER_READ_TIMEOUT_MS }).catch(() => "")) || "",
         ).toLowerCase();
-        if (text.includes(normalizedLabel)) {
+        const matchesItem = isAutoLabel
+          ? AUTO_MODE_LABEL_REGEX.test(text)
+          : text.includes(normalizedLabel);
+        if (matchesItem) {
           if (await this.isItemDisabled(item)) {
             const outcome = await this.readItemLimitReason(
               item,
@@ -784,7 +798,9 @@ export class GeminiCapabilityPicker {
               signal,
             });
             await this.waitBriefly(page, 120);
-            await this.reopenMenuIfClosed(page, signal);
+            if (!target.skipThinkingSelection) {
+              await this.reopenMenuIfClosed(page, signal);
+            }
           }
           return { selected: true, verifiedModel: true };
         }

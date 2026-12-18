@@ -11,6 +11,7 @@ export interface GeminiModelRouteDefinition
   extends ModelRouteDefinition<GeminiThinkingEffort> {
   readonly uiLabel: string;
   readonly isAccountDefault?: boolean;
+  readonly skipThinkingSelection?: boolean;
 }
 
 export interface GeminiCapabilityTarget {
@@ -19,6 +20,7 @@ export interface GeminiCapabilityTarget {
   readonly remoteModelId?: string;
   readonly isAccountDefault?: boolean;
   readonly skipCapabilitySelection?: boolean;
+  readonly skipThinkingSelection?: boolean;
   readonly thinkingEffort: GeminiThinkingEffort;
 }
 
@@ -48,22 +50,23 @@ export class GeminiModelProvider extends BaseModelProvider<GeminiModelRouteDefin
     {
       slug: "gemini/auto",
       uiLabel: "Auto",
+      isAccountDefault: true,
+      alwaysAvailable: true,
+      skipThinkingSelection: true,
       displayName: "Gemini Web - Auto",
-      description: "Auto — giữ nguyên model và thinking hiện tại trên Gemini Web",
+      description: "Auto — Adapts to your needs qua Gemini Web (có ở cả tài khoản Free lẫn Pro)",
       contextWindow: 1_000_000,
       autoCompactTokenLimit: 900_000,
       effectiveContextWindowPercent: 90,
       inputModalities: ["text", "image"],
       defaultReasoningLevel: "medium",
       reasoningLevels: [
-        { effort: "medium", description: "Auto (giữ nguyên mặc định trên web)", mode: "medium" },
+        { effort: "medium", description: "Auto (Gemini tự điều chỉnh theo yêu cầu)", mode: "medium" },
       ],
-      skipCapabilitySelection: true,
     },
     {
       slug: "gemini/4-hydrogen",
       uiLabel: "4 Hydrogen",
-      isAccountDefault: true,
       displayName: "Gemini Web - 4 Hydrogen",
       description: "Everyday help — 4 Hydrogen qua Gemini Web",
       contextWindow: 1_000_000,
@@ -91,6 +94,12 @@ export class GeminiModelProvider extends BaseModelProvider<GeminiModelRouteDefin
     return GeminiModelProvider.instance;
   }
 
+  protected override resolveCatalogPriority(
+    route: GeminiModelRouteDefinition,
+  ): number {
+    return route.slug === GEMINI_DEFAULT_MODEL_SLUG ? 0 : 10;
+  }
+
   public override buildRouteFromDiscovered(
     entry: DiscoveredModelEntry,
   ): GeminiModelRouteDefinition | undefined {
@@ -111,6 +120,7 @@ export class GeminiModelProvider extends BaseModelProvider<GeminiModelRouteDefin
 
     const contextWindow = entry.contextWindow ?? 1_000_000;
     const effectiveContextWindowPercent = 90;
+    const isAutoRoute = normalizedSlug === GEMINI_DEFAULT_MODEL_SLUG;
 
     return {
       slug: normalizedSlug,
@@ -119,6 +129,7 @@ export class GeminiModelProvider extends BaseModelProvider<GeminiModelRouteDefin
         ? { isAccountDefault: entry.isAccountDefault }
         : {}),
       ...(entry.remoteModelId ? { remoteModelId: entry.remoteModelId } : {}),
+      ...(isAutoRoute ? { alwaysAvailable: true, skipThinkingSelection: true } : {}),
       displayName: entry.displayName,
       description: entry.description || `${uiLabel} qua Gemini Web`,
       contextWindow,
@@ -128,7 +139,9 @@ export class GeminiModelProvider extends BaseModelProvider<GeminiModelRouteDefin
       effectiveContextWindowPercent,
       inputModalities: entry.inputModalities ?? ["text", "image"],
       defaultReasoningLevel: entry.defaultReasoningLevel ?? "medium",
-      reasoningLevels: GEMINI_REASONING_LEVELS,
+      reasoningLevels: isAutoRoute
+        ? [{ effort: "medium", description: "Auto (Gemini tự điều chỉnh theo yêu cầu)", mode: "medium" }]
+        : GEMINI_REASONING_LEVELS,
     };
   }
 
@@ -177,6 +190,7 @@ export class GeminiModelProvider extends BaseModelProvider<GeminiModelRouteDefin
         ? { isAccountDefault: route.isAccountDefault }
         : {}),
       ...(route.skipCapabilitySelection ? { skipCapabilitySelection: true } : {}),
+      ...(route.skipThinkingSelection ? { skipThinkingSelection: true } : {}),
       thinkingEffort,
     };
   }

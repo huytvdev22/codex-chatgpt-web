@@ -413,10 +413,15 @@ export class ModelConfigStore {
     } else {
       const seenSlugs = new Set<string>();
       for (const builtin of provider.routes) {
-        if (!builtin.skipCapabilitySelection) continue;
+        if (!builtin.skipCapabilitySelection && !builtin.alwaysAvailable) continue;
+        const discoveredMatch = !builtin.skipCapabilitySelection
+          ? cache!.models.find(entry => entry.slug === builtin.slug)
+          : undefined;
         seenSlugs.add(builtin.slug);
         items.push({
-          baseRoute: builtin,
+          baseRoute: discoveredMatch
+            ? this.mergeDiscoveredIntoBuiltin(builtin, discoveredMatch)
+            : builtin,
           source: "builtin",
           available: true,
           defaultEnabled: true,
@@ -890,7 +895,7 @@ export class ModelConfigStore {
       unavailableCount += 1;
     }
     for (const builtinRoute of provider.routes) {
-      if (builtinRoute.skipCapabilitySelection) continue;
+      if (builtinRoute.skipCapabilitySelection || builtinRoute.alwaysAvailable) continue;
       if (incomingSlugs.has(builtinRoute.slug)) continue;
       if (nextModels.some(item => item.slug === builtinRoute.slug)) continue;
       nextModels.push({

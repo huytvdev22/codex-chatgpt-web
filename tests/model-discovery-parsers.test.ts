@@ -161,11 +161,17 @@ describe("Adapter Model Discovery Parsers", () => {
       "gemini/4-hydrogen",
       "gemini/4-neon",
     ]);
+    expect(newUiModels[0]).toMatchObject({
+      slug: "gemini/auto",
+      uiLabel: "Auto",
+      remoteModelId: "8c46e95b1a07cecc",
+      isAccountDefault: true,
+    });
     expect(newUiModels[1]).toMatchObject({
       slug: "gemini/4-hydrogen",
       uiLabel: "4 Hydrogen",
       remoteModelId: "56fdd199312815e2",
-      isAccountDefault: true,
+      isAccountDefault: false,
     });
     expect(newUiModels[2]).toMatchObject({
       slug: "gemini/4-neon",
@@ -256,8 +262,8 @@ describe("Adapter Model Discovery Parsers", () => {
 
     const discovered = await new GeminiModelDiscovery().discoverModels(fakePage);
     expect(discovered.map(m => ({ slug: m.slug, remoteModelId: m.remoteModelId, isAccountDefault: m.isAccountDefault }))).toEqual([
-      { slug: "gemini/auto", remoteModelId: "8c46e95b1a07cecc", isAccountDefault: false },
-      { slug: "gemini/4-hydrogen", remoteModelId: "56fdd199312815e2", isAccountDefault: true },
+      { slug: "gemini/auto", remoteModelId: "8c46e95b1a07cecc", isAccountDefault: true },
+      { slug: "gemini/4-hydrogen", remoteModelId: "56fdd199312815e2", isAccountDefault: false },
       { slug: "gemini/4-neon", remoteModelId: "e6fa609c3fa255c0", isAccountDefault: false },
     ]);
   });

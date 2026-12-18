@@ -161,7 +161,11 @@ export function executeGeminiCapabilityCacheCommand(command: CacheCommand): bool
           .trim()
           .toLowerCase();
         const baseModelToken = normalizedExpected.replace(/^\d+(?:\.\d+)?\s+/, "").trim();
+        const matchesAutoAlias =
+          normalizedExpected === "auto" &&
+          (/(?:^|\s)(?:auto|tự\s+động)(?:$|\s)/i.test(currentLabel));
         const matchesLabel =
+          matchesAutoAlias ||
           currentLabel.includes(normalizedExpected) ||
           (baseModelToken.length >= 3 &&
             (currentLabel === baseModelToken || currentLabel.startsWith(`${baseModelToken} `)));

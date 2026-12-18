@@ -205,4 +205,31 @@ describe("model catalog chỉ xuất các model từ adapter qua BaseModelProvid
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  test("gemini/auto đứng đầu catalog với priority=0 và ensureManagedCatalogFile tự đồng bộ lại catalog cũ bị lệch thứ tự/priority", () => {
+    const built = catalog.buildCatalog(nativeConfig);
+    expect(built.models[0]?.slug).toBe("gemini/auto");
+    expect(built.models[0]?.priority).toBe(0);
+    expect(built.models[1]?.priority).toBe(10);
+
+    const dir = mkdtempSync(join(tmpdir(), "catalog-priority-sync-"));
+    try {
+      const catalogPath = join(dir, "catalog.json");
+      const stale = structuredClone(built);
+      // Đảo thứ tự và đặt priority cũ (=10) giống catalog trước khi gemini/auto làm mặc định
+      const geminiAuto = stale.models.shift()!;
+      geminiAuto.priority = 10;
+      stale.models.push(geminiAuto);
+      writeFileSync(catalogPath, JSON.stringify(stale));
+
+      catalog.ensureManagedCatalogFile(nativeConfig, catalogPath, false);
+      const refreshed = JSON.parse(readFileSync(catalogPath, "utf8")) as {
+        models: JsonObject[];
+      };
+      expect(refreshed.models[0]?.slug).toBe("gemini/auto");
+      expect(refreshed.models[0]?.priority).toBe(0);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

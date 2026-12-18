@@ -43,14 +43,14 @@ test("returns only registered adapter models locally without native fallback", a
   };
   const slugs = body.models.map(model => model.slug);
   expect(slugs).toEqual([
+    "gemini/auto",
+    "gemini/4-hydrogen",
+    "gemini/4-neon",
     "m365-copilot/auto",
     "m365-copilot/gpt-5.6",
     "m365-copilot",
     "ai-studio/auto",
     "ai-studio/gemini-4-hydrogen",
-    "gemini/auto",
-    "gemini/4-hydrogen",
-    "gemini/4-neon",
     "chatgpt/auto",
     "chatgpt/gpt-6.2",
     "chatgpt/gpt-6",
@@ -67,6 +67,8 @@ test("returns only registered adapter models locally without native fallback", a
     "claude/haiku-5.5",
     "claude/opus-5.5",
   ]);
+  expect((body.models[0] as { priority?: number }).priority).toBe(0);
+  expect((body.models[1] as { priority?: number }).priority).toBe(10);
   expect(slugs.some(slug => slug === "gpt-5.6-sol" || slug === "gpt-5.5")).toBe(false);
   expect(slugs.some(slug => slug === "chatgpt-web" || slug.startsWith("chatgpt-web/"))).toBe(false);
 

@@ -229,7 +229,7 @@ describe("ModelConfigStore overlay, auto-discovery merge & constraints", () => {
     }
   });
 
-  test("model <provider>/auto luôn đứng đầu, available=true và giữ skipCapabilitySelection=true sau Auto-Discovery", () => {
+  test("model <provider>/auto luôn đứng đầu, available=true; gemini/auto merge remoteModelId để click UI còn chatgpt/auto giữ skipCapabilitySelection=true", () => {
     const h = createIsolatedHarness();
     try {
       const chatgptOutcome = h.store.applyDiscoveryResult(h.providers, "chatgpt", [
@@ -256,14 +256,14 @@ describe("ModelConfigStore overlay, auto-discovery merge & constraints", () => {
           displayName: "Gemini Web - Auto",
           uiLabel: "Auto",
           remoteModelId: "8c46e95b1a07cecc",
-          isAccountDefault: false,
+          isAccountDefault: true,
         },
         {
           slug: "gemini/4-hydrogen",
           providerId: "gemini",
           displayName: "Gemini Web - 4 Hydrogen",
           uiLabel: "4 Hydrogen",
-          isAccountDefault: true,
+          isAccountDefault: false,
         },
       ]);
       expect(geminiOutcome.unavailableCount).toBe(1);
@@ -273,8 +273,8 @@ describe("ModelConfigStore overlay, auto-discovery merge & constraints", () => {
         .find(model => model.slug === "gemini/auto");
       expect(geminiAuto?.available).toBe(true);
       expect(geminiAuto?.effectiveEnabled).toBe(true);
-      expect(geminiAuto?.route.skipCapabilitySelection).toBe(true);
-      expect(geminiAuto?.route.remoteModelId).toBeUndefined();
+      expect(geminiAuto?.route.skipCapabilitySelection).toBeUndefined();
+      expect(geminiAuto?.route.remoteModelId).toBe("8c46e95b1a07cecc");
     } finally {
       h.cleanup();
     }

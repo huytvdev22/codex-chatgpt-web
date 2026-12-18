@@ -1,0 +1,16 @@
+# 210: Khôi phục chọn UI thật cho `gemini/auto` (Auto / Tự động) và đặt làm model mặc định toàn hệ thống
+
+> **Trạng thái:** ✅ Đã Confirm  
+> **Providers:** `gemini`, `models`, `launcher`, `web`  
+> **Keywords:** `gemini/auto`, `Auto`, `Tự động`, `skipThinkingSelection`, `alwaysAvailable`, `priority`, `ModelRegistry`, `GeminiCapabilityPicker`, `models-store.cjs`
+
+## ⚡ TL;DR
+1. **Triệu chứng:** Từ #183, `gemini/auto` bị gắn `skipCapabilitySelection: true` nên bỏ qua hoàn toàn Mode Picker (không click sang mục `Auto` / `Tự động` có sẵn trên cả tài khoản Gemini Free lẫn Pro) và bị chặn merge `remoteModelId` khi Auto-Discovery; đồng thời `m365-copilot/auto` vẫn đang đứng đầu `catalog.json`.
+2. **Nguyên nhân gốc rễ:** Slug `gemini/auto` trùng tên với model `Auto` thật trên giao diện Gemini Web (`Adapts to your needs` / `Thích ứng với nhu cầu của bạn`), nhưng cờ `skipCapabilitySelection` đã biến nó thành chế độ bỏ qua picker và `ModelRegistry` / `BUILTIN_PROVIDERS` vẫn xếp `m365-copilot` ở vị trí đầu với `priority: 10` đồng nhất.
+3. **Cách sửa:** Gỡ `skipCapabilitySelection` khỏi `gemini/auto`, thêm `alwaysAvailable: true` (giữ luôn khả dụng sau discovery nhưng vẫn merge `remoteModelId`) và `skipThinkingSelection: true` (click đúng `Auto`/`Tự động` cả EN & VI rồi đóng ngay, bỏ qua submenu Thinking Level), đồng thời đưa `GeminiModelProvider` lên đầu `ModelRegistry` & `BUILTIN_PROVIDERS` với `priority: 0` cho `gemini/auto` và nâng cấp `ModelCatalog.hasSyncedProviderSurfaces` kiểm tra cả thứ tự lẫn `priority`.
+
+## Thay đổi chính
+- [src/models/types.ts](../../src/models/types.ts), [src/models/model-config-store.ts](../../src/models/model-config-store.ts), [launcher/electron/infra/models-store.cjs](../../launcher/electron/infra/models-store.cjs): Thêm `alwaysAvailable?: boolean` để giữ `gemini/auto` luôn đứng đầu & `available: true` sau Auto-Discovery nhưng vẫn merge `remoteModelId`/metadata quét được từ UI; đồng bộ đưa `gemini` lên đầu `BUILTIN_PROVIDERS`.
+- [src/models/model-registry.ts](../../src/models/model-registry.ts), [src/models/base-model-provider.ts](../../src/models/base-model-provider.ts), [src/models/model-catalog.ts](../../src/models/model-catalog.ts): Đưa `GeminiModelProvider` lên đầu `ModelRegistry`, thêm hook `resolveCatalogPriority()` (`0` cho `gemini/auto`, `10` cho các model khác) và kiểm tra thứ tự + `priority` trong `hasSyncedProviderSurfaces`/`isCatalogSynced` để tự rebuild `catalog.json` cũ.
+- [src/adapters/gemini/model-provider.ts](../../src/adapters/gemini/model-provider.ts), [src/adapters/gemini/model-discovery.ts](../../src/adapters/gemini/model-discovery.ts): Gỡ `skipCapabilitySelection` khỏi `gemini/auto`, đặt `isAccountDefault: true`, `alwaysAvailable: true`, `skipThinkingSelection: true`, và ưu tiên `Auto` làm `defaultItem` trong `buildGeminiDiscoveredModels`.
+- [src/adapters/gemini/capability-picker.ts](../../src/adapters/gemini/capability-picker.ts), [src/adapters/gemini/capability-document-cache.ts](../../src/adapters/gemini/capability-document-cache.ts): Nhận diện `Auto` đa ngôn ngữ EN/VI (`Auto` / `Tự động` / `Adapts to your needs` / `Thích ứng với nhu cầu`), bỏ qua `reopenMenuIfClosed` & `ensureThinkingLevel` khi `skipThinkingSelection === true`, và đồng bộ `pickerMatches` trong document cache.

@@ -148,6 +148,7 @@ export abstract class BaseModelProvider<
       slug: route.slug,
       display_name: route.displayName,
       description: route.description,
+      priority: this.resolveCatalogPriority(route),
       input_modalities: [...route.inputModalities],
       ...(multiAgentVersion ? { multi_agent_version: multiAgentVersion } : {}),
       default_reasoning_level: route.defaultReasoningLevel,
@@ -194,6 +195,7 @@ export abstract class BaseModelProvider<
       if (!model || !Array.isArray(model.input_modalities)) return false;
       if (
         model.display_name !== route.displayName ||
+        model.priority !== this.resolveCatalogPriority(route) ||
         model.default_reasoning_level !== route.defaultReasoningLevel ||
         model.context_window !== route.contextWindow ||
         model.max_context_window !== route.contextWindow ||
@@ -208,6 +210,13 @@ export abstract class BaseModelProvider<
         route.inputModalities.every(modality => modalities.includes(modality))
       );
     });
+  }
+
+  /**
+   * [Hook] Mức ưu tiên của model trong Codex `catalog.json` (số nhỏ hơn ưu tiên cao hơn).
+   */
+  protected resolveCatalogPriority(_route: TRoute): number {
+    return 10;
   }
 
   /**

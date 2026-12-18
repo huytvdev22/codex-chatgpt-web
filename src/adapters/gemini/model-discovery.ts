@@ -89,10 +89,10 @@ export function buildGeminiDiscoveredModels(
     ];
   }
 
-  // Giao diện có danh sách model cụ thể (vd Auto, 4 Hydrogen, 4 Neon)
+  // Giao diện có danh sách model cụ thể (vd Auto, 4 Hydrogen, 4 Neon): ưu tiên Auto làm mặc định (có ở cả Free lẫn Pro)
   const defaultItem =
-    cleaned.find((item) => item.isChecked && !/^auto$/i.test(item.uiLabel)) ??
-    cleaned.find((item) => !/^auto$/i.test(item.uiLabel)) ??
+    cleaned.find((item) => /^auto$/i.test(item.uiLabel)) ??
+    cleaned.find((item) => item.isChecked) ??
     cleaned[0]!;
 
   const results: DiscoveredModelEntry[] = [];

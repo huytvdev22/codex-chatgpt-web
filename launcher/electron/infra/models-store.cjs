@@ -11,6 +11,45 @@ const MAX_CONTEXT_WINDOW = 10_000_000;
  */
 const BUILTIN_PROVIDERS = Object.freeze([
   {
+    providerId: "gemini",
+    routes: [
+      {
+        slug: "gemini/auto",
+        displayName: "Gemini Web - Auto",
+        description: "Auto — Adapts to your needs qua Gemini Web (có ở cả tài khoản Free lẫn Pro)",
+        contextWindow: 1_000_000,
+        autoCompactTokenLimit: 900_000,
+        effectiveContextWindowPercent: 90,
+        inputModalities: ["text", "image"],
+        defaultReasoningLevel: "medium",
+        supportedReasoningLevels: ["medium"],
+        alwaysAvailable: true,
+      },
+      {
+        slug: "gemini/4-hydrogen",
+        displayName: "Gemini Web - 4 Hydrogen",
+        description: "Everyday help — 4 Hydrogen qua Gemini Web",
+        contextWindow: 1_000_000,
+        autoCompactTokenLimit: 900_000,
+        effectiveContextWindowPercent: 90,
+        inputModalities: ["text", "image"],
+        defaultReasoningLevel: "medium",
+        supportedReasoningLevels: ["low", "medium", "high"],
+      },
+      {
+        slug: "gemini/4-neon",
+        displayName: "Gemini Web - 4 Neon",
+        description: "Deeper analysis — 4 Neon qua Gemini Web",
+        contextWindow: 1_000_000,
+        autoCompactTokenLimit: 900_000,
+        effectiveContextWindowPercent: 90,
+        inputModalities: ["text", "image"],
+        defaultReasoningLevel: "medium",
+        supportedReasoningLevels: ["low", "medium", "high"],
+      },
+    ],
+  },
+  {
     providerId: "m365-copilot",
     routes: [
       {
@@ -73,45 +112,6 @@ const BUILTIN_PROVIDERS = Object.freeze([
         effectiveContextWindowPercent: 90,
         inputModalities: ["text", "image"],
         defaultReasoningLevel: "high",
-        supportedReasoningLevels: ["low", "medium", "high"],
-      },
-    ],
-  },
-  {
-    providerId: "gemini",
-    routes: [
-      {
-        slug: "gemini/auto",
-        displayName: "Gemini Web - Auto",
-        description: "Auto — giữ nguyên model và thinking hiện tại trên Gemini Web",
-        contextWindow: 1_000_000,
-        autoCompactTokenLimit: 900_000,
-        effectiveContextWindowPercent: 90,
-        inputModalities: ["text", "image"],
-        defaultReasoningLevel: "medium",
-        supportedReasoningLevels: ["medium"],
-        skipCapabilitySelection: true,
-      },
-      {
-        slug: "gemini/4-hydrogen",
-        displayName: "Gemini Web - 4 Hydrogen",
-        description: "Everyday help — 4 Hydrogen qua Gemini Web",
-        contextWindow: 1_000_000,
-        autoCompactTokenLimit: 900_000,
-        effectiveContextWindowPercent: 90,
-        inputModalities: ["text", "image"],
-        defaultReasoningLevel: "medium",
-        supportedReasoningLevels: ["low", "medium", "high"],
-      },
-      {
-        slug: "gemini/4-neon",
-        displayName: "Gemini Web - 4 Neon",
-        description: "Deeper analysis — 4 Neon qua Gemini Web",
-        contextWindow: 1_000_000,
-        autoCompactTokenLimit: 900_000,
-        effectiveContextWindowPercent: 90,
-        inputModalities: ["text", "image"],
-        defaultReasoningLevel: "medium",
         supportedReasoningLevels: ["low", "medium", "high"],
       },
     ],
@@ -364,12 +364,19 @@ function resolveOfflineSnapshot(filePath) {
       }
     } else {
       const seen = new Set();
-      const fallbackRoute = def.routes.find(r => !r.skipCapabilitySelection) ?? def.routes[0];
+      const fallbackRoute =
+        def.routes.find(r => !r.skipCapabilitySelection && !r.alwaysAvailable) ?? def.routes[0];
       for (const builtin of def.routes) {
-        if (!builtin.skipCapabilitySelection) continue;
+        if (!builtin.skipCapabilitySelection && !builtin.alwaysAvailable) continue;
         seen.add(builtin.slug);
+        const discoveredMatch = !builtin.skipCapabilitySelection && Array.isArray(cache.models)
+          ? cache.models.find(entry => isPlainObject(entry) && entry.slug === builtin.slug)
+          : null;
         baseEntries.push({
           ...builtin,
+          ...(discoveredMatch
+            ? { contextWindow: sanitizeContextWindow(discoveredMatch.contextWindow) ?? builtin.contextWindow }
+            : {}),
           source: "builtin",
           available: true,
           defaultEnabled: true,

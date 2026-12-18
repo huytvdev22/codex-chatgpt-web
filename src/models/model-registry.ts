@@ -21,9 +21,9 @@ import { ClaudeModelProvider } from "../adapters/claude/model-provider";
  */
 export class ModelRegistry {
   private static readonly defaultInstance = new ModelRegistry([
+    GeminiModelProvider.getInstance(),
     M365ModelProvider.getInstance(),
     AiStudioModelProvider.getInstance(),
-    GeminiModelProvider.getInstance(),
     ChatGptModelProvider.getInstance(),
     DuckAiModelProvider.getInstance(),
     ClaudeModelProvider.getInstance(),

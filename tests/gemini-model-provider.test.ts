@@ -9,7 +9,7 @@ import { WebProviderAdapter } from "../src/adapters/web/web-provider-adapter";
 import { ModelRegistry } from "../src/models/model-registry";
 
 describe("GeminiModelProvider & Registry integration", () => {
-  test("đăng ký đầy đủ 2 model Gemini trong ModelRegistry & AdapterRegistry và giữ alias gemini", () => {
+  test("đăng ký đầy đủ các model Gemini, đặt gemini/auto làm mặc định (click UI, bỏ qua thinking)", () => {
     const modelProvider = GeminiModelProvider.getInstance();
     expect(modelProvider.id).toBe("gemini");
     expect(modelProvider.routes.map((route) => route.slug)).toEqual([
@@ -18,7 +18,10 @@ describe("GeminiModelProvider & Registry integration", () => {
       "gemini/4-neon",
     ]);
     expect(GEMINI_DEFAULT_MODEL_SLUG).toBe("gemini/auto");
-    expect(modelProvider.routes[0]?.skipCapabilitySelection).toBe(true);
+    expect(modelProvider.routes[0]?.isAccountDefault).toBe(true);
+    expect(modelProvider.routes[0]?.alwaysAvailable).toBe(true);
+    expect(modelProvider.routes[0]?.skipCapabilitySelection).toBeUndefined();
+    expect(modelProvider.routes[0]?.skipThinkingSelection).toBe(true);
     expect(modelProvider.routes[1]?.contextWindow).toBe(1_000_000);
     expect(modelProvider.routes[1]?.autoCompactTokenLimit).toBe(900_000);
     expect(modelProvider.routes[1]?.defaultReasoningLevel).toBe("medium");
@@ -30,6 +33,8 @@ describe("GeminiModelProvider & Registry integration", () => {
     expect(modelProvider.matchModelSlug("gemini-pro")).toBe(false);
 
     const registry = ModelRegistry.getInstance();
+    expect(registry.listProviders()[0]?.id).toBe("gemini");
+    expect(registry.listEnabledRoutes()[0]?.slug).toBe("gemini/auto");
     expect(registry.findProvider("gemini")?.id).toBe("gemini");
     expect(registry.findProvider("gemini/4-hydrogen")?.id).toBe("gemini");
     expect(registry.findProvider("gemini/4-neon")?.id).toBe("gemini");
@@ -43,7 +48,7 @@ describe("GeminiModelProvider & Registry integration", () => {
     expect(adapter.name).toBe("gemini");
   });
 
-  test("resolveThinkingEffort & resolveCapabilityTarget ánh xạ Low / Medium / High và buildRouteFromDiscovered", () => {
+  test("resolveThinkingEffort & resolveCapabilityTarget ánh xạ Auto (click UI) / Low / Medium / High và buildRouteFromDiscovered", () => {
     const provider = GeminiModelProvider.getInstance();
 
     expect(provider.resolveThinkingEffort("gemini/4-hydrogen", "low")).toBe("low");
@@ -54,21 +59,20 @@ describe("GeminiModelProvider & Registry integration", () => {
     expect(provider.resolveCapabilityTarget("gemini/auto")).toEqual({
       modelSlug: "gemini/auto",
       modelLabel: "Auto",
-      skipCapabilitySelection: true,
+      isAccountDefault: true,
+      skipThinkingSelection: true,
       thinkingEffort: "medium",
     });
 
     expect(provider.resolveCapabilityTarget("gemini/4-hydrogen", "high")).toEqual({
       modelSlug: "gemini/4-hydrogen",
       modelLabel: "4 Hydrogen",
-      isAccountDefault: true,
       thinkingEffort: "high",
     });
 
     expect(provider.resolveCapabilityTarget("gemini/4-neon", "medium")).toEqual({
       modelSlug: "gemini/4-neon",
       modelLabel: "4 Neon",
-      isAccountDefault: undefined,
       thinkingEffort: "medium",
     });
 
@@ -78,14 +82,16 @@ describe("GeminiModelProvider & Registry integration", () => {
       displayName: "Gemini Web - Auto",
       uiLabel: "Auto",
       remoteModelId: "8c46e95b1a07cecc",
-      isAccountDefault: false,
+      isAccountDefault: true,
       contextWindow: 1_000_000,
     });
     expect(discoveredRoute).toMatchObject({
       slug: "gemini/auto",
       uiLabel: "Auto",
       remoteModelId: "8c46e95b1a07cecc",
-      isAccountDefault: false,
+      isAccountDefault: true,
+      alwaysAvailable: true,
+      skipThinkingSelection: true,
       contextWindow: 1_000_000,
       autoCompactTokenLimit: 900_000,
     });
