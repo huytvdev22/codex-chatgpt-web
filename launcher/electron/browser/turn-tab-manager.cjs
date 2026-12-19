@@ -731,6 +731,7 @@ class TurnTabManager {
       })(), aborted]);
       signal?.throwIfAborted();
       tab.initializingSurface = false;
+      tab.lastHeartbeatAt = Date.now();
       tab.performancePageLoadMs = performance.now() - initializationStartedAt;
     } catch (error) {
       this.recordPerformanceTab("initialization_failed", tab, {
@@ -834,9 +835,12 @@ class TurnTabManager {
         continue;
       }
       if (tab.status !== "running") continue;
-      const bootstrapExpired = tab.bootstrapReady !== true
+      // Khi initializeTurnTab đang chạy (vd silent_refresh sau did-finish-load),
+      // chưa kiểm tra helper_heartbeat_expired mà giữ bảo vệ bằng bootstrapDeadlineAt.
+      const isBootstrapping = tab.bootstrapReady !== true || tab.initializingSurface === true;
+      const bootstrapExpired = isBootstrapping
         && now >= (tab.bootstrapDeadlineAt ?? Number.POSITIVE_INFINITY);
-      const heartbeatExpired = tab.bootstrapReady === true
+      const heartbeatExpired = !isBootstrapping
         && now - (tab.lastHeartbeatAt ?? 0) >= TURN_HEARTBEAT_TIMEOUT_MS;
       if (!bootstrapExpired && !heartbeatExpired) continue;
       if (tab.expiryCancellation) {

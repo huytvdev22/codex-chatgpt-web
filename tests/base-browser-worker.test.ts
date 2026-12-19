@@ -780,4 +780,34 @@ describe("BaseWebBrowserWorker", () => {
     expect(err.context?.observedTextLength).toBe(0);
     expect(err.context?.hasNewResponse).toBe(false);
   });
+
+  test("bật heartbeat trước acquirePageFocusEmulation và thoát sạch khi abort trong lúc newCDPSession treo", async () => {
+    const worker = new TestBrowserWorker();
+    const controller = new AbortController();
+    let heartbeatCalls = 0;
+
+    const stalledPage = {
+      context: () => ({
+        newCDPSession: async () => await new Promise<never>(() => {}),
+      }),
+    } as unknown as Page;
+
+    setTimeout(() => controller.abort(), 60);
+    const startedAt = Date.now();
+    await expect(
+      worker.executeTurn(stalledPage, {
+        prompt: "Abort during focus emulation",
+        signal: controller.signal,
+        heartbeatIntervalMs: 10,
+        heartbeat: async () => {
+          heartbeatCalls += 1;
+        },
+        observations: [],
+      }),
+    ).rejects.toMatchObject({ name: "AbortError" });
+
+    expect(Date.now() - startedAt).toBeLessThan(500);
+    expect(heartbeatCalls).toBeGreaterThanOrEqual(1);
+    expect(worker.calls).toEqual(["initializeTurnState", "cleanupTurnState"]);
+  });
 });

@@ -314,4 +314,180 @@ describe("CDP Pool, target isolation và Focus/Clipboard safety", () => {
     const noopRelease = await acquirePageFocusEmulation({} as Page);
     await noopRelease();
   });
+
+  test("LauncherCdpPool.invalidate() không đóng ngang kết nối đang có turn khác chạy và đóng ngay khi turn cuối release", async () => {
+    const pool = new LauncherCdpPool(5_000);
+    let connectCalls = 0;
+    const closedBrowsers: number[] = [];
+
+    const connect = async () => {
+      const id = ++connectCalls;
+      return {
+        id,
+        isConnected: () => !closedBrowsers.includes(id),
+        on: () => {},
+        close: async () => {
+          closedBrowsers.push(id);
+        },
+      } as unknown as Browser;
+    };
+
+    const lease1 = await pool.acquire({
+      endpoint: "http://127.0.0.1:40002",
+      pid: 12345,
+      timeoutMs: 1_000,
+      connect,
+    });
+    const lease2 = await pool.acquire({
+      endpoint: "http://127.0.0.1:40002",
+      pid: 12345,
+      timeoutMs: 1_000,
+      connect,
+    });
+
+    await lease1.invalidate();
+    // Kết nối cũ vẫn còn lease2 đang chạy -> KHÔNG được close()
+    expect(closedBrowsers).toEqual([]);
+    expect(pool.activeConnections()).toBe(0);
+
+    // Caller mới mở kết nối riêng mà không dùng lại entry đã detach
+    const lease3 = await pool.acquire({
+      endpoint: "http://127.0.0.1:40002",
+      pid: 12345,
+      timeoutMs: 1_000,
+      connect,
+    });
+    expect(connectCalls).toBe(2);
+    expect(lease3.reusedConnection).toBe(false);
+    expect(lease3.browser).not.toBe(lease2.browser);
+
+    // Khi lease2 release, kết nối cũ (id=1) đang retired phải được close ngay lập tức
+    await lease2.release();
+    await new Promise(resolve => setTimeout(resolve, 20));
+    expect(closedBrowsers).toEqual([1]);
+
+    // Kết nối mới (id=2) vẫn sống
+    await lease3.invalidate();
+    expect(closedBrowsers).toEqual([1, 2]);
+  });
+
+  test("selectLauncherPage không treo vô hạn khi session.detach() bị đứng", async () => {
+    const ownedPage = { id: "owned-slow-detach" } as unknown as Page;
+    const context = {
+      pages: () => [ownedPage],
+      newCDPSession: async () => ({
+        send: async () => ({ targetInfo: { targetId: "target-slow-detach" } }),
+        detach: async () => await new Promise<never>(() => {}),
+      }),
+    } as unknown as BrowserContext;
+    const browser = { contexts: () => [context] } as unknown as Browser;
+    const descriptor = makeDescriptor({ ["s".repeat(32)]: "target-slow-detach" });
+
+    const startedAt = Date.now();
+    const matched = await selectLauncherPage(
+      browser,
+      descriptor,
+      2_000,
+      "s".repeat(32),
+      undefined,
+      { pageTargetCache: new WeakMap<Page, string>(), duplicateCheckGraceMs: 10 },
+    );
+    const elapsedMs = Date.now() - startedAt;
+
+    expect(matched.page).toBe(ownedPage);
+    expect(elapsedMs).toBeLessThan(1_000);
+  });
+
+  test("acquirePageFocusEmulation thoát nhanh khi AbortSignal nổ, session bị treo hoặc browser disconnect", async () => {
+    // 1) newCDPSession treo + AbortSignal abort -> thoát ngay & tự detach nếu resolve muộn
+    let lateResolve!: (session: unknown) => void;
+    let lateDetached = 0;
+    const pendingSession = new Promise(resolve => {
+      lateResolve = resolve;
+    });
+    const abortPage = {
+      context: () => ({
+        newCDPSession: () => pendingSession,
+      }),
+    } as unknown as Page;
+
+    const controller = new AbortController();
+    const startedAbort = Date.now();
+    const acquirePromise = acquirePageFocusEmulation(abortPage, {
+      signal: controller.signal,
+      timeoutMs: 2_000,
+      releaseTimeoutMs: 100,
+    });
+    setTimeout(() => controller.abort(), 30);
+    const releaseAborted = await acquirePromise;
+    expect(Date.now() - startedAbort).toBeLessThan(300);
+    await releaseAborted();
+
+    lateResolve({
+      send: async () => {},
+      detach: async () => {
+        lateDetached += 1;
+      },
+    });
+    await new Promise(resolve => setTimeout(resolve, 30));
+    expect(lateDetached).toBe(1);
+
+    // 2) send() và detach() treo (giống bug playwright-core@1.62.0) + browser.disconnected -> thoát ngay 0ms
+    const browserListeners = new Map<string, Array<() => void>>();
+    const fakeBrowser = {
+      isConnected: () => true,
+      once: (event: string, cb: () => void) => {
+        const list = browserListeners.get(event) ?? [];
+        list.push(cb);
+        browserListeners.set(event, list);
+      },
+      off: (event: string, cb: () => void) => {
+        const list = browserListeners.get(event) ?? [];
+        browserListeners.set(event, list.filter(item => item !== cb));
+      },
+    };
+    const hangingSendPage = {
+      context: () => ({
+        browser: () => fakeBrowser,
+        newCDPSession: async () => ({
+          send: async () => await new Promise<never>(() => {}),
+          detach: async () => await new Promise<never>(() => {}),
+        }),
+      }),
+    } as unknown as Page;
+
+    const startedDisconnect = Date.now();
+    const disconnectAcquire = acquirePageFocusEmulation(hangingSendPage, {
+      timeoutMs: 2_000,
+      releaseTimeoutMs: 200,
+    });
+    setTimeout(() => {
+      for (const cb of browserListeners.get("disconnected") ?? []) cb();
+    }, 30);
+    const releaseAfterDisconnect = await disconnectAcquire;
+    await releaseAfterDisconnect();
+    expect(Date.now() - startedDisconnect).toBeLessThan(300);
+
+    // 3) release() có timeout giới hạn dù send(false)/detach() treo mà không có disconnect event
+    const hangingReleasePage = {
+      context: () => ({
+        newCDPSession: async () => ({
+          send: async (_method: string, params?: { enabled?: boolean }) => {
+            if (params?.enabled === false) {
+              return await new Promise<never>(() => {});
+            }
+          },
+          detach: async () => await new Promise<never>(() => {}),
+        }),
+      }),
+    } as unknown as Page;
+
+    const releaseHanging = await acquirePageFocusEmulation(hangingReleasePage, {
+      timeoutMs: 500,
+      releaseTimeoutMs: 80,
+    });
+    const startedRelease = Date.now();
+    await releaseHanging();
+    expect(Date.now() - startedRelease).toBeLessThan(400);
+  });
 });

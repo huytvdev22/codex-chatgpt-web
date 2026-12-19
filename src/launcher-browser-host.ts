@@ -269,6 +269,25 @@ export interface SelectLauncherPageOptions {
 }
 
 const MATCH_DUPLICATE_GRACE_MS = 25;
+const CDP_DETACH_TIMEOUT_MS = 500;
+
+async function boundedDetach(
+  session: { detach(): Promise<unknown> },
+  timeoutMs = CDP_DETACH_TIMEOUT_MS,
+): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      session.detach().catch(() => {}),
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, timeoutMs);
+        timer.unref?.();
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
 
 export async function selectLauncherPage(
   browser: Browser,
@@ -321,7 +340,9 @@ export async function selectLauncherPage(
             }),
           ]);
           if (!session) {
-            void sessionPromise.then(s => s?.detach().catch(() => {}));
+            void sessionPromise.then(s => {
+              if (s) void boundedDetach(s);
+            });
             return { ...candidate, targetId: undefined };
           }
           let innerTimer: ReturnType<typeof setTimeout> | undefined;
@@ -341,7 +362,7 @@ export async function selectLauncherPage(
             return { ...candidate, targetId: undefined };
           } finally {
             if (innerTimer) clearTimeout(innerTimer);
-            await session.detach().catch(() => {});
+            await boundedDetach(session);
           }
         } finally {
           if (timer) clearTimeout(timer);
@@ -433,12 +454,13 @@ export async function connectLauncherBrowserHost(
         throw error;
       });
     }
+    let selectBudgetMs = Math.max(1_000, deadline - Date.now());
     try {
       if (abortSignal?.aborted) {
         throw new DOMException("Launcher browser connection aborted", "AbortError");
       }
       // Nếu đang dùng shared connection cũ mà chưa thấy page mới sau 3s, tự reconnect 1 lần
-      const selectBudgetMs = lease.reusedConnection && allowStaleRetry
+      selectBudgetMs = lease.reusedConnection && allowStaleRetry
         ? Math.min(3_000, Math.max(1_000, deadline - Date.now()))
         : Math.max(1_000, deadline - Date.now());
       const { context, page } = await selectLauncherPage(
@@ -462,6 +484,9 @@ export async function connectLauncherBrowserHost(
       };
     } catch (error) {
       if (lease.reusedConnection && allowStaleRetry && !abortSignal?.aborted && Date.now() < deadline) {
+        console.warn(
+          `[launcher-browser-host] Reused CDP connection did not expose target within ${selectBudgetMs}ms; retiring pool entry and retrying (surfaceId=${surfaceId ?? descriptor.surfaceId}, targetId=${explicitTargetId ?? descriptor.surfaceTargets[surfaceId ?? descriptor.surfaceId] ?? "unknown"})`,
+        );
         await lease.invalidate();
         return await attemptConnect(false);
       }

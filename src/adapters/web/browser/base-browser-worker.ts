@@ -181,12 +181,14 @@ export abstract class BaseWebBrowserWorker<
       metrics ? metrics.measure(field, operation) : operation();
 
     await measure("workerInitializationMs", () => this.initializeTurnState(page, options));
-    const releaseFocusEmulation = await measure(
-      "workerInitializationMs",
-      () => acquirePageFocusEmulation(page),
-    );
     const stopHeartbeatLoop = this.startHeartbeatLoop(options);
+    let releaseFocusEmulation: () => Promise<void> = async () => {};
     try {
+      releaseFocusEmulation = await measure(
+        "workerInitializationMs",
+        () => acquirePageFocusEmulation(page, options.signal),
+      );
+      this.throwIfAborted(options.signal, "during initialization");
       await measure("navigationMs", () => this.navigate(page, options));
       await measure("providerPreparationMs", () => this.prepareProvider(page, options));
       await this.sendTrackedHeartbeat(options);

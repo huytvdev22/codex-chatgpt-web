@@ -23,6 +23,7 @@ interface PoolEntry {
   pageTargetCache: WeakMap<Page, string>;
   refCount: number;
   idleTimer: ReturnType<typeof setTimeout> | null;
+  retired: boolean;
   closed: boolean;
 }
 
@@ -66,7 +67,7 @@ export class LauncherCdpPool {
     return `${pid}::${endpoint}`;
   }
 
-  private evictEntry(entry: PoolEntry, closeBrowser: boolean): Promise<void> {
+  private detachEntry(entry: PoolEntry): void {
     if (entry.idleTimer) {
       clearTimeout(entry.idleTimer);
       entry.idleTimer = null;
@@ -74,6 +75,10 @@ export class LauncherCdpPool {
     if (this.entries.get(entry.key) === entry) {
       this.entries.delete(entry.key);
     }
+  }
+
+  private evictEntry(entry: PoolEntry, closeBrowser: boolean): Promise<void> {
+    this.detachEntry(entry);
     if (entry.closed) return Promise.resolve();
     entry.closed = true;
     if (!closeBrowser) return Promise.resolve();
@@ -127,6 +132,7 @@ export class LauncherCdpPool {
         pageTargetCache: new WeakMap<Page, string>(),
         refCount: 0,
         idleTimer: null,
+        retired: false,
         closed: false,
       };
       created.browserPromise = connect(options.endpoint, { timeout: options.timeoutMs })
@@ -180,13 +186,38 @@ export class LauncherCdpPool {
       released = true;
       activeEntry.refCount = Math.max(0, activeEntry.refCount - 1);
       if (activeEntry.refCount === 0 && !activeEntry.closed) {
-        this.scheduleIdleClose(activeEntry);
+        if (activeEntry.retired) {
+          void this.evictEntry(activeEntry, true);
+        } else {
+          this.scheduleIdleClose(activeEntry);
+        }
       }
     };
     const invalidate = async (): Promise<void> => {
       if (!released) {
         released = true;
         activeEntry.refCount = Math.max(0, activeEntry.refCount - 1);
+      }
+      const alreadyRetired = activeEntry.retired;
+      activeEntry.retired = true;
+      this.detachEntry(activeEntry);
+      const disconnected =
+        activeEntry.browser !== null &&
+        typeof activeEntry.browser.isConnected === "function" &&
+        !activeEntry.browser.isConnected();
+      if (disconnected) {
+        await this.evictEntry(activeEntry, false);
+        return;
+      }
+      // Không đóng ngang browser.close() khi các turn khác vẫn đang dùng chung kết nối CDP;
+      // chỉ gỡ khỏi pool để caller mới reconnect riêng và đóng ngay khi refCount về 0.
+      if (activeEntry.refCount > 0) {
+        if (!alreadyRetired) {
+          console.warn(
+            `[launcher-cdp-pool] Detached shared CDP connection while ${activeEntry.refCount} turn(s) remain active; deferring close until released (pid=${options.pid}, endpoint=${options.endpoint})`,
+          );
+        }
+        return;
       }
       await this.evictEntry(activeEntry, true);
     };
