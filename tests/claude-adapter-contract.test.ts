@@ -7,6 +7,7 @@ import {
   CLAUDE_SELECTORS,
   ClaudeAdapter,
   ClaudeBrowserWorker,
+  ClaudeCapabilityPicker,
   ClaudeClipboardSalvage,
   ClaudeDomObserver,
   claudeConversationKey,
@@ -1302,5 +1303,229 @@ describe("ClaudeAdapter contract, URL helpers, discovery & response selection", 
       (globalThis as Record<string, unknown>).NodeFilter = origNodeFilter;
       (globalThis as Record<string, unknown>).location = origLoc;
     }
+  });
+
+  test("ClaudeCapabilityPicker chọn được Effort high khi textContent dính chữ EffortMedium và submenu mở bằng hover", async () => {
+    const picker = new ClaudeCapabilityPicker();
+    let mainMenuOpen = false;
+    let submenuOpen = false;
+    let currentEffort = "medium" as "low" | "medium" | "high" | "extra";
+
+    const effortLabel = () =>
+      currentEffort === "low"
+        ? "Low"
+        : currentEffort === "medium"
+          ? "Medium"
+          : currentEffort === "high"
+            ? "High"
+            : "Extra";
+
+    const radioDefs: Array<{ effort: "low" | "medium" | "high" | "extra"; text: string }> = [
+      { effort: "low", text: "Low" },
+      { effort: "medium", text: "Medium Recommended" },
+      { effort: "high", text: "High" },
+      { effort: "extra", text: "Extra" },
+    ];
+
+    const fakePage = {
+      waitForTimeout: async () => {},
+      keyboard: {
+        press: async () => {
+          mainMenuOpen = false;
+          submenuOpen = false;
+        },
+      },
+      locator: (selector: string) => {
+        if (selector === CLAUDE_SELECTORS.modelSelectorTrigger) {
+          return {
+            first: () => ({
+              isVisible: async () => true,
+              evaluate: async () => false,
+              getAttribute: async (attr: string) => {
+                if (attr === "aria-label") return `Model: Sonnet 5.5 ${effortLabel()}`;
+                if (attr === "aria-expanded") return mainMenuOpen ? "true" : "false";
+                return null;
+              },
+              click: async () => {
+                mainMenuOpen = true;
+              },
+            }),
+          };
+        }
+        if (selector === `${CLAUDE_SELECTORS.openMenu} [role="menuitem"][aria-haspopup="menu"]`) {
+          const items = [
+            {
+              textContent: `Effort${effortLabel()}`,
+              innerText: `Effort\n${effortLabel()}\n`,
+            },
+            {
+              textContent: "More models",
+              innerText: "More models\n",
+            },
+          ];
+          return {
+            count: async () => (mainMenuOpen ? items.length : 0),
+            nth: (idx: number) => ({
+              isVisible: async () => mainMenuOpen,
+              innerText: async () => items[idx]!.innerText,
+              textContent: async () => items[idx]!.textContent,
+              hover: async () => {
+                if (idx === 0) submenuOpen = true;
+              },
+            }),
+            // Mô phỏng Playwright .filter({ hasText }) khớp trên textContent (nếu regex sai /\beffort\b/i sẽ miss)
+            filter: ({ hasText }: { hasText: RegExp }) => ({
+              first: () => {
+                const hit = items.find((item) => hasText.test(item.textContent));
+                return {
+                  isVisible: async () => Boolean(mainMenuOpen && hit),
+                };
+              },
+            }),
+          };
+        }
+        if (selector === `${CLAUDE_SELECTORS.openMenu}[data-nested]`) {
+          return {
+            first: () => ({
+              isVisible: async () => submenuOpen,
+              locator: (inner: string) => {
+                if (inner !== '[role="menuitemradio"]') {
+                  return { count: async () => 0 };
+                }
+                return {
+                  count: async () => (submenuOpen ? radioDefs.length : 0),
+                  nth: (idx: number) => {
+                    const def = radioDefs[idx]!;
+                    return {
+                      isVisible: async () => submenuOpen,
+                      innerText: async () => def.text,
+                      getAttribute: async (attr: string) =>
+                        attr === "aria-checked"
+                          ? currentEffort === def.effort
+                            ? "true"
+                            : "false"
+                          : null,
+                      click: async () => {
+                        currentEffort = def.effort;
+                        submenuOpen = false;
+                        mainMenuOpen = false;
+                      },
+                    };
+                  },
+                };
+              },
+            }),
+          };
+        }
+        if (selector === CLAUDE_SELECTORS.openMenu) {
+          return {
+            first: () => ({
+              isVisible: async () => mainMenuOpen,
+              waitFor: async () => {},
+            }),
+            count: async () => (mainMenuOpen ? (submenuOpen ? 2 : 1) : 0),
+            nth: (idx: number) => ({
+              isVisible: async () => (idx === 0 ? mainMenuOpen : submenuOpen),
+            }),
+          };
+        }
+        return { first: () => ({ isVisible: async () => false }) };
+      },
+    } as unknown as Page;
+
+    const result = await picker.ensureCapabilityDetailed(fakePage, {
+      modelSlug: "claude/sonnet-5.5",
+      modelLabel: "Sonnet 5.5",
+      effort: "high",
+      isAccountDefault: true,
+    });
+
+    expect(result).toEqual({ modelSelected: true, effortAdjusted: true });
+    expect(currentEffort).toBe("high");
+  });
+
+  test("ClaudeCapabilityPicker không báo nhầm effortAdjusted=true và không cache khi submenu Effort không mở hoặc trigger vẫn giữ Medium", async () => {
+    const picker = new ClaudeCapabilityPicker();
+    let mainMenuOpen = false;
+    let triggerReadCount = 0;
+
+    const fakePage = {
+      waitForTimeout: async () => {},
+      keyboard: {
+        press: async () => {
+          mainMenuOpen = false;
+        },
+      },
+      context: () => ({}),
+      locator: (selector: string) => {
+        if (selector === CLAUDE_SELECTORS.modelSelectorTrigger) {
+          return {
+            first: () => ({
+              isVisible: async () => true,
+              evaluate: async () => false,
+              getAttribute: async (attr: string) => {
+                if (attr === "aria-label") {
+                  triggerReadCount += 1;
+                  return "Model: Sonnet 5.5 Medium";
+                }
+                if (attr === "aria-expanded") return mainMenuOpen ? "true" : "false";
+                return null;
+              },
+              click: async () => {
+                mainMenuOpen = true;
+              },
+            }),
+          };
+        }
+        if (selector === `${CLAUDE_SELECTORS.openMenu} [role="menuitem"][aria-haspopup="menu"]`) {
+          return {
+            count: async () => (mainMenuOpen ? 1 : 0),
+            nth: () => ({
+              isVisible: async () => mainMenuOpen,
+              innerText: async () => "Effort\nMedium\n",
+              textContent: async () => "EffortMedium",
+              hover: async () => {},
+              click: async () => {
+                const err = new Error("Timeout");
+                err.name = "TimeoutError";
+                throw err;
+              },
+            }),
+          };
+        }
+        if (selector === `${CLAUDE_SELECTORS.openMenu}[data-nested]`) {
+          return { first: () => ({ isVisible: async () => false }) };
+        }
+        if (selector === CLAUDE_SELECTORS.openMenu) {
+          return {
+            first: () => ({
+              isVisible: async () => mainMenuOpen,
+              waitFor: async () => {},
+            }),
+            count: async () => (mainMenuOpen ? 1 : 0),
+            nth: () => ({ isVisible: async () => mainMenuOpen }),
+          };
+        }
+        return { first: () => ({ isVisible: async () => false }) };
+      },
+    } as unknown as Page;
+
+    const first = await picker.ensureCapabilityDetailed(fakePage, {
+      modelSlug: "claude/sonnet-5.5",
+      modelLabel: "Sonnet 5.5",
+      effort: "high",
+      isAccountDefault: true,
+    });
+    expect(first).toEqual({ modelSelected: true, effortAdjusted: false });
+
+    const readsBeforeSecond = triggerReadCount;
+    const second = await picker.ensureCapabilityDetailed(fakePage, {
+      modelSlug: "claude/sonnet-5.5",
+      modelLabel: "Sonnet 5.5",
+      effort: "high",
+      isAccountDefault: true,
+    });
+    expect(second).toEqual({ modelSelected: true, effortAdjusted: false });
+    expect(triggerReadCount).toBeGreaterThan(readsBeforeSecond);
   });
 });
