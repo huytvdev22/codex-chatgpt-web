@@ -363,6 +363,7 @@ export class AdminController {
         parsed.data.providerId,
         this.resolveCatalogConfig(),
         req.signal,
+        parsed.data.profileId,
       );
       return Response.json({
         status: "ok",

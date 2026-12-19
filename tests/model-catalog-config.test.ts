@@ -73,15 +73,15 @@ test("ensureManagedModelCatalogFile generates a valid catalog containing all act
     expect(Array.isArray(raw.models)).toBe(true);
     const slugs = raw.models.map((m: { slug: string }) => m.slug);
 
-    expect(slugs).toContain("m365-copilot/gpt-5.6");
-    expect(slugs).toContain("m365-copilot");
+    expect(slugs).toContain("m365-copilot/auto");
+    expect(slugs).toContain("gemini/auto");
 
-    // Khi catalog cũ thiếu "image" ở root route hoặc còn sót native model cũ, ensure phải rebuild sạch
+    // Khi catalog cũ thiếu "image" ở m365-copilot/auto hoặc còn sót native model cũ, ensure phải rebuild sạch
     const stale = {
       models: [
         { slug: "gpt-5.6-sol", visibility: "list" },
         ...raw.models.map((m: Record<string, unknown>) =>
-          m.slug === "m365-copilot" ? { ...m, input_modalities: ["text"] } : m
+          m.slug === "m365-copilot/auto" ? { ...m, input_modalities: ["text"] } : m
         ),
       ],
     };
@@ -91,7 +91,7 @@ test("ensureManagedModelCatalogFile generates a valid catalog containing all act
     const repaired = JSON.parse(readFileSync(catalogPath, "utf8")) as {
       models: Array<{ slug: string; input_modalities?: string[] }>;
     };
-    const rootM365 = repaired.models.find(m => m.slug === "m365-copilot");
+    const rootM365 = repaired.models.find(m => m.slug === "m365-copilot/auto");
     expect(rootM365?.input_modalities).toEqual(["text", "image"]);
     expect(repaired.models.some(m => m.slug === "gpt-5.6-sol")).toBe(false);
   } finally {

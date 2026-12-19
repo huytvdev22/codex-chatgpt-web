@@ -531,6 +531,7 @@ export class WebTurnEngine {
           currentProfileId,
           parsed.modelId,
         );
+        turnRegistration.setProfileId(currentProfileId);
         try {
         const initialUrl = this.definition.browser.resolveInitialUrl?.({
           modelId: parsed.modelId,
@@ -894,6 +895,7 @@ export class WebTurnEngine {
                   parsed,
                   incoming: turnIncoming,
                   turnMode: structuredOutputFormat ? "structured_json" : "codex",
+                  ...(currentProfileId ? { profileId: currentProfileId } : {}),
                   reasoningEffort,
                   conversationKey,
                   existingConversationId: activeConversationId,
@@ -1779,6 +1781,7 @@ export class WebTurnEngine {
           currentProfileId,
           request.modelId,
         );
+        turnRegistration.setProfileId(currentProfileId);
         try {
         const effectiveExistingId = forceNewConversation
           ? undefined
@@ -1898,6 +1901,7 @@ export class WebTurnEngine {
             parsed: syntheticParsed,
             incoming: turnIncoming,
             turnMode: "raw",
+            ...(currentProfileId ? { profileId: currentProfileId } : {}),
             reasoningEffort: request.reasoning,
             conversationKey,
             existingConversationId: activeConversationId,
@@ -2167,6 +2171,7 @@ export class WebTurnEngine {
           currentProfileId,
           request.modelId,
         );
+        turnRegistration.setProfileId(currentProfileId);
         try {
         const effectiveExistingId = forceNewConversation
           ? undefined
@@ -2240,6 +2245,7 @@ export class WebTurnEngine {
             parsed: syntheticParsed,
             incoming: turnIncoming,
             turnMode: "assistant",
+            ...(currentProfileId ? { profileId: currentProfileId } : {}),
             reasoningEffort: request.reasoning,
             conversationKey,
             existingConversationId: activeConversationId,
@@ -2834,14 +2840,24 @@ export class WebTurnEngine {
       );
     }
 
-    if (
-      activeWebTurnRegistry.hasActiveTurnForProvider(this.definition.id) ||
-      inFlightDiscoveries.has(this.definition.id)
-    ) {
-      throw new ProviderBusyError(this.definition.id);
+    const requestedProfileId = resolveRequestedProfileId(incoming.headers);
+    const discoveryKey = `${this.definition.id}:${requestedProfileId || "active"}`;
+    const isBusy = requestedProfileId
+      ? activeWebTurnRegistry.hasActiveTurnForProfile(
+          this.definition.id,
+          requestedProfileId,
+        ) || inFlightDiscoveries.has(discoveryKey)
+      : activeWebTurnRegistry.hasActiveTurnForProvider(this.definition.id) ||
+        inFlightDiscoveries.has(discoveryKey);
+    if (isBusy) {
+      throw new ProviderBusyError(
+        requestedProfileId
+          ? `${this.definition.id}:${requestedProfileId}`
+          : this.definition.id,
+      );
     }
 
-    inFlightDiscoveries.add(this.definition.id);
+    inFlightDiscoveries.add(discoveryKey);
     try {
       const initialUrl = this.definition.browser.resolveInitialUrl?.({ modelId: "" });
       return await this.runEphemeralSurfaceTask(
@@ -2852,12 +2868,13 @@ export class WebTurnEngine {
         },
         {
           ...(initialUrl ? { initialUrl } : {}),
+          ...(requestedProfileId ? { profileId: requestedProfileId } : {}),
           retainOnCompleted: false,
           omitConnectorIdentity: true,
         },
       );
     } finally {
-      inFlightDiscoveries.delete(this.definition.id);
+      inFlightDiscoveries.delete(discoveryKey);
     }
   }
 

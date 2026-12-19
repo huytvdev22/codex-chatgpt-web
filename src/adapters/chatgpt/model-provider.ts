@@ -41,9 +41,6 @@ export class ChatGptModelProvider extends BaseModelProvider<ChatGptModelRouteDef
   public readonly exactSlugs = [
     "chatgpt",
     "chatgpt/auto",
-    "chatgpt/gpt-6.2",
-    "chatgpt/gpt-6",
-    "chatgpt/gpt-5.6-sol",
   ] as const;
   public readonly slugPrefixes = ["chatgpt/"] as const;
   public readonly routes: readonly ChatGptModelRouteDefinition[] = [
@@ -60,47 +57,8 @@ export class ChatGptModelProvider extends BaseModelProvider<ChatGptModelRouteDef
       reasoningLevels: [
         { effort: "medium", description: "Auto (giữ nguyên mặc định trên web)", mode: "medium" },
       ],
+      alwaysAvailable: true,
       skipCapabilitySelection: true,
-    },
-    {
-      slug: "chatgpt/gpt-6.2",
-      uiLabel: "GPT-6.2",
-      shortUiVersion: "6.2",
-      isAccountDefault: true,
-      displayName: "ChatGPT - GPT-6.2",
-      description: "GPT-6.2 qua ChatGPT Web",
-      contextWindow: 1_000_000,
-      autoCompactTokenLimit: 900_000,
-      effectiveContextWindowPercent: 90,
-      inputModalities: ["text", "image"],
-      defaultReasoningLevel: "medium",
-      reasoningLevels: CHATGPT_REASONING_LEVELS,
-    },
-    {
-      slug: "chatgpt/gpt-6",
-      uiLabel: "GPT-6",
-      shortUiVersion: "6",
-      displayName: "ChatGPT - GPT-6",
-      description: "GPT-6 qua ChatGPT Web",
-      contextWindow: 1_000_000,
-      autoCompactTokenLimit: 900_000,
-      effectiveContextWindowPercent: 90,
-      inputModalities: ["text", "image"],
-      defaultReasoningLevel: "medium",
-      reasoningLevels: CHATGPT_REASONING_LEVELS,
-    },
-    {
-      slug: "chatgpt/gpt-5.6-sol",
-      uiLabel: "GPT-5.6 Sol",
-      shortUiVersion: "5.6",
-      displayName: "ChatGPT - GPT-5.6 Sol",
-      description: "GPT-5.6 Sol qua ChatGPT Web",
-      contextWindow: 1_000_000,
-      autoCompactTokenLimit: 900_000,
-      effectiveContextWindowPercent: 90,
-      inputModalities: ["text", "image"],
-      defaultReasoningLevel: "medium",
-      reasoningLevels: CHATGPT_REASONING_LEVELS,
     },
   ];
 

@@ -910,14 +910,16 @@ export function buildOpenApiDocument(options: OpenApiBuildOptions = {}) {
         post: {
           operationId: "adminRefreshModels",
           tags: ["Admin Models"],
-          summary: "Kích hoạt Auto-Discovery quét model sống cho 1 hoặc tất cả provider",
+          summary: "Kích hoạt Auto-Discovery quét model sống theo profile hoặc toàn bộ profile đã đăng nhập",
+          description:
+            "Truyền `providerId` + `profileId` để quét riêng 1 profile; chỉ truyền `providerId` để quét lần lượt mọi profile đã đăng nhập của provider đó; bỏ trống để quét tất cả provider.",
           security: ADMIN_SECURITY,
           requestBody: {
             required: false,
             content: {
               "application/json": {
                 schema: AdminModelRefreshRequestSchema,
-                example: { providerId: "gemini" },
+                example: { providerId: "gemini", profileId: "default" },
               },
             },
           },

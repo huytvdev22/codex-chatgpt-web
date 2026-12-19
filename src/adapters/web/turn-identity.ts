@@ -51,6 +51,7 @@ export function resolveWebTurnTraceId(
 export interface ActiveWebTurnRegistration {
   signal: AbortSignal;
   finish: () => void;
+  setProfileId: (profileId?: string) => void;
 }
 
 /**
@@ -62,6 +63,7 @@ export class WebTurnCancellationRegistry {
     string,
     {
       providerId?: string;
+      profileId?: string;
       abortController: AbortController;
       done: Promise<void>;
       finish: () => void;
@@ -72,6 +74,7 @@ export class WebTurnCancellationRegistry {
     traceId: string,
     externalSignal?: AbortSignal,
     providerId?: string,
+    profileId?: string,
   ): ActiveWebTurnRegistration {
     const abortController = new AbortController();
     let cleanupExternalAbort: (() => void) | undefined;
@@ -96,8 +99,15 @@ export class WebTurnCancellationRegistry {
     });
 
     let finished = false;
-    const entry = {
+    const entry: {
+      providerId?: string;
+      profileId?: string;
+      abortController: AbortController;
+      done: Promise<void>;
+      finish: () => void;
+    } = {
       providerId,
+      profileId: profileId?.trim().toLowerCase() || undefined,
       abortController,
       done,
       finish: () => {
@@ -123,6 +133,9 @@ export class WebTurnCancellationRegistry {
     return {
       signal: abortController.signal,
       finish: entry.finish,
+      setProfileId: (nextProfileId?: string) => {
+        entry.profileId = nextProfileId?.trim().toLowerCase() || undefined;
+      },
     };
   }
 
@@ -140,6 +153,17 @@ export class WebTurnCancellationRegistry {
 
   hasActiveTurnForProvider(providerId: string): boolean {
     return this.activeCountForProvider(providerId) > 0;
+  }
+
+  hasActiveTurnForProfile(providerId: string, profileId: string): boolean {
+    const cleanProfile = profileId.trim().toLowerCase();
+    for (const entry of this.active.values()) {
+      if (entry.providerId !== providerId) continue;
+      if (!entry.profileId || entry.profileId === cleanProfile) {
+        return true;
+      }
+    }
+    return false;
   }
 
   cancelByTraceId(traceId: string, reason?: unknown): number {

@@ -170,42 +170,52 @@ describe("Model Management Control Plane & /v1 + /v2 Enforcement", () => {
   test("tắt model ẩn ngay khỏi /v1/models và chặn cả /v1/responses + /v2/responses bằng 400", async () => {
     const rt = createTestRuntime();
     try {
-      // 1. Tắt chatgpt/gpt-6
+      // Seed discovered models cho ChatGPT trước
+      const seedRes = await rt.adminController.handleRefreshModels(
+        new Request("http://127.0.0.1/admin/models/refresh", {
+          method: "POST",
+          headers: rt.authHeaders,
+          body: JSON.stringify({ providerId: "chatgpt" }),
+        }),
+      );
+      expect(seedRes.status).toBe(200);
+
+      // 1. Tắt chatgpt/gpt-6.8-new
       const putRes = await rt.adminController.handleUpdateModelOverride(
         new Request("http://127.0.0.1/admin/models/override", {
           method: "PUT",
           headers: rt.authHeaders,
-          body: JSON.stringify({ slug: "chatgpt/gpt-6", patch: { enabled: false } }),
+          body: JSON.stringify({ slug: "chatgpt/gpt-6.8-new", patch: { enabled: false } }),
         }),
       );
       expect(putRes.status).toBe(200);
 
-      // /v1/models bỏ chatgpt/gpt-6 ngay
+      // /v1/models bỏ chatgpt/gpt-6.8-new ngay
       const modelsRes = await rt.modelsController.handleModelsRequest(
         new Request("http://127.0.0.1/v1/models"),
         rt.config,
       );
       const modelsBody = (await modelsRes.json()) as { models: Array<{ slug: string }> };
-      expect(modelsBody.models.some(m => m.slug === "chatgpt/gpt-6")).toBe(false);
+      expect(modelsBody.models.some(m => m.slug === "chatgpt/gpt-6.8-new")).toBe(false);
 
-      // /v1/responses với chatgpt/gpt-6 bị chặn 400
+      // /v1/responses với chatgpt/gpt-6.8-new bị chặn 400
       const v1Res = await rt.responsesController.handleResponses(
         new Request("http://127.0.0.1/v1/responses", {
           method: "POST",
           headers: { "content-type": "application/json" },
-          body: JSON.stringify({ model: "chatgpt/gpt-6", input: "hi", stream: false }),
+          body: JSON.stringify({ model: "chatgpt/gpt-6.8-new", input: "hi", stream: false }),
         }),
       );
       expect(v1Res.status).toBe(400);
       const v1Err = (await v1Res.json()) as { error: { message: string } };
       expect(v1Err.error.message).toContain("disabled");
 
-      // /v2/responses với chatgpt/gpt-6 cũng bị chặn 400
+      // /v2/responses với chatgpt/gpt-6.8-new cũng bị chặn 400
       const v2Res = await rt.responsesController.handleV2Responses(
         new Request("http://127.0.0.1/v2/responses", {
           method: "POST",
           headers: { "content-type": "application/json" },
-          body: JSON.stringify({ model: "chatgpt/gpt-6", prompt: "hi" }),
+          body: JSON.stringify({ model: "chatgpt/gpt-6.8-new", prompt: "hi" }),
         }),
       );
       expect(v2Res.status).toBe(400);
@@ -227,7 +237,7 @@ describe("Model Management Control Plane & /v1 + /v2 Enforcement", () => {
     }
   });
 
-  test("refresh discovery trả 409 nếu provider đang chạy turn, và cập nhật model mới opt-in OFF khi rảnh", async () => {
+  test("refresh discovery trả 409 nếu provider đang chạy turn, và tự bật model mới (defaultEnabled=true) khi rảnh", async () => {
     const rt = createTestRuntime();
     try {
       const reg = activeWebTurnRegistry.register("busy-trace-123", undefined, "chatgpt");
@@ -260,27 +270,10 @@ describe("Model Management Control Plane & /v1 + /v2 Enforcement", () => {
       expect(refreshBody.results[0]).toMatchObject({
         providerId: "chatgpt",
         status: "ok",
-        addedCount: 1,
+        addedCount: 2,
       });
 
-      // Model mới mặc định OFF -> bị chặn ở /v2/responses cho tới khi user bật ON
-      const blockedNew = await rt.responsesController.handleV2Responses(
-        new Request("http://127.0.0.1/v2/responses", {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({ model: "chatgpt/gpt-6.8-new", prompt: "hi" }),
-        }),
-      );
-      expect(blockedNew.status).toBe(400);
-
-      await rt.adminController.handleUpdateModelOverride(
-        new Request("http://127.0.0.1/admin/models/override", {
-          method: "PUT",
-          headers: rt.authHeaders,
-          body: JSON.stringify({ slug: "chatgpt/gpt-6.8-new", patch: { enabled: true } }),
-        }),
-      );
-
+      // Model mới mặc định ON -> chạy được ngay ở /v2/responses
       const allowedNew = await rt.responsesController.handleV2Responses(
         new Request("http://127.0.0.1/v2/responses", {
           method: "POST",
@@ -290,7 +283,7 @@ describe("Model Management Control Plane & /v1 + /v2 Enforcement", () => {
       );
       expect(allowedNew.status).toBe(200);
 
-      // Reset all đưa mọi thứ về mặc định ban đầu
+      // Reset all đưa mọi thứ về đúng 4 built-in <provider>/auto
       const resetRes = await rt.adminController.handleResetModels(
         new Request("http://127.0.0.1/admin/models/reset", {
           method: "POST",
@@ -300,12 +293,12 @@ describe("Model Management Control Plane & /v1 + /v2 Enforcement", () => {
       );
       expect(resetRes.status).toBe(200);
       const resetJson = (await resetRes.json()) as { snapshot: { totalEnabledCount: number } };
-      expect(resetJson.snapshot.totalEnabledCount).toBe(12);
+      expect(resetJson.snapshot.totalEnabledCount).toBe(4);
 
       // Nếu catalogPath được tạo trong dir tạm, kiểm tra readFileSync không lỗi
       const savedPath = rt.modelCatalog.getManagedCatalogPath(rt.dir);
       rt.modelCatalog.buildAndSyncCatalog(rt.config, { catalogPath: savedPath });
-      expect(JSON.parse(readFileSync(savedPath, "utf8")).models).toHaveLength(12);
+      expect(JSON.parse(readFileSync(savedPath, "utf8")).models).toHaveLength(4);
     } finally {
       rt.cleanup();
     }

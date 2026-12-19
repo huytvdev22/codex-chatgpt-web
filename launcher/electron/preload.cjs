@@ -73,7 +73,7 @@ contextBridge.exposeInMainWorld("codexWebLauncher", {
   getModels: () => ipcRenderer.invoke("launcher:models-get"),
   updateModelOverride: (slug, patch) => ipcRenderer.invoke("launcher:models-update-override", slug, patch),
   toggleProviderModels: (providerId, enabled) => ipcRenderer.invoke("launcher:models-toggle-provider", providerId, enabled),
-  refreshModels: (providerId) => ipcRenderer.invoke("launcher:models-refresh", providerId),
+  refreshModels: (providerId, profileId) => ipcRenderer.invoke("launcher:models-refresh", providerId, profileId),
   resetModels: (slug) => ipcRenderer.invoke("launcher:models-reset", slug),
   openModelsConfig: () => ipcRenderer.invoke("launcher:models-open-config"),
   getLimits: () => ipcRenderer.invoke("launcher:limits-get"),

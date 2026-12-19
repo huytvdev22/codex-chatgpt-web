@@ -797,22 +797,39 @@ describe("ChatGptBrowserWorker, DomObserver, ClipboardSalvage & CapabilityPicker
     helper.waitForVisibleComposer = async () => {};
     helper.waitForComposerIdle = async () => {};
 
-    await expect(
-      helper.prepareProvider(stuckDisabledPage, {
+    const { ModelConfigStore } = await import("../src/models/model-config-store");
+    const { ModelRegistry } = await import("../src/models/model-registry");
+    const store = ModelConfigStore.getInstance();
+    const providers = ModelRegistry.getInstance().listProviders();
+    store.applyDiscoveryResult(providers, "chatgpt", [
+      {
+        slug: "chatgpt/gpt-6",
+        providerId: "chatgpt",
+        displayName: "ChatGPT - GPT-6",
+        uiLabel: "GPT-6",
+        shortUiVersion: "6",
+      },
+    ]);
+    try {
+      await expect(
+        helper.prepareProvider(stuckDisabledPage, {
+          modelSlug: "chatgpt/gpt-6",
+          reasoning: "medium",
+        }),
+      ).rejects.toThrow(/Không thể chuyển sang model/);
+
+      readinessChecks = 0;
+      currentModel = "GPT-6.2";
+      menuOpen = false;
+      viewMode = "simple";
+      await helper.prepareProvider(makeDelayedPage(false), {
         modelSlug: "chatgpt/gpt-6",
         reasoning: "medium",
-      }),
-    ).rejects.toThrow(/Không thể chuyển sang model/);
-
-    readinessChecks = 0;
-    currentModel = "GPT-6.2";
-    menuOpen = false;
-    viewMode = "simple";
-    await helper.prepareProvider(makeDelayedPage(false), {
-      modelSlug: "chatgpt/gpt-6",
-      reasoning: "medium",
-    });
-    expect(currentModel).toBe("GPT-6");
+      });
+      expect(currentModel).toBe("GPT-6");
+    } finally {
+      store.resetAll(providers);
+    }
   });
 
   test("ChatGptCapabilityPicker không click lại radio đã checked và cache đúng khi thiếu attr effort", async () => {

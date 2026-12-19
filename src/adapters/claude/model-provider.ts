@@ -39,9 +39,6 @@ export class ClaudeModelProvider extends BaseModelProvider<ClaudeModelRouteDefin
   public readonly exactSlugs = [
     "claude",
     "claude/auto",
-    "claude/sonnet-5.5",
-    "claude/haiku-5.5",
-    "claude/opus-5.5",
   ] as const;
   public readonly slugPrefixes = ["claude/"] as const;
   public readonly routes: readonly ClaudeModelRouteDefinition[] = [
@@ -58,44 +55,8 @@ export class ClaudeModelProvider extends BaseModelProvider<ClaudeModelRouteDefin
       reasoningLevels: [
         { effort: "medium", description: "Auto (giữ nguyên mặc định trên web)", mode: "medium" },
       ],
+      alwaysAvailable: true,
       skipCapabilitySelection: true,
-    },
-    {
-      slug: "claude/sonnet-5.5",
-      uiLabel: "Sonnet 5.5",
-      isAccountDefault: true,
-      displayName: "Claude Web - Sonnet 5.5",
-      description: "Most efficient for simpler tasks — Sonnet 5.5 qua Claude Web",
-      contextWindow: 200_000,
-      autoCompactTokenLimit: 180_000,
-      effectiveContextWindowPercent: 90,
-      inputModalities: ["text", "image"],
-      defaultReasoningLevel: "medium",
-      reasoningLevels: CLAUDE_REASONING_LEVELS,
-    },
-    {
-      slug: "claude/haiku-5.5",
-      uiLabel: "Haiku 5.5",
-      displayName: "Claude Web - Haiku 5.5",
-      description: "Fastest for quick answers — Haiku 5.5 qua Claude Web",
-      contextWindow: 200_000,
-      autoCompactTokenLimit: 180_000,
-      effectiveContextWindowPercent: 90,
-      inputModalities: ["text", "image"],
-      defaultReasoningLevel: "medium",
-      reasoningLevels: CLAUDE_REASONING_LEVELS,
-    },
-    {
-      slug: "claude/opus-5.5",
-      uiLabel: "Opus 5.5",
-      displayName: "Claude Web - Opus 5.5",
-      description: "For complex work and everyday tasks — Opus 5.5 qua Claude Web",
-      contextWindow: 200_000,
-      autoCompactTokenLimit: 180_000,
-      effectiveContextWindowPercent: 90,
-      inputModalities: ["text", "image"],
-      defaultReasoningLevel: "medium",
-      reasoningLevels: CLAUDE_REASONING_LEVELS,
     },
   ];
 

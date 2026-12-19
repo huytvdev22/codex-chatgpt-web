@@ -19,6 +19,8 @@ export interface GeminiCapabilityTarget {
   readonly modelLabel: string;
   readonly remoteModelId?: string;
   readonly isAccountDefault?: boolean;
+  readonly isAutoOption?: boolean;
+  readonly hasThinkingSubmenu?: boolean;
   readonly skipCapabilitySelection?: boolean;
   readonly skipThinkingSelection?: boolean;
   readonly thinkingEffort: GeminiThinkingEffort;
@@ -42,8 +44,6 @@ export class GeminiModelProvider extends BaseModelProvider<GeminiModelRouteDefin
   public readonly exactSlugs = [
     "gemini",
     "gemini/auto",
-    "gemini/4-hydrogen",
-    "gemini/4-neon",
   ] as const;
   public readonly slugPrefixes = ["gemini/"] as const;
   public readonly routes: readonly GeminiModelRouteDefinition[] = [
@@ -52,9 +52,10 @@ export class GeminiModelProvider extends BaseModelProvider<GeminiModelRouteDefin
       uiLabel: "Auto",
       isAccountDefault: true,
       alwaysAvailable: true,
+      isAutoOption: true,
       skipThinkingSelection: true,
       displayName: "Gemini Web - Auto",
-      description: "Auto — Adapts to your needs qua Gemini Web (có ở cả tài khoản Free lẫn Pro)",
+      description: "Auto — tự chọn chế độ Auto (hoặc giữ model mặc định nếu tài khoản không có mục Auto) trên Gemini Web",
       contextWindow: 1_000_000,
       autoCompactTokenLimit: 900_000,
       effectiveContextWindowPercent: 90,
@@ -63,30 +64,6 @@ export class GeminiModelProvider extends BaseModelProvider<GeminiModelRouteDefin
       reasoningLevels: [
         { effort: "medium", description: "Auto (Gemini tự điều chỉnh theo yêu cầu)", mode: "medium" },
       ],
-    },
-    {
-      slug: "gemini/4-hydrogen",
-      uiLabel: "4 Hydrogen",
-      displayName: "Gemini Web - 4 Hydrogen",
-      description: "Everyday help — 4 Hydrogen qua Gemini Web",
-      contextWindow: 1_000_000,
-      autoCompactTokenLimit: 900_000,
-      effectiveContextWindowPercent: 90,
-      inputModalities: ["text", "image"],
-      defaultReasoningLevel: "medium",
-      reasoningLevels: GEMINI_REASONING_LEVELS,
-    },
-    {
-      slug: "gemini/4-neon",
-      uiLabel: "4 Neon",
-      displayName: "Gemini Web - 4 Neon",
-      description: "Deeper analysis — 4 Neon qua Gemini Web",
-      contextWindow: 1_000_000,
-      autoCompactTokenLimit: 900_000,
-      effectiveContextWindowPercent: 90,
-      inputModalities: ["text", "image"],
-      defaultReasoningLevel: "medium",
-      reasoningLevels: GEMINI_REASONING_LEVELS,
     },
   ];
 
@@ -120,7 +97,8 @@ export class GeminiModelProvider extends BaseModelProvider<GeminiModelRouteDefin
 
     const contextWindow = entry.contextWindow ?? 1_000_000;
     const effectiveContextWindowPercent = 90;
-    const isAutoRoute = normalizedSlug === GEMINI_DEFAULT_MODEL_SLUG;
+    const isAutoRoute =
+      normalizedSlug === GEMINI_DEFAULT_MODEL_SLUG || entry.isAutoOption === true;
 
     return {
       slug: normalizedSlug,
@@ -129,7 +107,13 @@ export class GeminiModelProvider extends BaseModelProvider<GeminiModelRouteDefin
         ? { isAccountDefault: entry.isAccountDefault }
         : {}),
       ...(entry.remoteModelId ? { remoteModelId: entry.remoteModelId } : {}),
-      ...(isAutoRoute ? { alwaysAvailable: true, skipThinkingSelection: true } : {}),
+      ...(entry.hasThinkingSubmenu !== undefined
+        ? { hasThinkingSubmenu: entry.hasThinkingSubmenu }
+        : {}),
+      ...(entry.isAutoOption !== undefined
+        ? { isAutoOption: entry.isAutoOption }
+        : {}),
+      ...(isAutoRoute ? { alwaysAvailable: true, skipThinkingSelection: true, isAutoOption: true } : {}),
       displayName: entry.displayName,
       description: entry.description || `${uiLabel} qua Gemini Web`,
       contextWindow,
@@ -156,10 +140,14 @@ export class GeminiModelProvider extends BaseModelProvider<GeminiModelRouteDefin
     return undefined;
   }
 
-  private resolveManagedRoute(modelId: string): GeminiModelRouteDefinition {
-    const resolved = ModelConfigStore.getInstance().findResolvedRoute(
+  private resolveManagedRoute(
+    modelId: string,
+    profileId?: string,
+  ): GeminiModelRouteDefinition {
+    const resolved = ModelConfigStore.getInstance().findResolvedRouteForProfile(
       this,
       modelId,
+      profileId,
     ) as GeminiModelRouteDefinition | undefined;
     return resolved ?? this.findRoute(modelId) ?? this.routes[0]!;
   }
@@ -167,21 +155,25 @@ export class GeminiModelProvider extends BaseModelProvider<GeminiModelRouteDefin
   public resolveThinkingEffort(
     modelId = GEMINI_DEFAULT_MODEL_SLUG,
     requestedEffort?: string,
+    profileId?: string,
   ): GeminiThinkingEffort {
-    const route = this.resolveManagedRoute(modelId);
+    const route = this.resolveManagedRoute(modelId, profileId);
     return this.resolveReasoning(route, requestedEffort).mode ?? "medium";
   }
 
   public resolveCapabilityTarget(
     modelId = GEMINI_DEFAULT_MODEL_SLUG,
     requestedEffort?: string,
+    profileId?: string,
   ): GeminiCapabilityTarget {
-    const route = this.resolveManagedRoute(modelId);
+    const route = this.resolveManagedRoute(modelId, profileId);
     const thinkingEffort =
       this.resolveReasoning(route, requestedEffort).mode ?? "medium";
     const uiLabel =
       route.uiLabel ||
       route.displayName.replace(/^Gemini(?:\s+Web)?\s*-\s*/i, "");
+    const isAuto =
+      route.slug === GEMINI_DEFAULT_MODEL_SLUG && route.skipCapabilitySelection !== true;
     return {
       modelSlug: route.slug,
       modelLabel: uiLabel,
@@ -189,8 +181,16 @@ export class GeminiModelProvider extends BaseModelProvider<GeminiModelRouteDefin
       ...(route.isAccountDefault !== undefined
         ? { isAccountDefault: route.isAccountDefault }
         : {}),
+      ...(route.hasThinkingSubmenu !== undefined
+        ? { hasThinkingSubmenu: route.hasThinkingSubmenu }
+        : {}),
+      ...(route.isAutoOption !== undefined
+        ? { isAutoOption: route.isAutoOption }
+        : isAuto
+          ? { isAutoOption: true }
+          : {}),
       ...(route.skipCapabilitySelection ? { skipCapabilitySelection: true } : {}),
-      ...(route.skipThinkingSelection ? { skipThinkingSelection: true } : {}),
+      ...(route.skipThinkingSelection || isAuto ? { skipThinkingSelection: true } : {}),
       thinkingEffort,
     };
   }

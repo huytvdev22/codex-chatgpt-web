@@ -603,6 +603,76 @@ async function start() {
     limitsWatcher = null;
   }
 
+  const modelsStore = createModelsStore(
+    path.join(CORE_HOME, "models.json"),
+    () => runtimeHost?.runtimeConfigSnapshot?.()?.config ?? null,
+  );
+  const inFlightProfileDiscoveries = new Set();
+  const toRuntimeModelProviderId = (providerId) =>
+    providerId === "m365" ? "m365-copilot" : providerId;
+  const scheduleProfileModelDiscovery = (launcherProviderId, profileId) => {
+    const runtimeProviderId = toRuntimeModelProviderId(
+      String(launcherProviderId || "").trim().toLowerCase(),
+    );
+    const cleanProfileId = String(profileId || "default").trim().toLowerCase();
+    if (!runtimeProviderId || !cleanProfileId || quitting) return;
+    const key = `${runtimeProviderId}::${cleanProfileId}`;
+    if (inFlightProfileDiscoveries.has(key)) return;
+    inFlightProfileDiscoveries.add(key);
+    void (async () => {
+      try {
+        const outcome = await modelsStore.refreshModels(runtimeProviderId, cleanProfileId);
+        if (outcome?.snapshot && !quitting && mainWindow && !mainWindow.isDestroyed()) {
+          send("launcher:models-changed", outcome.snapshot);
+        }
+      } catch (error) {
+        logger.warn("models.profile_discovery_skipped", {
+          providerId: runtimeProviderId,
+          profileId: cleanProfileId,
+          message: error instanceof Error ? error.message : String(error),
+        });
+      } finally {
+        inFlightProfileDiscoveries.delete(key);
+      }
+    })();
+  };
+  let migrationDiscoveryScheduled = false;
+  const scheduleMissingProfileModelDiscoveries = () => {
+    if (migrationDiscoveryScheduled || quitting) return;
+    migrationDiscoveryScheduled = true;
+    const timer = setTimeout(() => {
+      void (async () => {
+        if (quitting) return;
+        const conn = runtimeHost?.runtimeConfigSnapshot?.()?.config ?? null;
+        if (!conn?.host || !conn?.port || !conn?.controlToken) return;
+        const profilesByProvider = stateStore.read().providerProfiles || {};
+        for (const [launcherProviderId, group] of Object.entries(profilesByProvider)) {
+          if (quitting) return;
+          const runtimeProviderId = toRuntimeModelProviderId(launcherProviderId);
+          const list = Array.isArray(group?.profiles) ? group.profiles : [];
+          for (const profile of list) {
+            if (quitting) return;
+            if (profile?.authenticated !== true || !profile?.id) continue;
+            if (modelsStore.hasProfileDiscoveryCache(runtimeProviderId, profile.id)) continue;
+            try {
+              const outcome = await modelsStore.refreshModels(runtimeProviderId, profile.id);
+              if (outcome?.snapshot && !quitting && mainWindow && !mainWindow.isDestroyed()) {
+                send("launcher:models-changed", outcome.snapshot);
+              }
+            } catch (error) {
+              logger.warn("models.initial_profile_scan_skipped", {
+                providerId: runtimeProviderId,
+                profileId: profile.id,
+                message: error instanceof Error ? error.message : String(error),
+              });
+            }
+          }
+        }
+      })();
+    }, 3_000);
+    if (typeof timer.unref === "function") timer.unref();
+  };
+
   new IpcRouter({
     app,
     logger,
@@ -622,10 +692,7 @@ async function start() {
     ),
     performanceStore,
     responseParseStore: createResponseParseStore({ coreHome: CORE_HOME }),
-    modelsStore: createModelsStore(
-      path.join(CORE_HOME, "models.json"),
-      () => runtimeHost?.runtimeConfigSnapshot?.()?.config ?? null,
-    ),
+    modelsStore,
     limitsStore,
     assistantConfigStore,
     codexTelegramMcpStore,
@@ -807,6 +874,7 @@ async function start() {
             .catch(() => {});
         }
       }
+      scheduleProfileModelDiscovery(providerId, profileId);
     },
   });
   await browserHost.ready();
@@ -1083,7 +1151,9 @@ async function start() {
 
   if (!launcherSmokeTest && !IS_DEV_PROFILE) {
     void runtimeStartup.then(() => {
-      if (quitting || !assistantConfigStore?.shouldAutoStart?.()) return;
+      if (quitting) return;
+      scheduleMissingProfileModelDiscoveries();
+      if (!assistantConfigStore?.shouldAutoStart?.()) return;
       void assistantSupervisor?.start?.().catch((error) => {
         logger.warn("assistant.autostart_failed", {
           message: error instanceof Error ? error.message : String(error),

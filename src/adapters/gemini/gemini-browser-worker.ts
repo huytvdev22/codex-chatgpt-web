@@ -46,6 +46,9 @@ import {
   GEMINI_DEFAULT_MODEL_SLUG,
   GeminiModelProvider,
 } from "./model-provider";
+import { buildGeminiDiscoveredModels } from "./model-discovery";
+import { ModelConfigStore } from "../../models/model-config-store";
+import { ModelRegistry } from "../../models/model-registry";
 import { GEMINI_SELECTORS } from "./selectors";
 
 export interface GeminiBrowserRunOptions extends BaseBrowserRunOptions {
@@ -54,6 +57,8 @@ export interface GeminiBrowserRunOptions extends BaseBrowserRunOptions {
   launcherReused?: boolean;
   forceReloadConversation?: boolean;
   skipReusedCooldown?: boolean;
+  profileId?: string;
+  attempt?: number;
   modelSlug?: string;
   reasoning?: string;
   images?: NormalizedImageAttachment[];
@@ -271,10 +276,12 @@ export class GeminiBrowserWorker extends BaseWebBrowserWorker<
     const target = GeminiModelProvider.getInstance().resolveCapabilityTarget(
       options.modelSlug || GEMINI_DEFAULT_MODEL_SLUG,
       options.reasoning,
+      options.profileId,
     );
     if (target.skipCapabilitySelection) {
       metrics?.setCapabilityCacheOutcome("not-applicable");
     } else {
+      const profileId = options.profileId?.trim().toLowerCase() || undefined;
       const capabilityResult = await measure("modelSelectionMs", () =>
         this.capabilityPicker.ensureCapabilityDetailed(
           page,
@@ -288,6 +295,31 @@ export class GeminiBrowserWorker extends BaseWebBrowserWorker<
                     conversationKey: options.conversationKey,
                     existingConversationId: options.existingConversationId,
                     launcherReused: options.launcherReused === true,
+                    ...(options.forceReloadConversation !== true &&
+                    (options.attempt ?? 0) > 0
+                      ? { allowInTurnReuse: true }
+                      : {}),
+                  },
+                }
+              : {}),
+            ...(profileId
+              ? {
+                  onObservedMenuModels: (entries, hasThinkingSubmenu) => {
+                    const normalized = buildGeminiDiscoveredModels(
+                      entries,
+                      hasThinkingSubmenu,
+                    );
+                    if (normalized.length === 0) return;
+                    try {
+                      ModelConfigStore.getInstance().reconcileProfileRuntimeModels(
+                        ModelRegistry.getInstance().listProviders(),
+                        "gemini",
+                        profileId,
+                        normalized,
+                      );
+                    } catch {
+                      // Self-healing chỉ best-effort.
+                    }
                   },
                 }
               : {}),

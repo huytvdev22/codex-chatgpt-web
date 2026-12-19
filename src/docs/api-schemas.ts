@@ -80,6 +80,12 @@ export const AdminModelRefreshRequestSchema = z
       .min(1, "'providerId' must be a non-empty string when provided")
       .optional()
       .meta({ example: "gemini" }),
+    profileId: z
+      .string()
+      .trim()
+      .min(1, "'profileId' must be a non-empty string when provided")
+      .optional()
+      .meta({ example: "default" }),
   })
   .meta({ id: "ModelRefreshRequest" });
 

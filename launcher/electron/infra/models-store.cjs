@@ -12,11 +12,17 @@ const MAX_CONTEXT_WINDOW = 10_000_000;
 const BUILTIN_PROVIDERS = Object.freeze([
   {
     providerId: "gemini",
+    defaultDiscoveredMetadata: {
+      contextWindow: 1_000_000,
+      inputModalities: ["text", "image"],
+      defaultReasoningLevel: "medium",
+      supportedReasoningLevels: ["low", "medium", "high"],
+    },
     routes: [
       {
         slug: "gemini/auto",
         displayName: "Gemini Web - Auto",
-        description: "Auto — Adapts to your needs qua Gemini Web (có ở cả tài khoản Free lẫn Pro)",
+        description: "Auto — tự chọn chế độ Auto (hoặc giữ model mặc định nếu tài khoản không có mục Auto) trên Gemini Web",
         contextWindow: 1_000_000,
         autoCompactTokenLimit: 900_000,
         effectiveContextWindowPercent: 90,
@@ -25,32 +31,16 @@ const BUILTIN_PROVIDERS = Object.freeze([
         supportedReasoningLevels: ["medium"],
         alwaysAvailable: true,
       },
-      {
-        slug: "gemini/4-hydrogen",
-        displayName: "Gemini Web - 4 Hydrogen",
-        description: "Everyday help — 4 Hydrogen qua Gemini Web",
-        contextWindow: 1_000_000,
-        autoCompactTokenLimit: 900_000,
-        effectiveContextWindowPercent: 90,
-        inputModalities: ["text", "image"],
-        defaultReasoningLevel: "medium",
-        supportedReasoningLevels: ["low", "medium", "high"],
-      },
-      {
-        slug: "gemini/4-neon",
-        displayName: "Gemini Web - 4 Neon",
-        description: "Deeper analysis — 4 Neon qua Gemini Web",
-        contextWindow: 1_000_000,
-        autoCompactTokenLimit: 900_000,
-        effectiveContextWindowPercent: 90,
-        inputModalities: ["text", "image"],
-        defaultReasoningLevel: "medium",
-        supportedReasoningLevels: ["low", "medium", "high"],
-      },
     ],
   },
   {
     providerId: "m365-copilot",
+    defaultDiscoveredMetadata: {
+      contextWindow: 1_000_000,
+      inputModalities: ["text", "image"],
+      defaultReasoningLevel: "low",
+      supportedReasoningLevels: ["low", "high"],
+    },
     routes: [
       {
         slug: "m365-copilot/auto",
@@ -62,34 +52,19 @@ const BUILTIN_PROVIDERS = Object.freeze([
         inputModalities: ["text", "image"],
         defaultReasoningLevel: "medium",
         supportedReasoningLevels: ["medium"],
+        alwaysAvailable: true,
         skipCapabilitySelection: true,
-      },
-      {
-        slug: "m365-copilot/gpt-5.6",
-        displayName: "M365 - GPT 5.6",
-        description: "GPT 5.6 qua Microsoft 365 Copilot Web",
-        contextWindow: 1_000_000,
-        autoCompactTokenLimit: 900_000,
-        effectiveContextWindowPercent: 90,
-        inputModalities: ["text", "image"],
-        defaultReasoningLevel: "low",
-        supportedReasoningLevels: ["low", "high"],
-      },
-      {
-        slug: "m365-copilot",
-        displayName: "M365 Copilot",
-        description: "Microsoft 365 Copilot Web",
-        contextWindow: 1_000_000,
-        autoCompactTokenLimit: 900_000,
-        effectiveContextWindowPercent: 90,
-        inputModalities: ["text", "image"],
-        defaultReasoningLevel: "low",
-        supportedReasoningLevels: ["low", "high"],
       },
     ],
   },
   {
     providerId: "ai-studio",
+    defaultDiscoveredMetadata: {
+      contextWindow: 1_000_000,
+      inputModalities: ["text", "image"],
+      defaultReasoningLevel: "high",
+      supportedReasoningLevels: ["low", "medium", "high"],
+    },
     routes: [
       {
         slug: "ai-studio/auto",
@@ -101,23 +76,19 @@ const BUILTIN_PROVIDERS = Object.freeze([
         inputModalities: ["text", "image"],
         defaultReasoningLevel: "medium",
         supportedReasoningLevels: ["medium"],
+        alwaysAvailable: true,
         skipCapabilitySelection: true,
-      },
-      {
-        slug: "ai-studio/gemini-4-hydrogen",
-        displayName: "Gemini 4 Hydrogen",
-        description: "Gemini 4 Hydrogen qua Google AI Studio",
-        contextWindow: 1_000_000,
-        autoCompactTokenLimit: 900_000,
-        effectiveContextWindowPercent: 90,
-        inputModalities: ["text", "image"],
-        defaultReasoningLevel: "high",
-        supportedReasoningLevels: ["low", "medium", "high"],
       },
     ],
   },
   {
     providerId: "chatgpt",
+    defaultDiscoveredMetadata: {
+      contextWindow: 1_000_000,
+      inputModalities: ["text", "image"],
+      defaultReasoningLevel: "medium",
+      supportedReasoningLevels: ["low", "medium", "high"],
+    },
     routes: [
       {
         slug: "chatgpt/auto",
@@ -129,45 +100,19 @@ const BUILTIN_PROVIDERS = Object.freeze([
         inputModalities: ["text", "image"],
         defaultReasoningLevel: "medium",
         supportedReasoningLevels: ["medium"],
+        alwaysAvailable: true,
         skipCapabilitySelection: true,
-      },
-      {
-        slug: "chatgpt/gpt-6.2",
-        displayName: "ChatGPT - GPT-6.2",
-        description: "GPT-6.2 qua ChatGPT Web",
-        contextWindow: 1_000_000,
-        autoCompactTokenLimit: 900_000,
-        effectiveContextWindowPercent: 90,
-        inputModalities: ["text", "image"],
-        defaultReasoningLevel: "medium",
-        supportedReasoningLevels: ["low", "medium", "high"],
-      },
-      {
-        slug: "chatgpt/gpt-6",
-        displayName: "ChatGPT - GPT-6",
-        description: "GPT-6 qua ChatGPT Web",
-        contextWindow: 1_000_000,
-        autoCompactTokenLimit: 900_000,
-        effectiveContextWindowPercent: 90,
-        inputModalities: ["text", "image"],
-        defaultReasoningLevel: "medium",
-        supportedReasoningLevels: ["low", "medium", "high"],
-      },
-      {
-        slug: "chatgpt/gpt-5.6-sol",
-        displayName: "ChatGPT - GPT-5.6 Sol",
-        description: "GPT-5.6 Sol qua ChatGPT Web",
-        contextWindow: 1_000_000,
-        autoCompactTokenLimit: 900_000,
-        effectiveContextWindowPercent: 90,
-        inputModalities: ["text", "image"],
-        defaultReasoningLevel: "medium",
-        supportedReasoningLevels: ["low", "medium", "high"],
       },
     ],
   },
   {
     providerId: "duck-ai",
+    defaultDiscoveredMetadata: {
+      contextWindow: 128_000,
+      inputModalities: ["text", "image"],
+      defaultReasoningLevel: "low",
+      supportedReasoningLevels: ["low", "high"],
+    },
     routes: [
       {
         slug: "duck-ai/auto",
@@ -179,78 +124,19 @@ const BUILTIN_PROVIDERS = Object.freeze([
         inputModalities: ["text", "image"],
         defaultReasoningLevel: "medium",
         supportedReasoningLevels: ["medium"],
+        alwaysAvailable: true,
         skipCapabilitySelection: true,
-      },
-      {
-        slug: "duck-ai/gpt-6-luna",
-        displayName: "Duck.ai - GPT-6 Luna",
-        description: "Best for everyday use — GPT-6 Luna qua Duck.ai",
-        contextWindow: 128_000,
-        autoCompactTokenLimit: 115_200,
-        effectiveContextWindowPercent: 90,
-        inputModalities: ["text", "image"],
-        defaultReasoningLevel: "low",
-        supportedReasoningLevels: ["low", "high"],
-      },
-      {
-        slug: "duck-ai/gpt-5.4-mini",
-        displayName: "Duck.ai - GPT-5.4 mini",
-        description: "Solid but hits limits sooner — GPT-5.4 mini qua Duck.ai",
-        contextWindow: 128_000,
-        autoCompactTokenLimit: 115_200,
-        effectiveContextWindowPercent: 90,
-        inputModalities: ["text", "image"],
-        defaultReasoningLevel: "low",
-        supportedReasoningLevels: ["low", "high"],
-      },
-      {
-        slug: "duck-ai/claude-haiku-5.5",
-        displayName: "Duck.ai - Claude Haiku 5.5",
-        description: "Solid but hits limits sooner — Claude Haiku 5.5 qua Duck.ai",
-        contextWindow: 128_000,
-        autoCompactTokenLimit: 115_200,
-        effectiveContextWindowPercent: 90,
-        inputModalities: ["text", "image"],
-        defaultReasoningLevel: "low",
-        supportedReasoningLevels: ["low", "high"],
-      },
-      {
-        slug: "duck-ai/mistral-small-4",
-        displayName: "Duck.ai - Mistral Small 4",
-        description: "Mistral Small 4 qua Duck.ai",
-        contextWindow: 128_000,
-        autoCompactTokenLimit: 115_200,
-        effectiveContextWindowPercent: 90,
-        inputModalities: ["text", "image"],
-        defaultReasoningLevel: "low",
-        supportedReasoningLevels: ["low", "high"],
-      },
-      {
-        slug: "duck-ai/gpt-oss-120b",
-        displayName: "Duck.ai - gpt-oss 120B",
-        description: "gpt-oss 120B qua Duck.ai",
-        contextWindow: 128_000,
-        autoCompactTokenLimit: 115_200,
-        effectiveContextWindowPercent: 90,
-        inputModalities: ["text", "image"],
-        defaultReasoningLevel: "low",
-        supportedReasoningLevels: ["low", "high"],
-      },
-      {
-        slug: "duck-ai/gemma-4-31b",
-        displayName: "Duck.ai - Gemma 4 31B",
-        description: "Gemma 4 31B qua Duck.ai",
-        contextWindow: 128_000,
-        autoCompactTokenLimit: 115_200,
-        effectiveContextWindowPercent: 90,
-        inputModalities: ["text", "image"],
-        defaultReasoningLevel: "low",
-        supportedReasoningLevels: ["low", "high"],
       },
     ],
   },
   {
     providerId: "claude",
+    defaultDiscoveredMetadata: {
+      contextWindow: 200_000,
+      inputModalities: ["text", "image"],
+      defaultReasoningLevel: "medium",
+      supportedReasoningLevels: ["low", "medium", "high"],
+    },
     routes: [
       {
         slug: "claude/auto",
@@ -262,40 +148,8 @@ const BUILTIN_PROVIDERS = Object.freeze([
         inputModalities: ["text", "image"],
         defaultReasoningLevel: "medium",
         supportedReasoningLevels: ["medium"],
+        alwaysAvailable: true,
         skipCapabilitySelection: true,
-      },
-      {
-        slug: "claude/sonnet-5.5",
-        displayName: "Claude Web - Sonnet 5.5",
-        description: "Most efficient for simpler tasks — Sonnet 5.5 qua Claude Web",
-        contextWindow: 200_000,
-        autoCompactTokenLimit: 180_000,
-        effectiveContextWindowPercent: 90,
-        inputModalities: ["text", "image"],
-        defaultReasoningLevel: "medium",
-        supportedReasoningLevels: ["low", "medium", "high"],
-      },
-      {
-        slug: "claude/haiku-5.5",
-        displayName: "Claude Web - Haiku 5.5",
-        description: "Fastest for quick answers — Haiku 5.5 qua Claude Web",
-        contextWindow: 200_000,
-        autoCompactTokenLimit: 180_000,
-        effectiveContextWindowPercent: 90,
-        inputModalities: ["text", "image"],
-        defaultReasoningLevel: "medium",
-        supportedReasoningLevels: ["low", "medium", "high"],
-      },
-      {
-        slug: "claude/opus-5.5",
-        displayName: "Claude Web - Opus 5.5",
-        description: "For complex work and everyday tasks — Opus 5.5 qua Claude Web",
-        contextWindow: 200_000,
-        autoCompactTokenLimit: 180_000,
-        effectiveContextWindowPercent: 90,
-        inputModalities: ["text", "image"],
-        defaultReasoningLevel: "medium",
-        supportedReasoningLevels: ["low", "medium", "high"],
       },
     ],
   },
@@ -364,8 +218,7 @@ function resolveOfflineSnapshot(filePath) {
       }
     } else {
       const seen = new Set();
-      const fallbackRoute =
-        def.routes.find(r => !r.skipCapabilitySelection && !r.alwaysAvailable) ?? def.routes[0];
+      const discoveredDefaults = def.defaultDiscoveredMetadata ?? def.routes[0];
       for (const builtin of def.routes) {
         if (!builtin.skipCapabilitySelection && !builtin.alwaysAvailable) continue;
         seen.add(builtin.slug);
@@ -395,7 +248,7 @@ function resolveOfflineSnapshot(filePath) {
             defaultEnabled: true,
           });
         } else {
-          const ctx = sanitizeContextWindow(entry.contextWindow) ?? fallbackRoute.contextWindow;
+          const ctx = sanitizeContextWindow(entry.contextWindow) ?? discoveredDefaults.contextWindow;
           baseEntries.push({
             slug: entry.slug,
             displayName: typeof entry.displayName === "string" && entry.displayName.trim()
@@ -410,12 +263,12 @@ function resolveOfflineSnapshot(filePath) {
               : ["text"],
             defaultReasoningLevel: sanitizeReasoning(
               entry.defaultReasoningLevel,
-              fallbackRoute.supportedReasoningLevels,
-            ) ?? fallbackRoute.defaultReasoningLevel,
-            supportedReasoningLevels: fallbackRoute.supportedReasoningLevels,
+              discoveredDefaults.supportedReasoningLevels,
+            ) ?? discoveredDefaults.defaultReasoningLevel,
+            supportedReasoningLevels: discoveredDefaults.supportedReasoningLevels,
             source: "discovered",
             available: entry.available !== false,
-            defaultEnabled: false,
+            defaultEnabled: true,
           });
         }
       }
@@ -666,12 +519,16 @@ class ModelsStore {
     return after;
   }
 
-  async refreshModels(providerId) {
+  async refreshModels(providerId, profileId) {
+    const body = {
+      ...(providerId ? { providerId } : {}),
+      ...(profileId ? { profileId } : {}),
+    };
     const remote = await this.requestRuntime(
       "POST",
       "/admin/models/refresh",
-      providerId ? { providerId } : {},
-      90_000,
+      body,
+      180_000,
     );
     if (!remote.connected || !remote.payload?.snapshot) {
       throw new Error(
@@ -682,6 +539,14 @@ class ModelsStore {
       snapshot: remote.payload.snapshot,
       results: remote.payload.results || [],
     };
+  }
+
+  hasProfileDiscoveryCache(providerId, profileId) {
+    const cleanProfile = typeof profileId === "string" ? profileId.trim().toLowerCase() : "";
+    if (!providerId || !cleanProfile) return false;
+    const file = readOfflineStoreFile(this.modelsFilePath);
+    const cache = file.providers?.[providerId]?.profiles?.[cleanProfile];
+    return Boolean(cache && typeof cache.lastRefreshedAt === "string");
   }
 
   ensureConfigFileExists() {

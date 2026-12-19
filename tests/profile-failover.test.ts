@@ -2452,4 +2452,62 @@ describe("Profile Failover & Passive Quota Cooldown", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  test("ProfileFailoverCoordinator lọc bỏ profile đã quét nhưng không có model (unsupported), giữ unknown chưa quét", () => {
+    const dir = mkdtempSync(join(tmpdir(), "codex-model-support-filter-"));
+    try {
+      const settingsStore = new ProfileFailoverSettingsStore(
+        join(dir, "profile-failover-settings.json"),
+      );
+      settingsStore.save({ autoSwitchProfileOnQuotaLimit: true });
+      const cooldownStore = new ProfileCooldownStore(join(dir, "profile-cooldowns.json"));
+      const threadStore = new ThreadProfileBindingStore({
+        filePath: join(dir, "thread-profile-bindings.json"),
+        debounceMs: 0,
+      });
+      const limitStore = new LimitStore(join(dir, "provider-limits.json"));
+      const cycleStore = new ProfileQuotaCycleStore(join(dir, "profile-quota-cycles.json"));
+      const supportMap: Record<string, "supported" | "unsupported" | "unknown"> = {
+        free: "unsupported",
+        pro: "supported",
+        unscanned: "unknown",
+      };
+      const coordinator = new ProfileFailoverCoordinator(
+        settingsStore,
+        cooldownStore,
+        threadStore,
+        limitStore,
+        () => ({
+          activeProfileId: "free",
+          profiles: [
+            { id: "free", name: "Free", authenticated: true },
+            { id: "pro", name: "Pro", authenticated: true },
+            { id: "unscanned", name: "Unscanned", authenticated: true },
+          ],
+        }),
+        cycleStore,
+        (_providerId, _modelId, profileId) => supportMap[profileId] ?? "unknown",
+      );
+
+      const resolved = coordinator.resolveInitialProfile({
+        providerId: "gemini",
+        modelId: "gemini/neon",
+        threadId: "thread-neon-1",
+      });
+      expect(resolved.eligibleProfileIds).toEqual(["pro", "unscanned"]);
+      expect(resolved.profileId).toBe("pro");
+
+      // Nếu tất cả profile đều unsupported -> fallback giữ danh sách gốc để worker báo lỗi rõ ràng
+      supportMap.pro = "unsupported";
+      supportMap.unscanned = "unsupported";
+      const fallback = coordinator.resolveInitialProfile({
+        providerId: "gemini",
+        modelId: "gemini/neon",
+        threadId: "thread-neon-2",
+      });
+      expect(fallback.eligibleProfileIds).toEqual(["free", "pro", "unscanned"]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

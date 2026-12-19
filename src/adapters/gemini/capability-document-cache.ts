@@ -8,6 +8,7 @@ export interface GeminiCapabilityCacheScope {
   readonly conversationKey: string;
   readonly existingConversationId?: string;
   readonly launcherReused: boolean;
+  readonly allowInTurnReuse?: boolean;
 }
 
 type CacheOperation = "read" | "arm" | "commit" | "clear";
@@ -19,6 +20,7 @@ interface CacheCommand {
   key: string;
   modelLabel: string;
   conversationId: string;
+  allowInTurnReuse?: boolean;
   triggerSelector: string;
   primaryTextSelector: string;
   menuSelector: string;
@@ -35,8 +37,18 @@ export class GeminiCapabilityDocumentCache {
     key: string,
     modelLabel: string,
   ): Promise<boolean> {
-    if (!scope.launcherReused || !scope.existingConversationId) return false;
-    return this.run(page, "read", scope.conversationKey, key, modelLabel, scope.existingConversationId);
+    const canReuseCrossTurn = Boolean(scope.launcherReused && scope.existingConversationId);
+    const canReuseInTurn = scope.allowInTurnReuse === true;
+    if (!canReuseCrossTurn && !canReuseInTurn) return false;
+    return this.run(
+      page,
+      "read",
+      scope.conversationKey,
+      key,
+      modelLabel,
+      canReuseCrossTurn ? scope.existingConversationId! : "",
+      canReuseInTurn,
+    );
   }
 
   public async arm(
@@ -69,6 +81,7 @@ export class GeminiCapabilityDocumentCache {
     key = "",
     modelLabel = "",
     conversationId = "",
+    allowInTurnReuse = false,
   ): Promise<boolean> {
     if (typeof page.evaluate !== "function") return false;
     const command: CacheCommand = {
@@ -78,6 +91,7 @@ export class GeminiCapabilityDocumentCache {
       key,
       modelLabel,
       conversationId,
+      ...(allowInTurnReuse ? { allowInTurnReuse: true } : {}),
       triggerSelector: GEMINI_SELECTORS.modePickerTrigger,
       primaryTextSelector: GEMINI_SELECTORS.modePickerPrimaryText,
       menuSelector: GEMINI_SELECTORS.modeMenu,
@@ -132,6 +146,46 @@ export function executeGeminiCapabilityCacheCommand(command: CacheCommand): bool
       style.display !== "none"
     );
   };
+  const normalizeLabelText = (raw: string): string =>
+    raw
+      .replace(
+        /\b(?:check_small|check|done|auto_awesome|keyboard_arrow_down|keyboard_arrow_up|keyboard_arrow_right|expand_more|open\s+mode\s+picker,?\s*currently|mở\s+(?:bộ|công\s+cụ)\s+chọn\s+chế\s+độ,?\s*hiện\s+tại\s+là|selected\s+model:|mô\s+hình\s+đã\s+chọn:)\b/gi,
+        " ",
+      )
+      .replace(/\s+/g, " ")
+      .trim()
+      .toLowerCase();
+  const readTriggerLabel = (trigger: Element): string => {
+    const labelEl = trigger.querySelector<HTMLElement>(command.primaryTextSelector);
+    const source = labelEl && isVisible(labelEl) ? labelEl : trigger;
+    const aria = (trigger.getAttribute("aria-label") || "").trim();
+    const text = (
+      (source as HTMLElement).innerText ||
+      source.textContent ||
+      ""
+    ).trim();
+    return normalizeLabelText(text || aria);
+  };
+  const isModePickerMenuElement = (el: Element): boolean => {
+    if (
+      el.matches?.(
+        'gem-menu[data-test-id="gem-mode-menu"], [data-test-id="bard-mode-desktop-gem-menu"] gem-menu, gem-menu[role="menu"]',
+      )
+    ) {
+      return true;
+    }
+    const trigger = document.querySelector<Element>(command.triggerSelector);
+    if (!trigger) return false;
+    const controls = trigger.getAttribute("aria-controls");
+    if (controls && el.id === controls) return true;
+    const triggerId = trigger.id;
+    const labelledBy = el.getAttribute("aria-labelledby");
+    if (triggerId && labelledBy === triggerId) return true;
+    if (el.querySelector?.('[data-test-id^="bard-mode-option-"], [data-mode-id]')) {
+      return true;
+    }
+    return false;
+  };
   const pickerMatches = (expectedLabel: string): boolean => {
     const triggers = [...document.querySelectorAll<HTMLButtonElement>(command.triggerSelector)].filter(
       isVisible,
@@ -145,33 +199,29 @@ export function executeGeminiCapabilityCacheCommand(command: CacheCommand): bool
     ) {
       return false;
     }
-    if ([...document.querySelectorAll(command.menuSelector)].some(isVisible)) {
+    if (
+      [...document.querySelectorAll(command.menuSelector)].some(
+        (menu) => isVisible(menu) && isModePickerMenuElement(menu),
+      )
+    ) {
       return false;
     }
-    const normalizedExpected = expectedLabel.trim().toLowerCase();
+    const normalizedExpected = normalizeLabelText(expectedLabel);
     if (normalizedExpected) {
-      const labelEl =
-        trigger.querySelector<HTMLElement>(command.primaryTextSelector) ||
-        document.querySelector<HTMLElement>(command.primaryTextSelector) ||
-        trigger;
-      if (labelEl && isVisible(labelEl)) {
-        const currentLabel = (labelEl.innerText || labelEl.textContent || "")
-          .replace(/\b(?:keyboard_arrow_down|expand_more|selected\s+model:|mô\s+hình\s+đã\s+chọn:)\b/gi, " ")
-          .replace(/\s+/g, " ")
-          .trim()
-          .toLowerCase();
-        const baseModelToken = normalizedExpected.replace(/^\d+(?:\.\d+)?\s+/, "").trim();
-        const matchesAutoAlias =
-          normalizedExpected === "auto" &&
-          (/(?:^|\s)(?:auto|tự\s+động)(?:$|\s)/i.test(currentLabel));
-        const matchesLabel =
-          matchesAutoAlias ||
-          currentLabel.includes(normalizedExpected) ||
-          (baseModelToken.length >= 3 &&
-            (currentLabel === baseModelToken || currentLabel.startsWith(`${baseModelToken} `)));
-        if (currentLabel && !matchesLabel) {
-          return false;
-        }
+      const currentLabel = readTriggerLabel(trigger);
+      const baseModelToken = normalizedExpected.replace(/^\d+(?:\.\d+)?\s+/, "").trim();
+      const matchesAutoAlias =
+        (normalizedExpected === "auto" || normalizedExpected === "tự động") &&
+        /(?:^|\s)(?:auto|tự\s+động)(?:$|\s)/i.test(currentLabel);
+      const matchesLabel =
+        matchesAutoAlias ||
+        currentLabel === normalizedExpected ||
+        currentLabel.includes(normalizedExpected) ||
+        normalizedExpected.includes(currentLabel) ||
+        (baseModelToken.length >= 3 &&
+          (currentLabel === baseModelToken || currentLabel.startsWith(`${baseModelToken} `)));
+      if (currentLabel && !matchesLabel) {
+        return false;
       }
     }
     return true;
@@ -185,13 +235,20 @@ export function executeGeminiCapabilityCacheCommand(command: CacheCommand): bool
 
   if (command.operation === "read" || command.operation === "commit") {
     const guard = host[slot];
+    const conversationMatches =
+      command.allowInTurnReuse === true
+        ? currentPath() === guard?.pathname
+        : Boolean(
+            guard &&
+              matchesConversationId(guard.pathname, command.conversationId) &&
+              currentPath() === guard.pathname,
+          );
     const valid =
       guard &&
       !guard.invalidated &&
       guard.epoch === command.epoch &&
       guard.scope === command.scope &&
-      matchesConversationId(guard.pathname, command.conversationId) &&
-      currentPath() === guard.pathname &&
+      conversationMatches &&
       pickerMatches(guard.modelLabel);
     if (!valid || !guard) {
       clear();
@@ -201,7 +258,14 @@ export function executeGeminiCapabilityCacheCommand(command: CacheCommand): bool
       guard.committed = true;
       return true;
     }
-    if (!guard.committed || guard.key !== command.key) {
+    if (guard.key !== command.key) {
+      clear();
+      return false;
+    }
+    if (command.allowInTurnReuse === true) {
+      return true;
+    }
+    if (!guard.committed) {
       clear();
       return false;
     }
@@ -216,11 +280,15 @@ export function executeGeminiCapabilityCacheCommand(command: CacheCommand): bool
   const pathname = currentPath();
   if (!isHomePath(pathname) && !isConversationPath(pathname)) return false;
 
+  const triggerForLabel = document.querySelector<Element>(command.triggerSelector);
+  const actualDomLabel = triggerForLabel ? readTriggerLabel(triggerForLabel) : "";
+  const storedModelLabel = actualDomLabel || normalizeLabelText(command.modelLabel);
+
   const guard: Guard = {
     epoch: command.epoch,
     scope: command.scope,
     key: command.key,
-    modelLabel: command.modelLabel,
+    modelLabel: storedModelLabel,
     pathname,
     committed: false,
     invalidated: false,
@@ -257,11 +325,15 @@ export function executeGeminiCapabilityCacheCommand(command: CacheCommand): bool
   };
   const onInteraction = (event: Event): void => {
     const element = event.target instanceof Element ? event.target : null;
-    if (
-      element?.closest(
-        `${command.triggerSelector}, gem-menu, gem-menu-item, [role="menu"], [role="menuitem"], [role="menuitemradio"]`,
-      )
-    ) {
+    if (!element) return;
+    if (element.closest(command.triggerSelector)) {
+      invalidate();
+      return;
+    }
+    const enclosingMenu = element.closest(
+      'gem-menu, [role="menu"]',
+    );
+    if (enclosingMenu && isModePickerMenuElement(enclosingMenu)) {
       invalidate();
     }
   };
@@ -273,7 +345,7 @@ export function executeGeminiCapabilityCacheCommand(command: CacheCommand): bool
       if (element.matches(command.triggerSelector)) {
         if (
           record.attributeName === "aria-expanded" &&
-          (record.oldValue === "true" || element.getAttribute("aria-expanded") === "true")
+          element.getAttribute("aria-expanded") === "true"
         ) {
           return invalidate();
         }
@@ -281,20 +353,19 @@ export function executeGeminiCapabilityCacheCommand(command: CacheCommand): bool
       if (
         element.matches("gem-menu") &&
         record.attributeName === "data-visible" &&
-        (record.oldValue === "true" || element.getAttribute("data-visible") === "true")
+        element.getAttribute("data-visible") === "true" &&
+        isModePickerMenuElement(element)
       ) {
         return invalidate();
       }
       if (
         element.matches('[role="menu"]') &&
         record.attributeName === "data-open" &&
-        (record.oldValue !== null || element.hasAttribute("data-open"))
+        element.hasAttribute("data-open") &&
+        isModePickerMenuElement(element)
       ) {
         return invalidate();
       }
-    }
-    if (document.querySelector('gem-menu[data-visible="true"], [role="menu"][data-open]')) {
-      invalidate();
     }
   });
   observer.observe(document.documentElement, {

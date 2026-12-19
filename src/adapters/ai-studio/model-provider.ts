@@ -27,7 +27,6 @@ export class AiStudioModelProvider extends BaseModelProvider<AiStudioModelRouteD
   public readonly exactSlugs = [
     "ai-studio",
     "ai-studio/auto",
-    "ai-studio/gemini-4-hydrogen",
   ] as const;
   public readonly slugPrefixes = ["ai-studio/"] as const;
   public readonly routes: readonly AiStudioModelRouteDefinition[] = [
@@ -43,18 +42,8 @@ export class AiStudioModelProvider extends BaseModelProvider<AiStudioModelRouteD
       reasoningLevels: [
         { effort: "medium", description: "Auto (giữ nguyên mặc định trên web)", mode: "Medium" },
       ],
+      alwaysAvailable: true,
       skipCapabilitySelection: true,
-    },
-    {
-      slug: "ai-studio/gemini-4-hydrogen",
-      displayName: "Gemini 4 Hydrogen",
-      description: "Gemini 4 Hydrogen qua Google AI Studio",
-      contextWindow: 1_000_000,
-      autoCompactTokenLimit: 900_000,
-      effectiveContextWindowPercent: 90,
-      inputModalities: ["text", "image"],
-      defaultReasoningLevel: "high",
-      reasoningLevels: AI_STUDIO_REASONING_LEVELS,
     },
   ];
 
@@ -101,10 +90,21 @@ export class AiStudioModelProvider extends BaseModelProvider<AiStudioModelRouteD
     modelId = AI_STUDIO_DEFAULT_MODEL_SLUG,
     requestedEffort?: string,
   ): AiStudioThinkingLevel {
-    const resolved =
-      (ModelConfigStore.getInstance().findResolvedRoute(this, modelId) as AiStudioModelRouteDefinition | undefined) ??
-      this.findRoute(modelId) ??
-      this.routes[0]!;
-    return this.resolveReasoning(resolved, requestedEffort).mode ?? "High";
+    const resolved = ModelConfigStore.getInstance().findResolvedRoute(
+      this,
+      modelId,
+    ) as AiStudioModelRouteDefinition | undefined;
+    if (resolved) {
+      return this.resolveReasoning(resolved, requestedEffort).mode ?? "High";
+    }
+    const exact = this.findRoute(modelId);
+    if (exact) {
+      return this.resolveReasoning(exact, requestedEffort).mode ?? "Medium";
+    }
+    const normalized = requestedEffort?.trim().toLowerCase();
+    const matched = AI_STUDIO_REASONING_LEVELS.find(
+      (level) => level.effort === normalized,
+    );
+    return matched?.mode ?? "High";
   }
 }

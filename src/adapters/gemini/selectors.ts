@@ -5,7 +5,7 @@
 export function stripGeminiUiIconTokens(rawText: string): string {
   return rawText
     .replace(
-      /\b(?:check_small|keyboard_arrow_down|keyboard_arrow_right|expand_more|aspect_ratio|image_create|gif_box|attach_file)\b/gi,
+      /\b(?:check_small|check|done|auto_awesome|keyboard_arrow_down|keyboard_arrow_up|keyboard_arrow_right|expand_more|aspect_ratio|image_create|gif_box|attach_file)\b/gi,
       " ",
     )
     .replace(/\s+/g, " ")
@@ -56,6 +56,8 @@ export const GEMINI_SELECTORS = {
   modePickerTrigger: 'button[data-test-id="bard-mode-menu-button"]',
   modePickerPrimaryText:
     '[data-test-id="logo-pill-label-container"] .picker-primary-text',
+  modePickerSecondaryText:
+    '[data-test-id="logo-pill-label-container"] .picker-secondary-text',
 
   /** Menu popover Mode Picker đang mở (Angular gem-menu cũ hoặc Base UI role="menu" mới) */
   modeMenu: [

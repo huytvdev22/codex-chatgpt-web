@@ -315,7 +315,7 @@ export class CodexHomeSynchronizer {
     if (models.length > 0) {
       return models[0].slug;
     }
-    return "chatgpt/gpt-5.4";
+    return "gemini/auto";
   }
 
   listHostCodexSkills(): HostSkillCandidate[] {

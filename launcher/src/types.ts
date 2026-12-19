@@ -1122,7 +1122,7 @@ export interface LauncherApi {
   getModels(): Promise<ManagedModelsSnapshot>;
   updateModelOverride(slug: string, patch: ModelOverridePatch): Promise<ManagedModelsSnapshot>;
   toggleProviderModels(providerId: string, enabled: boolean): Promise<ManagedModelsSnapshot>;
-  refreshModels(providerId?: string): Promise<{ snapshot: ManagedModelsSnapshot; results: ProviderRefreshResult[] }>;
+  refreshModels(providerId?: string, profileId?: string): Promise<{ snapshot: ManagedModelsSnapshot; results: ProviderRefreshResult[] }>;
   resetModels(slug?: string): Promise<ManagedModelsSnapshot>;
   openModelsConfig(): Promise<{ ok: boolean; path: string }>;
   getLimits(): Promise<ProviderLimitsSnapshot>;

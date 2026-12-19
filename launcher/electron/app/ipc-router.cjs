@@ -626,10 +626,11 @@ class IpcRouter {
       send("launcher:models-changed", snapshot);
       return snapshot;
     });
-    handle("launcher:models-refresh", async (_event, providerId) => {
+    handle("launcher:models-refresh", async (_event, providerId, profileId) => {
       if (!modelsStore) throw new Error("Models store is unavailable");
       const cleanProvider = typeof providerId === "string" && providerId.trim() ? providerId.trim() : undefined;
-      const outcome = await modelsStore.refreshModels(cleanProvider);
+      const cleanProfile = typeof profileId === "string" && profileId.trim() ? profileId.trim() : undefined;
+      const outcome = await modelsStore.refreshModels(cleanProvider, cleanProfile);
       if (outcome?.snapshot) {
         send("launcher:models-changed", outcome.snapshot);
       }

@@ -47,40 +47,24 @@ export class M365ModelProvider extends BaseModelProvider<M365ModelRouteDefinitio
       reasoningLevels: [
         { effort: "medium", description: "Auto (giữ nguyên mặc định trên web)", mode: "auto" },
       ],
+      alwaysAvailable: true,
       skipCapabilitySelection: true,
-    },
-    {
-      slug: "m365-copilot/gpt-5.6",
-      displayName: "M365 - GPT 5.6",
-      description: "GPT 5.6 qua Microsoft 365 Copilot Web",
-      contextWindow: 1_000_000,
-      autoCompactTokenLimit: 900_000,
-      effectiveContextWindowPercent: 90,
-      inputModalities: ["text", "image"],
-      defaultReasoningLevel: "low",
-      reasoningLevels: [
-        { effort: "low", description: "Quick", mode: "gpt-5.6-quick" },
-        { effort: "high", description: "Deeper", mode: "gpt-5.6-think" },
-      ],
-    },
-    {
-      slug: "m365-copilot",
-      displayName: "M365 Copilot",
-      description: "Microsoft 365 Copilot Web",
-      contextWindow: 1_000_000,
-      autoCompactTokenLimit: 900_000,
-      effectiveContextWindowPercent: 90,
-      inputModalities: ["text", "image"],
-      defaultReasoningLevel: "low",
-      reasoningLevels: [
-        { effort: "low", description: "Quick", mode: "quick" },
-        { effort: "high", description: "Deeper", mode: "think" },
-      ],
     },
   ];
 
   public static getInstance(): M365ModelProvider {
     return M365ModelProvider.instance;
+  }
+
+  public override findRoute(
+    modelId: string,
+  ): M365ModelRouteDefinition | undefined {
+    const exact = super.findRoute(modelId);
+    if (exact) return exact;
+    if (modelId === "m365-copilot") {
+      return this.routes[0];
+    }
+    return undefined;
   }
 
   public override buildRouteFromDiscovered(

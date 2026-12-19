@@ -174,7 +174,15 @@ describe("GeminiCapabilityDocumentCache", () => {
       expect(execute("arm")).toBe(true);
       navigate(`/app/${conversationId}`);
       expect(execute("commit")).toBe(true);
+      // Animation đóng menu (oldValue="true" nhưng hiện tại aria-expanded="false") KHÔNG làm chết cache.
       mutate("aria-expanded", "true");
+      expect(execute("read")).toBe(true);
+      // Khi user thực sự mở menu (aria-expanded="true") -> invalidate ngay.
+      expect(execute("arm")).toBe(true);
+      expect(execute("commit")).toBe(true);
+      trigger.attributes.set("aria-expanded", "true");
+      mutate("aria-expanded", "false");
+      trigger.attributes.set("aria-expanded", "false");
       expect(execute("read")).toBe(false);
 
       expect(execute("arm")).toBe(true);
@@ -217,8 +225,10 @@ describe("GeminiCapabilityDocumentCache", () => {
         matches: (selector: string) => selector === '[role="menu"]',
         hasAttribute: (attr: string) => attr === "data-open",
       });
-      // Simulate attribute mutation directly on document observer via trigger first, then test matches
-      mutate("aria-expanded", "true");
+      // Simulate attribute mutation opening menu (aria-expanded="true") -> hủy cache
+      trigger.attributes.set("aria-expanded", "true");
+      mutate("aria-expanded", "false");
+      trigger.attributes.set("aria-expanded", "false");
       expect(execute("read")).toBe(false);
       expect(fakeBaseUiMenu.matches('[role="menu"]')).toBe(true);
     });
@@ -335,6 +345,39 @@ describe("GeminiCapabilityDocumentCache", () => {
       // Wrapper-class DocumentCache helper rejects missing conversationId on consume
       const cache = new GeminiCapabilityDocumentCache();
       expect(await cache.consume(wrappedPage, { conversationKey, launcherReused: true }, key, "4 Hydrogen")).toBe(false);
+    });
+  });
+
+  test("lưu actualTriggerLabel từ DOM, cho phép allowInTurnReuse ở format retry Turn 1 và không chết bởi menu ngoài Mode Picker", async () => {
+    await withGeminiDocument(({ trigger, execute }) => {
+      // Giả lập Google đổi nhãn từ "4 Hydrogen" -> "Helium", nhưng actual DOM là "Helium"
+      trigger.innerText = "Helium";
+      trigger.textContent = "Helium";
+
+      // Arm với label thực tế "Helium" dù modelLabel cũ truyền vào khác prefix số
+      expect(execute("arm", { modelLabel: "4 Helium" })).toBe(true);
+
+      // allowInTurnReuse: cho phép hit ngay cả khi chưa commit / chưa chuyển sang /app/{id}
+      expect(execute("read", { allowInTurnReuse: true })).toBe(true);
+      // Vẫn có thể hit lại nếu retry lần nữa trong cùng turn
+      expect(execute("read", { allowInTurnReuse: true })).toBe(true);
+
+      // Menu ngoài Mode Picker (vd Upload & tools) mở ra không có bard-mode-option hay aria-labelledby trùng trigger
+      const fakeUploadMenu = Object.assign(new TestElement(), {
+        id: "upload-tools-menu",
+        matches: (selector: string) => selector === '[role="menu"]',
+        hasAttribute: (attr: string) => attr === "data-open",
+        getAttribute: (name: string) => (name === "aria-labelledby" ? "upload-btn" : null),
+        querySelector: () => null,
+      });
+      const clickEvent = new Event("click", { bubbles: true });
+      Object.defineProperty(clickEvent, "target", {
+        value: Object.assign(new TestElement(), {
+          closest: (sel: string) => (sel.includes('[role="menu"]') ? fakeUploadMenu : null),
+        }),
+      });
+      globalThis.document.dispatchEvent(clickEvent);
+      expect(execute("read", { allowInTurnReuse: true })).toBe(true);
     });
   });
 });

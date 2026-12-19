@@ -658,9 +658,14 @@ describe("GeminiBrowserWorker, DomObserver & ClipboardSalvage", () => {
   test("GeminiCapabilityPicker không lưu cache nếu thinkingSelected thất bại", async () => {
     const picker = new GeminiCapabilityPicker();
     let triggerClicks = 0;
+    let menuOpen = false;
     const fakePage = {
       waitForTimeout: async () => {},
-      keyboard: { press: async () => {} },
+      keyboard: {
+        press: async () => {
+          menuOpen = false;
+        },
+      },
       locator: (selector: string) => {
         if (selector.includes("bard-mode-menu-button")) {
           return {
@@ -668,6 +673,7 @@ describe("GeminiBrowserWorker, DomObserver & ClipboardSalvage", () => {
               isVisible: async () => true,
               click: async () => {
                 triggerClicks += 1;
+                menuOpen = true;
               },
             }),
           };
@@ -675,7 +681,7 @@ describe("GeminiBrowserWorker, DomObserver & ClipboardSalvage", () => {
         if (selector.includes("gem-mode-menu")) {
           return {
             first: () => ({
-              isVisible: async () => true,
+              isVisible: async () => menuOpen,
               waitFor: async () => {},
               locator: (inner: string) => {
                 if (inner.includes("thinking_level")) {
@@ -2641,5 +2647,155 @@ describe("GeminiBrowserWorker, DomObserver & ClipboardSalvage", () => {
         onChunk: () => {},
       }),
     ).toBe(150);
+  });
+
+  test("GeminiCapabilityPicker fast-path 0-click ở Turn 1 cho Auto và Angular UI đủ primaryText + secondaryText", async () => {
+    const picker = new GeminiCapabilityPicker();
+    let triggerClicks = 0;
+
+    // 1. Auto/Tự động trên React Base UI: trigger đang hiện "Tự động" -> 0 click
+    const autoPage = {
+      evaluate: async () => ({
+        visible: true,
+        disabled: false,
+        expanded: false,
+        primaryText: "",
+        secondaryText: "",
+        ariaLabel: "Mô hình đã chọn: Tự động",
+        rawText: "Tự động keyboard_arrow_down",
+      }),
+      waitForTimeout: async () => {},
+      keyboard: { press: async () => {} },
+      locator: () => ({
+        first: () => ({
+          isVisible: async () => true,
+          isDisabled: async () => false,
+          getAttribute: async () => null,
+          click: async () => {
+            triggerClicks += 1;
+          },
+        }),
+      }),
+    } as unknown as Page;
+    const autoRes = await picker.ensureCapabilityDetailed(autoPage, {
+      modelSlug: "gemini/auto",
+      modelLabel: "Auto",
+      isAutoOption: true,
+      skipThinkingSelection: true,
+      thinkingEffort: "medium",
+    });
+    expect(autoRes).toEqual({ modelSelected: true, thinkingSelected: true });
+    expect(triggerClicks).toBe(0);
+
+    // 2. Angular UI cũ hiển thị đủ cả model ("Heli") và mức thinking ("Trung bình") -> 0 click ngay cả Turn 1
+    const angularPage = {
+      evaluate: async () => ({
+        visible: true,
+        disabled: false,
+        expanded: false,
+        primaryText: "Heli",
+        secondaryText: "Trung bình",
+        ariaLabel: "Mở công cụ chọn chế độ, hiện tại là Heli Trung bình",
+        rawText: "Heli Trung bình",
+      }),
+      waitForTimeout: async () => {},
+      keyboard: { press: async () => {} },
+      locator: () => ({
+        first: () => ({
+          isVisible: async () => true,
+          isDisabled: async () => false,
+          getAttribute: async () => null,
+          click: async () => {
+            triggerClicks += 1;
+          },
+        }),
+      }),
+    } as unknown as Page;
+    const angularRes = await picker.ensureCapabilityDetailed(angularPage, {
+      modelSlug: "gemini/helium",
+      modelLabel: "Heli",
+      remoteModelId: "56fdd199312815e2",
+      thinkingEffort: "medium",
+    });
+    expect(angularRes).toEqual({ modelSelected: true, thinkingSelected: true });
+    expect(triggerClicks).toBe(0);
+  });
+
+  test("GeminiCapabilityPicker đọc thẳng mức thinking trên dòng thinkingLevelTrigger (không hover submenu nếu đã khớp) và xử lý ngữ nghĩa kép cho Auto", async () => {
+    const picker = new GeminiCapabilityPicker();
+    let hovered = false;
+    let menuOpen = false;
+    const baseUiPage = {
+      waitForTimeout: async () => {},
+      keyboard: {
+        press: async () => {
+          menuOpen = false;
+        },
+      },
+      locator: (selector: string) => {
+        if (selector.includes("bard-mode-menu-button")) {
+          return {
+            first: () => ({
+              isVisible: async () => true,
+              isDisabled: async () => false,
+              getAttribute: async () => null,
+              innerText: async () => "Neon keyboard_arrow_down",
+              click: async () => {
+                menuOpen = true;
+              },
+            }),
+          };
+        }
+        if (selector.includes("gem-mode-menu")) {
+          return {
+            first: () => ({
+              isVisible: async () => menuOpen,
+              waitFor: async () => {},
+              locator: (inner: string) => {
+                if (inner.includes("thinking_level")) {
+                  return {
+                    count: async () => 1,
+                    first: () => ({
+                      isVisible: async () => true,
+                      innerText: async () => "Cấp độ tư duy Cao keyboard_arrow_right",
+                      hover: async () => {
+                        hovered = true;
+                      },
+                    }),
+                  };
+                }
+                return {
+                  count: async () => 1,
+                  nth: () => ({
+                    isVisible: async () => true,
+                    innerText: async () => "check_small Phân tích sâu hơn Neon",
+                    getAttribute: async (name: string) => (name === "aria-checked" ? "true" : null),
+                  }),
+                };
+              },
+            }),
+          };
+        }
+        return { first: () => ({ isVisible: async () => false }) };
+      },
+    } as unknown as Page;
+
+    const thinkingRes = await picker.ensureCapabilityDetailed(baseUiPage, {
+      modelSlug: "gemini/neon",
+      modelLabel: "Neon",
+      thinkingEffort: "high",
+    });
+    expect(thinkingRes).toEqual({ modelSelected: true, thinkingSelected: true });
+    expect(hovered).toBe(false);
+
+    // Ngữ nghĩa kép cho Auto: mở menu không thấy mục Auto/Tự động -> giữ nguyên mặc định, không fail
+    const noAutoRes = await picker.ensureCapabilityDetailed(baseUiPage, {
+      modelSlug: "gemini/auto",
+      modelLabel: "Auto",
+      isAutoOption: true,
+      skipThinkingSelection: true,
+      thinkingEffort: "medium",
+    });
+    expect(noAutoRes).toEqual({ modelSelected: true, thinkingSelected: true });
   });
 });
