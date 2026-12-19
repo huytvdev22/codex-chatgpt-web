@@ -32,6 +32,8 @@ export type StrictWebResponseResult =
     kind: "final_answer";
     content: string;
     rawResponse: string;
+    /** Cho biết model có bọc `<webResponse>...</webResponse>` hay bỏ qua envelope. */
+    hasEnvelope?: boolean;
   }
   | {
     kind: "tool_calls";
@@ -1053,7 +1055,7 @@ export function parseStrictWebResponse(rawResponse: string): StrictWebResponseRe
         framed,
       );
       if (salvagedFinalAnswer) {
-        return { kind: "final_answer", content: salvagedFinalAnswer, rawResponse };
+        return { kind: "final_answer", content: salvagedFinalAnswer, rawResponse, hasEnvelope: true };
       }
     }
     if (detectedMarkers.length > 0) {
@@ -1096,6 +1098,7 @@ export function parseStrictWebResponse(rawResponse: string): StrictWebResponseRe
       kind: "final_answer",
       content: framed.trim(),
       rawResponse,
+      hasEnvelope: false,
     };
   }
 
@@ -1189,13 +1192,13 @@ export function parseStrictWebResponse(rawResponse: string): StrictWebResponseRe
       );
     }
 
-    return { kind: "final_answer", content: normalizeFinalAnswerContent(content), rawResponse };
+    return { kind: "final_answer", content: normalizeFinalAnswerContent(content), rawResponse, hasEnvelope: true };
   }
 
   if (calls.length > 0) {
     return { kind: "tool_calls", calls, ...(commentary ? { commentary } : {}), rawResponse };
   }
-  return { kind: "final_answer", content: normalizeFinalAnswerContent(content), rawResponse };
+  return { kind: "final_answer", content: normalizeFinalAnswerContent(content), rawResponse, hasEnvelope: true };
 }
 
 export {

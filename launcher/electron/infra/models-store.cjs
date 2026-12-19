@@ -549,6 +549,23 @@ class ModelsStore {
     return Boolean(cache && typeof cache.lastRefreshedAt === "string");
   }
 
+  hasAnyDiscoveryCache(providerId) {
+    if (!providerId) return false;
+    const file = readOfflineStoreFile(this.modelsFilePath);
+    const entry = file.providers?.[providerId];
+    if (!entry || typeof entry !== "object") return false;
+    if (typeof entry.lastRefreshedAt === "string" && entry.lastRefreshedAt.trim()) {
+      return true;
+    }
+    const profiles = entry.profiles;
+    if (profiles && typeof profiles === "object") {
+      return Object.values(profiles).some(
+        (cache) => cache && typeof cache.lastRefreshedAt === "string" && cache.lastRefreshedAt.trim(),
+      );
+    }
+    return false;
+  }
+
   ensureConfigFileExists() {
     if (!fs.existsSync(this.modelsFilePath)) {
       fs.mkdirSync(path.dirname(this.modelsFilePath), { recursive: true });

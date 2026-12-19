@@ -157,6 +157,7 @@ class BaseBrowserProvider {
         name: rawName ? rawName.slice(0, 40) : (id === DEFAULT_PROFILE_ID ? "Default" : id),
         authenticated,
         ...(!authenticated && item?.signedOut === true ? { signedOut: true } : {}),
+        ...(item?.disabled === true ? { disabled: true } : {}),
       });
     }
     if (!seen.has(DEFAULT_PROFILE_ID)) {
@@ -259,6 +260,30 @@ class BaseBrowserProvider {
     const normalizedId = typeof profileId === "string" ? profileId.trim().toLowerCase() : DEFAULT_PROFILE_ID;
     const target = this.profiles.find(entry => entry.id === normalizedId);
     return target?.signedOut === true;
+  }
+
+  setProfileDisabled(profileId, disabled) {
+    if (!this.supportsProfiles) {
+      throw new Error(`${this.displayName} does not support multiple profiles`);
+    }
+    const normalizedId = typeof profileId === "string" ? profileId.trim().toLowerCase() : "";
+    const target = this.profiles.find(entry => entry.id === normalizedId);
+    if (!target) {
+      throw new Error(`Unknown profile "${profileId}" for ${this.displayName}`);
+    }
+    if (disabled === true) {
+      target.disabled = true;
+    } else {
+      delete target.disabled;
+    }
+    return { ...target };
+  }
+
+  isProfileDisabled(profileId = this.activeProfileId) {
+    if (!this.supportsProfiles) return false;
+    const normalizedId = typeof profileId === "string" ? profileId.trim().toLowerCase() : DEFAULT_PROFILE_ID;
+    const target = this.profiles.find(entry => entry.id === normalizedId);
+    return target?.disabled === true;
   }
 
   conversationId(conversationKey, profileId = this.activeProfileId) {

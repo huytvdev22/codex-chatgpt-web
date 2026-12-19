@@ -86,6 +86,18 @@ export interface NormalizedImageAttachment {
 }
 
 /**
+ * Đính kèm tệp văn bản nội bộ (vd: `conversation-history.txt` khi Branch in new chat quá dài).
+ * Truyền in-memory qua `Buffer` tới Playwright `setInputFiles`, không ghi file rác ra đĩa.
+ */
+export interface NormalizedDocumentAttachment {
+  name: string;
+  mimeType: string;
+  buffer: Buffer;
+  kind?: "conversation_history";
+  originalChars?: number;
+}
+
+/**
  * Phạm vi sandbox từ `<permissions instructions>` của Codex.
  */
 export type NormalizedSandboxMode =

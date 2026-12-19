@@ -12,7 +12,10 @@ import {
 } from "./capability-picker";
 import { M365ModelProvider } from "./model-provider";
 import { attachFilesViaPlusMenu, m365ImageFilePayloads } from "./attachments";
-import type { NormalizedImageAttachment } from "../web/normalization/canonical-types";
+import type {
+  NormalizedDocumentAttachment,
+  NormalizedImageAttachment,
+} from "../web/normalization/canonical-types";
 import {
   buildM365ConversationUrl,
   isM365ChatHomeUrl,
@@ -40,6 +43,8 @@ export interface M365BrowserRunOptions extends BaseBrowserRunOptions {
   modelSlug?: string;
   reasoning?: string;
   images?: NormalizedImageAttachment[];
+  documents?: NormalizedDocumentAttachment[];
+  fallbackPromptWithoutDocuments?: string;
 }
 
 const M365_STALL_NO_ACTIVITY_MS = 120_000;
@@ -908,6 +913,7 @@ export class M365BrowserWorker extends BaseWebBrowserWorker<
     promptText: string,
     options: M365BrowserRunOptions,
   ): Promise<void> {
+    const imageCount = options.images?.length ?? 0;
     if (options.images && options.images.length > 0) {
       try {
         const payloads = m365ImageFilePayloads(options.images);
@@ -923,6 +929,37 @@ export class M365BrowserWorker extends BaseWebBrowserWorker<
           "[m365-worker] Lỗi trong quá trình đính kèm hình ảnh:",
           error?.message,
         );
+      }
+    }
+
+    if (options.documents && options.documents.length > 0) {
+      const remainingSlots = Math.max(0, 3 - imageCount);
+      if (remainingSlots <= 0) {
+        console.warn(
+          "[m365-worker] Đã hết slot đính kèm (3 ảnh/files), chuyển sang prompt rút gọn dự phòng cho lịch sử cũ.",
+        );
+        promptText = options.fallbackPromptWithoutDocuments ?? promptText;
+      } else {
+        try {
+          const docPayloads = options.documents.slice(0, remainingSlots).map((d) => ({
+            name: d.name,
+            mimeType: d.mimeType,
+            buffer: d.buffer,
+          }));
+          await attachFilesViaPlusMenu(page, docPayloads, {
+            signal: options.signal,
+          });
+          console.log(
+            `[m365-worker] Đã đính kèm ${docPayloads.map((d) => `${d.name}(${d.buffer.length}B)`).join(", ")} vào Copilot Web!`,
+          );
+        } catch (error: any) {
+          if (options.signal?.aborted) throw error;
+          console.warn(
+            "[m365-worker] Không thể đính kèm tệp lịch sử lên M365 Copilot, chuyển sang prompt rút gọn dự phòng:",
+            error?.message,
+          );
+          promptText = options.fallbackPromptWithoutDocuments ?? promptText;
+        }
       }
     }
 

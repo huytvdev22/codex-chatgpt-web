@@ -171,7 +171,7 @@ class ExternalAuthRefreshScheduler {
         if (!profile) continue;
         const cleanProfileId = String(profile.id || "default").trim().toLowerCase() || "default";
         const key = `${providerId}::${cleanProfileId}`;
-        if (profile.authenticated !== true || profile.signedOut === true) {
+        if (profile.authenticated !== true || profile.signedOut === true || profile.disabled === true) {
           continue;
         }
         if (this.host?.explicitlySignedOutProfiles?.has?.(key)) {

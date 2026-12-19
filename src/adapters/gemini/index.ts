@@ -244,6 +244,7 @@ export class GeminiAdapter extends WebProviderAdapter {
       },
       attachments: {
         maxInputImages: 3,
+        supportsTextDocumentAttachment: true,
         extractAttachments: ({ parsed, attempt, normalized }) => {
           if (attempt !== 0) return [];
           if (normalized) return normalized.images ?? [];
@@ -279,6 +280,8 @@ export class GeminiAdapter extends WebProviderAdapter {
           isNewConversation,
           retain,
           attachments,
+          documentAttachments,
+          fallbackPromptWithoutDocuments,
           streamIncremental,
           onChunk,
           onTextSnapshot,
@@ -307,6 +310,14 @@ export class GeminiAdapter extends WebProviderAdapter {
             modelSlug: parsed.modelId,
             reasoning: parsed.options.reasoning,
             images: attachments,
+            ...(documentAttachments && documentAttachments.length > 0
+              ? {
+                  documents: documentAttachments,
+                  ...(fallbackPromptWithoutDocuments !== undefined
+                    ? { fallbackPromptWithoutDocuments }
+                    : {}),
+                }
+              : {}),
           });
         },
         discoverModels: async ({ page }) => await modelDiscovery.discoverModels(page),

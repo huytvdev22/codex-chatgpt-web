@@ -233,3 +233,30 @@ test("sanitizeAutoSwitchProviders và stateStore giữ tương thích ngược v
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("sanitizeProviderProfiles preserves optional disabled flag for paused profiles", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "codex-state-disabled-"));
+  try {
+    const filePath = path.join(dir, "launcher-state.json");
+    fs.writeFileSync(filePath, JSON.stringify({
+      version: 1,
+      providerProfiles: {
+        "ai-studio": {
+          activeProfileId: "default",
+          profiles: [
+            { id: "default", name: "Default", authenticated: true },
+            { id: "p2", name: "Paused Acc", authenticated: true, disabled: true },
+            { id: "p3", name: "Active Acc", authenticated: true, disabled: false },
+          ],
+        },
+      },
+    }));
+    const store = createStateStore(filePath);
+    const profiles = store.read().providerProfiles["ai-studio"].profiles;
+    assert.equal(profiles.find((p) => p.id === "default").disabled, undefined);
+    assert.equal(profiles.find((p) => p.id === "p2").disabled, true);
+    assert.equal(profiles.find((p) => p.id === "p3").disabled, undefined);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

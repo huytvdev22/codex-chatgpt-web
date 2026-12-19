@@ -9,7 +9,10 @@ import {
   type BaseBrowserTurnResult,
   type BrowserCompletionContext,
 } from "../web/browser";
-import type { NormalizedImageAttachment } from "../web/normalization/canonical-types";
+import type {
+  NormalizedDocumentAttachment,
+  NormalizedImageAttachment,
+} from "../web/normalization/canonical-types";
 import { GeminiAttachments } from "./attachments";
 import { GeminiCapabilityPicker } from "./capability-picker";
 import {
@@ -62,6 +65,8 @@ export interface GeminiBrowserRunOptions extends BaseBrowserRunOptions {
   modelSlug?: string;
   reasoning?: string;
   images?: NormalizedImageAttachment[];
+  documents?: NormalizedDocumentAttachment[];
+  fallbackPromptWithoutDocuments?: string;
 }
 
 export interface GeminiTurnResult extends BaseBrowserTurnResult {
@@ -369,7 +374,28 @@ export class GeminiBrowserWorker extends BaseWebBrowserWorker<
       );
     }
 
-    await insertGeminiPrompt(page, promptText, {
+    let effectivePromptText = promptText;
+    if (options.documents && options.documents.length > 0) {
+      try {
+        await this.attachments.attachDocuments(
+          page,
+          options.documents,
+          options.signal,
+        );
+        console.log(
+          `[${this.logPrefix}] Đã đính kèm ${options.documents.map((d) => `${d.name}(${d.buffer.length}B)`).join(", ")} vào Gemini.`,
+        );
+      } catch (error) {
+        if (options.signal?.aborted) throw error;
+        console.warn(
+          `[${this.logPrefix}] Không thể đính kèm tệp lịch sử lên Gemini, chuyển sang prompt rút gọn dự phòng:`,
+          error instanceof Error ? error.message : String(error),
+        );
+        effectivePromptText = options.fallbackPromptWithoutDocuments ?? promptText;
+      }
+    }
+
+    await insertGeminiPrompt(page, effectivePromptText, {
       logPrefix: this.logPrefix,
       signal: options.signal,
     });

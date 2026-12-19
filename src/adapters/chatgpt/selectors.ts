@@ -99,6 +99,10 @@ export const CHATGPT_SELECTORS = {
     'input[type="file"][aria-label="Attach files"]',
     'input[type="file"][accept*="image"]',
   ].map(selector => `${selector}:not([capture]):not([aria-label="Take a photo"]):not([disabled])`).join(", "),
+  documentFileInput: [
+    'input[type="file"][aria-label="Attach files"]',
+    'input[type="file"]:not([accept*="image"])',
+  ].map(selector => `${selector}:not([capture]):not([aria-label="Take a photo"]):not([disabled])`).join(", "),
   addFilesButton: [
     'button[aria-label="Add files and more"]',
     'button[data-composer-navigation-target="add-context"]',

@@ -741,12 +741,16 @@ export class WebTurnEngine {
             toolDelta: directives?.toolDelta,
             includeEnvironment: directives?.includeEnvironment,
             includeUserInstruction: directives?.includeUserInstruction,
+            includeBridgeRefresh: directives?.includeBridgeRefresh,
             includePersonalization: !structuredOutputFormat,
             personalizationText,
             workspaceMemoryHintText,
             includeSkills: !structuredOutputFormat,
             availableSkillsText,
             selectedSkillsText,
+            allowHistoryAttachment: Boolean(
+              this.definition.attachments?.supportsTextDocumentAttachment,
+            ),
           });
       const initialPrompt = this.definition.compilePrompt
         ? this.definition.compilePrompt(parsed, isNewConversation, normalized)
@@ -832,6 +836,7 @@ export class WebTurnEngine {
           ?.trim()
           .slice(0, 400);
         let didRepeatedFailedToolNudge = false;
+        let hadFormatRetryInTurn = false;
         let protocolResult!: Exclude<StrictWebResponseResult, { kind: "protocol_error" }>;
 
         for (let describeRound = 0; ; describeRound += 1) {
@@ -847,6 +852,7 @@ export class WebTurnEngine {
             execute: async ({ attempt, prompt, isRetry, previousErrorCode }) => {
               pendingDescribeCalls = undefined;
               pendingExternalCallsCount = 0;
+              if (isRetry) hadFormatRetryInTurn = true;
               totalPromptChars += prompt.length;
               attemptPrompts.push(prompt);
               traceSession?.recordAttemptPrompt({
@@ -904,6 +910,19 @@ export class WebTurnEngine {
                   isNewConversation: effectiveIsNewConversation,
                   retain: retainTurn,
                   attachments,
+                  ...(isFirstExternalAttempt &&
+                  compileResult?.documentAttachments &&
+                  compileResult.documentAttachments.length > 0
+                    ? {
+                        documentAttachments: compileResult.documentAttachments,
+                        ...(compileResult.fallbackPromptWithoutDocuments !== undefined
+                          ? {
+                              fallbackPromptWithoutDocuments:
+                                compileResult.fallbackPromptWithoutDocuments,
+                            }
+                          : {}),
+                      }
+                    : {}),
                   turnTraceId,
                   heartbeat: turnHeartbeat,
                 });
@@ -1452,6 +1471,12 @@ export class WebTurnEngine {
                 sessionContextTokens,
                 activeTaskUsage: taskUsage,
               },
+              {
+                usedTools: true,
+                droppedEnvelope: false,
+                hadFormatError: hadFormatRetryInTurn,
+                bridgeRefreshed: Boolean(directives?.includeBridgeRefresh),
+              },
             );
           }
           recordTurnUsage();
@@ -1519,6 +1544,16 @@ export class WebTurnEngine {
               sessionContextTokens,
               activeTaskUsage: taskUsage,
             },
+            {
+              usedTools:
+                normalized.trailingToolResults.length > 0 ||
+                protocolResult.kind === "tool_calls",
+              droppedEnvelope:
+                protocolResult.kind === "final_answer" &&
+                protocolResult.hasEnvelope === false,
+              hadFormatError: hadFormatRetryInTurn,
+              bridgeRefreshed: Boolean(directives?.includeBridgeRefresh),
+            },
           );
         }
 
@@ -1538,6 +1573,8 @@ export class WebTurnEngine {
             code: lastProtocolError.code,
             message: lastProtocolError.message,
           });
+        } else if (!structuredOutputFormat && lastProtocolError) {
+          this.sessionStore.recordFormatError(sessionKey);
         }
         traceError = error;
         if (this.definition.policies?.enableToolLoopGuard && conversationKey) {

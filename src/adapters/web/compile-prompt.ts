@@ -20,12 +20,15 @@ export interface CompileWebPromptOptions {
   toolDelta?: McpToolDeltaOptions;
   includeEnvironment?: boolean;
   includeUserInstruction?: boolean;
+  includeBridgeRefresh?: boolean;
   includePersonalization?: boolean;
   personalizationText?: string;
   workspaceMemoryHintText?: string;
   includeSkills?: boolean;
   availableSkillsText?: string;
   selectedSkillsText?: string;
+  allowHistoryAttachment?: boolean;
+  historyAttachThresholdChars?: number;
 }
 
 /**
@@ -57,12 +60,15 @@ export function compileWebPrompt(
     toolDelta: options.toolDelta,
     includeEnvironment: options.includeEnvironment,
     includeUserInstruction: options.includeUserInstruction,
+    includeBridgeRefresh: options.includeBridgeRefresh,
     includePersonalization: options.includePersonalization,
     personalizationText: options.personalizationText,
     workspaceMemoryHintText: options.workspaceMemoryHintText,
     includeSkills: options.includeSkills,
     availableSkillsText: options.availableSkillsText,
     selectedSkillsText: options.selectedSkillsText,
+    allowHistoryAttachment: options.allowHistoryAttachment,
+    historyAttachThresholdChars: options.historyAttachThresholdChars,
   });
 }
 

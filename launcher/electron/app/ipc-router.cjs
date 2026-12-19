@@ -84,6 +84,7 @@ class IpcRouter {
       getBrowserHost,
       getRuntimeHost,
       getUpdateController,
+      profileBundleService,
       getLastOperation,
       isSmokePassedThisSession,
       markSmokePassedThisSession,
@@ -226,9 +227,86 @@ class IpcRouter {
       if (!getBrowserHost()) await awaitRuntimeStartup();
       return getBrowserHost().renameProviderProfile(providerId, profileId, name);
     });
+    handle("launcher:set-provider-profile-disabled", async (_event, providerId, profileId, disabled) => {
+      if (!getBrowserHost()) await awaitRuntimeStartup();
+      return await getBrowserHost().setProviderProfileDisabled(providerId, profileId, Boolean(disabled));
+    });
     handle("launcher:delete-provider-profile", async (_event, providerId, profileId) => {
       if (!getBrowserHost()) await awaitRuntimeStartup();
       return await getBrowserHost().deleteProviderProfile(providerId, profileId);
+    });
+    handle("launcher:storage-report", async () => {
+      if (!getBrowserHost()) await awaitRuntimeStartup();
+      return getBrowserHost().getStorageReport();
+    });
+    handle("launcher:storage-clear-caches", async () => {
+      if (!getBrowserHost()) await awaitRuntimeStartup();
+      return await getBrowserHost().clearPartitionCaches();
+    });
+    handle("launcher:storage-remove-orphans", async () => {
+      if (!getBrowserHost()) await awaitRuntimeStartup();
+      return getBrowserHost().removeOrphanPartitions();
+    });
+    handle("launcher:profiles-export", async (_event, options = {}) => {
+      if (!getBrowserHost()) await awaitRuntimeStartup();
+      if (!profileBundleService) throw new Error("Profile bundle service is unavailable");
+      const parentWindow = getMainWindow();
+      const saveOptions = {
+        title: "Export Profiles Bundle",
+        defaultPath: `codex-hub-profiles-${new Date().toISOString().slice(0, 10)}.codexprofiles`,
+        filters: [{ name: "Codex Hub Profiles", extensions: ["codexprofiles", "json"] }],
+      };
+      const dialogResult = parentWindow && !parentWindow.isDestroyed()
+        ? await dialog.showSaveDialog(parentWindow, saveOptions)
+        : await dialog.showSaveDialog(saveOptions);
+      if (dialogResult.canceled || !dialogResult.filePath) {
+        return { canceled: true };
+      }
+      const exported = await profileBundleService.exportBundle({
+        filePath: dialogResult.filePath,
+        browserHost: getBrowserHost(),
+        stateStore,
+        includeSessions: options?.includeSessions === true,
+        includePreferences: options?.includePreferences !== false,
+        passphrase: typeof options?.passphrase === "string" ? options.passphrase : "",
+        selectedProfiles: Array.isArray(options?.selectedProfiles) ? options.selectedProfiles : null,
+      });
+      return { canceled: false, ...exported };
+    });
+    handle("launcher:profiles-import-pick", async () => {
+      if (!profileBundleService) throw new Error("Profile bundle service is unavailable");
+      const parentWindow = getMainWindow();
+      const openOptions = {
+        title: "Select Profiles Bundle to Import",
+        properties: ["openFile"],
+        filters: [{ name: "Codex Hub Profiles", extensions: ["codexprofiles", "json"] }],
+      };
+      const dialogResult = parentWindow && !parentWindow.isDestroyed()
+        ? await dialog.showOpenDialog(parentWindow, openOptions)
+        : await dialog.showOpenDialog(openOptions);
+      if (dialogResult.canceled || !dialogResult.filePaths?.length) {
+        return { canceled: true };
+      }
+      const inspection = profileBundleService.inspectBundleFile(dialogResult.filePaths[0]);
+      return { canceled: false, bundle: inspection };
+    });
+    handle("launcher:profiles-import", async (_event, options = {}) => {
+      if (!getBrowserHost()) await awaitRuntimeStartup();
+      if (!profileBundleService) throw new Error("Profile bundle service is unavailable");
+      const outcome = await profileBundleService.importBundle({
+        filePath: options?.filePath,
+        browserHost: getBrowserHost(),
+        stateStore,
+        passphrase: typeof options?.passphrase === "string" ? options.passphrase : "",
+        mode: options?.mode === "replace" ? "replace" : "merge",
+        importSessions: options?.importSessions !== false,
+        importPreferences: options?.importPreferences !== false,
+      });
+      if (outcome.appliedPreferences) {
+        send("launcher:state-changed", stateStore.read());
+        syncFailoverSettings?.();
+      }
+      return outcome;
     });
     handle("launcher:browser-login", async (_event, providerId, profileId = null) => {
       if (!getBrowserHost()) await awaitRuntimeStartup();

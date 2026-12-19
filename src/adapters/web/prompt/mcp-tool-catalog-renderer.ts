@@ -380,6 +380,60 @@ export class McpToolCatalogRenderer {
     return lines.join("\n");
   }
 
+  /**
+   * Trả về 2 dòng siêu gọn (chỉ tên tool & tên MCP/namespace, không schema)
+   * dùng cho `buildBridgeRefreshCard` khi cần nhắc lại cầu nối sau chuỗi lượt chat dài.
+   */
+  renderRefreshSummary(options: {
+    tools: readonly NormalizedTool[];
+    deferredNamespaces?: readonly string[];
+  }): { toolNamesLine: string; mcpNamespacesLine: string } {
+    const visibleTools = mcpSettingsStore.filterVisibleTools([...options.tools]);
+    const coreNames: string[] = [];
+    const serverNames = new Set<string>();
+    const seenCore = new Set<string>();
+
+    for (const tool of visibleTools) {
+      const qName = tool.identity.qualifiedName || tool.identity.name;
+      if (WebToolRegistry.getTier(tool) === "core") {
+        if (!seenCore.has(qName)) {
+          seenCore.add(qName);
+          coreNames.push(qName);
+        }
+      } else {
+        const group = WebToolRegistry.extractToolGroupKey(tool);
+        if (group) {
+          serverNames.add(group);
+        } else if (!seenCore.has(qName) && coreNames.length < 10) {
+          seenCore.add(qName);
+          coreNames.push(qName);
+        }
+      }
+    }
+
+    if (!seenCore.has("tools.describe") && visibleTools.length > 0) {
+      coreNames.push("tools.describe");
+    }
+    if (!seenCore.has("skills.describe")) {
+      coreNames.push("skills.describe");
+    }
+
+    const deferred = (options.deferredNamespaces ?? [])
+      .map((raw) => {
+        const parsed = WebToolRegistry.parseDeferredNamespaceEntry(raw);
+        return parsed.name;
+      })
+      .filter(Boolean);
+    for (const ns of deferred) {
+      serverNames.add(ns);
+    }
+
+    return {
+      toolNamesLine: coreNames.slice(0, 10).map((n) => `\`${n}\``).join(", "),
+      mcpNamespacesLine: [...serverNames].slice(0, 10).map((n) => `\`${n}\``).join(", "),
+    };
+  }
+
   renderToolDelta(options: McpToolDeltaOptions): string {
     const {
       currentTools,

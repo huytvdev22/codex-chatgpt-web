@@ -258,6 +258,7 @@ export class ClaudeAdapter extends WebProviderAdapter {
       },
       attachments: {
         maxInputImages: 3,
+        supportsTextDocumentAttachment: true,
         extractAttachments: (context) => {
           if (!shouldIncludeClaudeAttachments(context)) return [];
           const { parsed, normalized } = context;
@@ -292,6 +293,8 @@ export class ClaudeAdapter extends WebProviderAdapter {
           isNewConversation,
           retain,
           attachments,
+          documentAttachments,
+          fallbackPromptWithoutDocuments,
           streamIncremental,
           onChunk,
           onTextSnapshot,
@@ -318,6 +321,14 @@ export class ClaudeAdapter extends WebProviderAdapter {
             modelSlug: parsed.modelId,
             reasoning: parsed.options.reasoning,
             images: attachments,
+            ...(documentAttachments && documentAttachments.length > 0
+              ? {
+                  documents: documentAttachments,
+                  ...(fallbackPromptWithoutDocuments !== undefined
+                    ? { fallbackPromptWithoutDocuments }
+                    : {}),
+                }
+              : {}),
           });
         },
         discoverModels: async ({ page, abortSignal }) =>

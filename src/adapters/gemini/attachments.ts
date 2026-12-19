@@ -1,6 +1,9 @@
 import type { Page } from "playwright-core";
 import type { HumanInteractionDriver } from "../web/browser/human-interaction-driver";
-import type { NormalizedImageAttachment } from "../web/normalization/canonical-types";
+import type {
+  NormalizedDocumentAttachment,
+  NormalizedImageAttachment,
+} from "../web/normalization/canonical-types";
 import { geminiHumanDriver } from "./composer-input";
 import { GEMINI_SELECTORS } from "./selectors";
 
@@ -33,6 +36,16 @@ export function geminiImageFilePayloads(
     name: image.name,
     mimeType: image.mimeType,
     buffer: image.buffer,
+  }));
+}
+
+export function geminiDocumentFilePayloads(
+  documents: readonly NormalizedDocumentAttachment[],
+): GeminiAttachmentPayload[] {
+  return documents.slice(0, 2).map((doc) => ({
+    name: doc.name,
+    mimeType: doc.mimeType,
+    buffer: doc.buffer,
   }));
 }
 
@@ -130,12 +143,108 @@ export class GeminiAttachments {
     return true;
   }
 
+  /**
+   * Đính kèm tệp văn bản (vd: `conversation-history.txt`) vào composer Gemini Web.
+   * Ưu tiên `<input type="file">` không giới hạn `accept="image"`, nếu không có thì đi qua menu `Upload files`.
+   */
+  public async attachDocuments(
+    page: Page,
+    documents: readonly NormalizedDocumentAttachment[],
+    signal?: AbortSignal,
+    driver: HumanInteractionDriver = geminiHumanDriver,
+    options?: GeminiAttachmentOptions,
+  ): Promise<boolean> {
+    if (!documents || documents.length === 0) return false;
+    if (signal?.aborted) {
+      throw new DOMException("Gemini document attachment aborted", "AbortError");
+    }
+
+    const payloads = geminiDocumentFilePayloads(documents);
+    const menuOverlay = page.locator(
+      '.cdk-overlay-pane gem-menu, .cdk-overlay-pane [role="menu"], [role="menu"][data-open]',
+    );
+    const isMenuOpen = (await menuOverlay.count().catch(() => 0)) > 0;
+    if (!isMenuOpen) {
+      const uploadBtn = page.locator(GEMINI_SELECTORS.uploadAndToolsButton).first();
+      await uploadBtn.waitFor({ state: "visible", timeout: 4_000 }).catch(() => {});
+      if (!(await uploadBtn.isVisible().catch(() => false))) {
+        throw new Error(
+          "[gemini-attachments] Không tìm thấy nút Upload & tools trên Gemini để đính kèm tệp.",
+        );
+      }
+      await driver.click(page, uploadBtn, {
+        timeoutMs: 3_000,
+        signal,
+        allowForceFallback: false,
+        allowDomClickFallback: false,
+      });
+    }
+
+    const docInput = page.locator(GEMINI_SELECTORS.documentFileInput).first();
+    await docInput
+      .waitFor({ state: "attached", timeout: 2_500 })
+      .catch(() => {});
+
+    if ((await docInput.count().catch(() => 0)) > 0) {
+      await docInput.setInputFiles(payloads);
+      await driver.pause(page, 220, 380, signal);
+      if ((await menuOverlay.count().catch(() => 0)) > 0) {
+        await page.keyboard.press("Escape").catch(() => {});
+      }
+      await this.waitForUploadSettlement(
+        page,
+        payloads,
+        signal,
+        driver,
+        options,
+        "tệp đính kèm",
+      );
+      return true;
+    }
+
+    const uploadFilesItem = page
+      .locator('[role="menuitem"]')
+      .filter({ hasText: /upload files|upload file|tải tệp|tệp từ máy/i })
+      .first();
+    await uploadFilesItem.waitFor({ state: "visible", timeout: 3_000 }).catch(() => {});
+    if (!(await uploadFilesItem.isVisible().catch(() => false))) {
+      throw new Error(
+        "[gemini-attachments] Không tìm thấy mục Upload files trên Gemini để đính kèm tệp văn bản.",
+      );
+    }
+
+    const [fileChooser] = await Promise.all([
+      page.waitForEvent("filechooser", { timeout: 8_000 }),
+      driver.click(page, uploadFilesItem, {
+        timeoutMs: 3_000,
+        signal,
+        allowForceFallback: false,
+        allowDomClickFallback: false,
+      }),
+    ]);
+    await fileChooser.setFiles(payloads);
+    await driver.pause(page, 220, 380, signal);
+    if ((await menuOverlay.count().catch(() => 0)) > 0) {
+      await page.keyboard.press("Escape").catch(() => {});
+    }
+    await this.waitForUploadSettlement(
+      page,
+      payloads,
+      signal,
+      driver,
+      options,
+      "tệp đính kèm",
+    );
+    return true;
+  }
+
   private async waitForUploadSettlement(
     page: Page,
     payloads: readonly GeminiAttachmentPayload[],
     signal?: AbortSignal,
     driver: HumanInteractionDriver = geminiHumanDriver,
     options?: GeminiAttachmentOptions,
+    kindLabel: string = "ảnh",
   ): Promise<void> {
     await driver.pause(page, 240, 420, signal);
     const timeoutMs =
@@ -215,7 +324,7 @@ export class GeminiAttachments {
       lastState = snapshot;
       if (snapshot.fatalError) {
         throw new Error(
-          `[gemini-attachments] Gemini báo lỗi khi tải ảnh lên: ${snapshot.fatalError}`,
+          `[gemini-attachments] Gemini báo lỗi khi tải ${kindLabel} lên: ${snapshot.fatalError}`,
         );
       }
       if (snapshot.settled) return;
@@ -228,7 +337,7 @@ export class GeminiAttachments {
     ).toFixed(2);
     const timeoutSec = Math.round(timeoutMs / 1000);
     throw new Error(
-      `[gemini-attachments] Không thấy preview ảnh đính kèm hoàn tất sau ${timeoutSec} giây (${payloads.length} ảnh, tổng ${totalMb} MB; trạng thái cuối: hasPreview=${lastState.hasPreview}, stillLoading=${lastState.stillLoading}, sendDisabled=${lastState.sendDisabled}).`,
+      `[gemini-attachments] Không thấy preview ${kindLabel} đính kèm hoàn tất sau ${timeoutSec} giây (${payloads.length} ${kindLabel}, tổng ${totalMb} MB; trạng thái cuối: hasPreview=${lastState.hasPreview}, stillLoading=${lastState.stillLoading}, sendDisabled=${lastState.sendDisabled}).`,
     );
   }
 }

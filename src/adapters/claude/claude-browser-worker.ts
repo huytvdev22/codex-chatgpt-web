@@ -12,7 +12,10 @@ import {
   type BrowserCompletionContext,
   type VerifiedClickState,
 } from "../web/browser";
-import type { NormalizedImageAttachment } from "../web/normalization/canonical-types";
+import type {
+  NormalizedDocumentAttachment,
+  NormalizedImageAttachment,
+} from "../web/normalization/canonical-types";
 import { ClaudeAttachments } from "./attachments";
 import { ClaudeCapabilityPicker } from "./capability-picker";
 import {
@@ -48,6 +51,8 @@ export interface ClaudeBrowserRunOptions extends BaseBrowserRunOptions {
   modelSlug?: string;
   reasoning?: string;
   images?: NormalizedImageAttachment[];
+  documents?: NormalizedDocumentAttachment[];
+  fallbackPromptWithoutDocuments?: string;
 }
 
 export interface ClaudeTurnResult extends BaseBrowserTurnResult {
@@ -432,6 +437,26 @@ export class ClaudeBrowserWorker extends BaseWebBrowserWorker<
         options.images.slice(0, 3),
         options.signal,
       );
+    }
+
+    if (options.documents && options.documents.length > 0) {
+      try {
+        await this.attachments.attachDocuments(
+          page,
+          options.documents,
+          options.signal,
+        );
+        console.log(
+          `[claude-worker] Đã đính kèm ${options.documents.map((d) => `${d.name}(${d.buffer.length}B)`).join(", ")} vào Claude.`,
+        );
+      } catch (error) {
+        if (options.signal?.aborted) throw error;
+        console.warn(
+          "[claude-worker] Không thể đính kèm tệp lịch sử lên Claude, chuyển sang prompt rút gọn dự phòng:",
+          error instanceof Error ? error.message : String(error),
+        );
+        promptText = options.fallbackPromptWithoutDocuments ?? promptText;
+      }
     }
 
     await this.waitForVisibleComposer(page, 15_000, options.signal);

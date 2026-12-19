@@ -23,6 +23,8 @@ const {
 } = require("./browser/browser-host.cjs");
 const { sanitizeChromeUserAgent } = require("./browser/providers/base-browser-provider.cjs");
 const { ExternalChromeLoginService } = require("./browser/external-chrome-login-service.cjs");
+const { PartitionStorageService } = require("./browser/partition-storage-service.cjs");
+const { ProfileBundleService } = require("./browser/profile-bundle-service.cjs");
 const { ExternalAuthRefreshScheduler } = require("./browser/external-auth-refresh-scheduler.cjs");
 const { BrowserControlServer } = require("./browser/control-server.cjs");
 const { AudioMuteController } = require("./app/audio-mute-controller.cjs");
@@ -408,6 +410,14 @@ function configureAutomationSignalsPolicy(commandLine) {
   appendCommaSeparatedSwitch(commandLine, "disable-blink-features", "AutomationControlled");
 }
 
+function configureDiskCachePolicy(commandLine) {
+  // Giới hạn kích thước HTTP/media cache cho từng Electron persist: partition
+  // (mặc định Chromium không kìm chặt khiến 20+ profile phình >15GB cache).
+  if (!commandLine) return;
+  commandLine.appendSwitch("disk-cache-size", String(64 * 1024 * 1024));
+  commandLine.appendSwitch("media-cache-size", String(16 * 1024 * 1024));
+}
+
 async function start() {
   const gotLock = app.requestSingleInstanceLock();
   if (!gotLock) {
@@ -429,6 +439,7 @@ async function start() {
   app.commandLine.removeSwitch("disable-renderer-backgrounding");
   configureWindowsOcclusionPolicy(app.commandLine);
   configureAutomationSignalsPolicy(app.commandLine);
+  configureDiskCachePolicy(app.commandLine);
   app.commandLine.appendSwitch("disable-component-update");
   app.commandLine.appendSwitch("remote-debugging-address", "127.0.0.1");
   app.commandLine.appendSwitch("remote-debugging-port", String(cdpPort));
@@ -607,7 +618,9 @@ async function start() {
     path.join(CORE_HOME, "models.json"),
     () => runtimeHost?.runtimeConfigSnapshot?.()?.config ?? null,
   );
+  const PER_PROFILE_AUTO_DISCOVERY_PROVIDERS = new Set(["gemini"]);
   const inFlightProfileDiscoveries = new Set();
+  const inFlightProviderFirstDiscovery = new Set();
   const toRuntimeModelProviderId = (providerId) =>
     providerId === "m365" ? "m365-copilot" : providerId;
   const scheduleProfileModelDiscovery = (launcherProviderId, profileId) => {
@@ -616,8 +629,25 @@ async function start() {
     );
     const cleanProfileId = String(profileId || "default").trim().toLowerCase();
     if (!runtimeProviderId || !cleanProfileId || quitting) return;
+    const perProfileAuto = PER_PROFILE_AUTO_DISCOVERY_PROVIDERS.has(runtimeProviderId);
+    if (perProfileAuto) {
+      if (modelsStore.hasProfileDiscoveryCache(runtimeProviderId, cleanProfileId)) return;
+    } else {
+      // Provider dùng chung catalog (ai-studio, chatgpt, claude...): chỉ tự fetch 1 profile đại diện
+      // khi cả provider chưa có cache nào; các profile khác dùng nút Fetch models chủ động.
+      if (
+        modelsStore.hasAnyDiscoveryCache(runtimeProviderId)
+        || inFlightProviderFirstDiscovery.has(runtimeProviderId)
+      ) {
+        return;
+      }
+      inFlightProviderFirstDiscovery.add(runtimeProviderId);
+    }
     const key = `${runtimeProviderId}::${cleanProfileId}`;
-    if (inFlightProfileDiscoveries.has(key)) return;
+    if (inFlightProfileDiscoveries.has(key)) {
+      if (!perProfileAuto) inFlightProviderFirstDiscovery.delete(runtimeProviderId);
+      return;
+    }
     inFlightProfileDiscoveries.add(key);
     void (async () => {
       try {
@@ -633,6 +663,7 @@ async function start() {
         });
       } finally {
         inFlightProfileDiscoveries.delete(key);
+        if (!perProfileAuto) inFlightProviderFirstDiscovery.delete(runtimeProviderId);
       }
     })();
   };
@@ -650,9 +681,34 @@ async function start() {
           if (quitting) return;
           const runtimeProviderId = toRuntimeModelProviderId(launcherProviderId);
           const list = Array.isArray(group?.profiles) ? group.profiles : [];
+          const perProfileAuto = PER_PROFILE_AUTO_DISCOVERY_PROVIDERS.has(runtimeProviderId);
+          if (!perProfileAuto) {
+            if (modelsStore.hasAnyDiscoveryCache(runtimeProviderId)) continue;
+            const activeId = typeof group?.activeProfileId === "string"
+              ? group.activeProfileId.trim().toLowerCase()
+              : "";
+            const eligible = list.filter(
+              (profile) => profile?.authenticated === true && profile?.disabled !== true && profile?.id,
+            );
+            const representative = eligible.find((profile) => profile.id === activeId) ?? eligible[0];
+            if (!representative) continue;
+            try {
+              const outcome = await modelsStore.refreshModels(runtimeProviderId, representative.id);
+              if (outcome?.snapshot && !quitting && mainWindow && !mainWindow.isDestroyed()) {
+                send("launcher:models-changed", outcome.snapshot);
+              }
+            } catch (error) {
+              logger.warn("models.initial_profile_scan_skipped", {
+                providerId: runtimeProviderId,
+                profileId: representative.id,
+                message: error instanceof Error ? error.message : String(error),
+              });
+            }
+            continue;
+          }
           for (const profile of list) {
             if (quitting) return;
-            if (profile?.authenticated !== true || !profile?.id) continue;
+            if (profile?.authenticated !== true || profile?.disabled === true || !profile?.id) continue;
             if (modelsStore.hasProfileDiscoveryCache(runtimeProviderId, profile.id)) continue;
             try {
               const outcome = await modelsStore.refreshModels(runtimeProviderId, profile.id);
@@ -711,6 +767,7 @@ async function start() {
     getBrowserHost: () => browserHost,
     getRuntimeHost: () => runtimeHost,
     getUpdateController: () => updateController,
+    profileBundleService: new ProfileBundleService({ logger }),
     getLastOperation: () => lastOperation,
     isSmokePassedThisSession: () => smokePassedThisSession,
     markSmokePassedThisSession: () => { smokePassedThisSession = true; },
@@ -832,6 +889,10 @@ async function start() {
       browserHost?.setState?.({ status: "error", message, loading: false });
     },
   });
+  const partitionStorage = new PartitionStorageService({
+    userDataDir: launcherUserData,
+    logger,
+  });
   browserHost = new BrowserHost({
     window: mainWindow,
     performanceStore,
@@ -852,6 +913,7 @@ async function start() {
     providerRegistry,
     providerProfiles: stateStore.read().providerProfiles,
     externalChromeLogin,
+    partitionStorage,
     onProviderProfilesChanged: (providerId, group) => {
       const current = stateStore.read();
       const next = stateStore.update({

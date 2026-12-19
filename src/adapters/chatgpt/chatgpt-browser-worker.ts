@@ -10,7 +10,10 @@ import {
   type BaseBrowserTurnResult,
   type BrowserCompletionContext,
 } from "../web/browser";
-import type { NormalizedImageAttachment } from "../web/normalization/canonical-types";
+import type {
+  NormalizedDocumentAttachment,
+  NormalizedImageAttachment,
+} from "../web/normalization/canonical-types";
 import { ChatGptAttachments } from "./attachments";
 import { ChatGptCapabilityPicker } from "./capability-picker";
 import {
@@ -46,6 +49,8 @@ export interface ChatGptBrowserRunOptions extends BaseBrowserRunOptions {
   modelSlug?: string;
   reasoning?: string;
   images?: NormalizedImageAttachment[];
+  documents?: NormalizedDocumentAttachment[];
+  fallbackPromptWithoutDocuments?: string;
 }
 
 export interface ChatGptTurnResult extends BaseBrowserTurnResult {
@@ -311,6 +316,28 @@ export class ChatGptBrowserWorker extends BaseWebBrowserWorker<
         options.signal,
       );
     }
+
+    let effectivePromptText = promptText;
+    if (options.documents && options.documents.length > 0) {
+      try {
+        await this.attachments.attachDocuments(
+          page,
+          options.documents,
+          options.signal,
+        );
+        console.log(
+          `[chatgpt-worker] Đã đính kèm ${options.documents.map((d) => `${d.name}(${d.buffer.length}B)`).join(", ")} vào ChatGPT.`,
+        );
+      } catch (error) {
+        if (options.signal?.aborted) throw error;
+        console.warn(
+          "[chatgpt-worker] Không thể đính kèm tệp lịch sử lên ChatGPT, chuyển sang prompt rút gọn dự phòng:",
+          error instanceof Error ? error.message : String(error),
+        );
+        effectivePromptText = options.fallbackPromptWithoutDocuments ?? promptText;
+      }
+    }
+    promptText = effectivePromptText;
 
     await this.waitForVisibleComposer(page, 15_000, options.signal);
 
