@@ -1394,6 +1394,8 @@ function SetupSurface({
   const [profileSearch, setProfileSearch] = useState("");
   const [profileFilter, setProfileFilter] = useState<"all" | "ready" | "limit" | "signed-out" | "paused">("all");
   const [modelsSnapshot, setModelsSnapshot] = useState<ManagedModelsSnapshot | null>(null);
+  const [fetchingModelsKey, setFetchingModelsKey] = useState<string | null>(null);
+  const [fetchModelsNotice, setFetchModelsNotice] = useState<string | null>(null);
   useEffect(() => {
     if (!api?.getModels) return;
     let cancelled = false;
@@ -1747,21 +1749,18 @@ function SetupSurface({
         <aside className="setup-rail" aria-label="Web providers">
           <div className="setup-rail-card">
             <div className="setup-rail-header">
-              <span>Providers</span>
-              <div className="setup-rail-actions">
-                {onOpenProfilesTransfer ? (
-                  <button
-                    className="setup-rail-link-btn"
-                    onClick={onOpenProfilesTransfer}
-                    title="Export or import selected profiles in Settings"
-                    type="button"
-                  >
-                    <Icon name="folder" />
-                    <span>Backup</span>
-                  </button>
-                ) : null}
-                <small>{providers.length}</small>
-              </div>
+              <span>Providers ({providers.length})</span>
+              {onOpenProfilesTransfer ? (
+                <button
+                  className="setup-rail-link-btn"
+                  onClick={onOpenProfilesTransfer}
+                  title="Export or import selected profiles in Settings"
+                  type="button"
+                >
+                  <Icon name="folder" />
+                  <span>Backup</span>
+                </button>
+              ) : null}
             </div>
             <div className="setup-provider-nav" role="tablist" aria-orientation="vertical">
               {providers.map((provider) => {
@@ -1805,7 +1804,7 @@ function SetupSurface({
                         <strong>{provider.displayName}</strong>
                       </span>
                       {isRunning ? <span className="setup-chip is-running">Running</span> : null}
-                      {!isRunning && isActive ? <span className="setup-chip is-active">Active</span> : null}
+                      {!isRunning && isActive ? <span className="setup-chip is-active">In view</span> : null}
                     </div>
                     <div className="setup-provider-tab-meta">
                       {provider.supportsProfiles ? (
@@ -1870,14 +1869,20 @@ function SetupSurface({
             <div className="setup-provider-hero-copy">
               <div className="setup-provider-hero-title">
                 <h2>{selectedProvider.displayName}</h2>
-                <span className={`setup-chip${selectedIsAuthed ? " is-ready" : ""}`}>
-                  {selectedIsAuthed ? copy.signedIn : "Not signed in"}
-                </span>
-                {selectedIsSmokePassed ? <span className="setup-chip is-ready">Verified</span> : null}
-                {isSelectedActiveProvider ? <span className="setup-chip is-active">Active provider</span> : null}
-                {!selectedProviderModelEnabled ? <span className="setup-chip is-paused">Disabled in Codex</span> : null}
-                {allProfilesPaused ? <span className="setup-chip is-paused">All profiles paused</span> : null}
-                {isSelectedProviderRunning ? <span className="setup-chip is-running">Running turn</span> : null}
+                {isSelectedProviderRunning ? (
+                  <span className="setup-chip is-running">Running turn</span>
+                ) : !selectedProviderModelEnabled ? (
+                  <span className="setup-chip is-paused">Disabled in Codex</span>
+                ) : allProfilesPaused ? (
+                  <span className="setup-chip is-paused">All paused</span>
+                ) : (
+                  <>
+                    <span className={`setup-chip${selectedIsAuthed ? " is-ready" : ""}`}>
+                      {selectedIsAuthed ? copy.signedIn : "Not signed in"}
+                    </span>
+                    {selectedIsSmokePassed ? <span className="setup-chip is-ready">Verified</span> : null}
+                  </>
+                )}
               </div>
               <p>
                 {selectedIsExternalChrome
@@ -1887,25 +1892,35 @@ function SetupSurface({
             </div>
             <div className="setup-provider-hero-actions">
               {selectedModelGroup ? (
-                <SecondaryButton
-                  disabled={localBusy || operationRunning || isSelectedProviderRunning}
-                  onClick={() => void run(async () => {
-                    const next = await api!.toggleProviderModels(
-                      selectedModelGroup.providerId,
-                      !selectedProviderModelEnabled,
-                    );
-                    setModelsSnapshot(next);
-                  })}
+                <div
+                  className="setup-codex-toggle"
                   title={
                     isSelectedProviderRunning
                       ? `Wait for ${selectedProvider.displayName} turn to finish`
                       : selectedProviderModelEnabled
-                        ? "Disable all models for this provider in Codex (synced with Models tab)"
-                        : "Enable all models for this provider in Codex (synced with Models tab)"
+                        ? `Expose ${selectedProvider.displayName} models in Codex (synced with Models tab)`
+                        : `Hidden in Codex — toggle on to enable ${selectedProvider.displayName} models`
                   }
                 >
-                  {selectedProviderModelEnabled ? "Disable provider" : "Enable provider"}
-                </SecondaryButton>
+                  <span>Codex</span>
+                  <Switch
+                    ariaLabel={
+                      selectedProviderModelEnabled
+                        ? `Disable ${selectedProvider.displayName} in Codex`
+                        : `Enable ${selectedProvider.displayName} in Codex`
+                    }
+                    checked={selectedProviderModelEnabled}
+                    compact
+                    disabled={localBusy || operationRunning || isSelectedProviderRunning}
+                    onChange={(enabled) => void run(async () => {
+                      const next = await api!.toggleProviderModels(
+                        selectedModelGroup.providerId,
+                        enabled,
+                      );
+                      setModelsSnapshot(next);
+                    })}
+                  />
+                </div>
               ) : null}
               {!isSelectedActiveProvider ? (
                 <SecondaryButton
@@ -1975,6 +1990,12 @@ function SetupSurface({
                         <span>{profileStats.signedOut} signed out</span>
                       </>
                     ) : null}
+                    {profileStats.paused > 0 ? (
+                      <>
+                        <span>·</span>
+                        <span>{profileStats.paused} paused</span>
+                      </>
+                    ) : null}
                   </div>
                 </div>
                 <form
@@ -2038,6 +2059,13 @@ function SetupSurface({
                       </button>
                     ))}
                   </div>
+                </div>
+              ) : null}
+
+              {fetchModelsNotice ? (
+                <div className="updater-banner is-info" role="status">
+                  <Icon name="check" />
+                  <span>{fetchModelsNotice}</span>
                 </div>
               ) : null}
 
@@ -2111,6 +2139,22 @@ function SetupSurface({
                                 ? `Cannot delete the active profile while ${selectedProvider.displayName} is running a turn`
                                 : undefined;
 
+                    const fetchKey = `${selectedProvider.id}::${profile.id}`;
+                    const isFetchingThisProfile = fetchingModelsKey === fetchKey;
+                    const fetchDisabledReason = isFetchingThisProfile
+                      ? "Fetching models..."
+                      : localBusy || Boolean(fetchingModelsKey)
+                        ? "Wait for the current action"
+                        : operationRunning
+                          ? "Wait for the current launcher operation"
+                          : isPaused
+                            ? "Resume this profile before fetching models"
+                            : !profile.authenticated
+                              ? "Sign in first to fetch models"
+                              : isRunning
+                                ? `Wait for ${profile.name} turn to finish`
+                                : undefined;
+
                     const pauseDisabledReason = localBusy
                       ? "Action in progress"
                       : operationRunning
@@ -2165,12 +2209,29 @@ function SetupSurface({
                           {!isEditing ? (
                             <div className="profile-card-icon-actions">
                               <IconButton
-                                disabled={Boolean(pauseDisabledReason)}
-                                icon={isPaused ? "check" : "pause"}
-                                label={pauseDisabledReason || (isPaused ? `Resume ${profile.name}` : `Pause ${profile.name}`)}
-                                onClick={() => void run(async () => {
-                                  await api!.setProviderProfileDisabled(selectedProvider.id, profile.id, !isPaused);
-                                })}
+                                disabled={Boolean(fetchDisabledReason)}
+                                icon="reload"
+                                label={
+                                  fetchDisabledReason
+                                  || (selectedProvider.id === "gemini"
+                                    ? `Fetch models for ${profile.name}`
+                                    : `Fetch models using ${profile.name} (updates shared ${selectedProvider.displayName} catalog)`)
+                                }
+                                onClick={() => {
+                                  setFetchingModelsKey(fetchKey);
+                                  setFetchModelsNotice(null);
+                                  setError(null);
+                                  void api!.refreshModels(runtimeProviderIdFor(selectedProvider.id), profile.id)
+                                    .then((outcome) => {
+                                      if (outcome?.snapshot) setModelsSnapshot(outcome.snapshot);
+                                      setFetchModelsNotice(
+                                        `Fetched models from ${selectedProvider.displayName} (${profile.name}).`,
+                                      );
+                                    })
+                                    .catch((cause) => setError(messageOf(cause)))
+                                    .finally(() => setFetchingModelsKey(null));
+                                }}
+                                spinning={isFetchingThisProfile}
                               />
                               <IconButton
                                 disabled={localBusy}
@@ -2199,7 +2260,7 @@ function SetupSurface({
                         </div>
 
                         <div className="profile-card-badges">
-                          {isCurrent ? <span className="profile-active-badge">Active</span> : null}
+                          {isCurrent && !isPaused ? <span className="profile-active-badge">Active</span> : null}
                           {isPaused ? <span className="profile-paused-pill">Paused</span> : null}
                           {isRunning ? <span className="setup-chip is-running">Running turn</span> : null}
                           {isExternalForThisProfile ? <span className="setup-chip is-active">Chrome sign-in</span> : null}
@@ -2258,6 +2319,18 @@ function SetupSurface({
                                   ? "Open"
                                   : (selectedIsExternalChrome ? "Sign in with Chrome" : "Sign in")}
                               </SecondaryButton>
+                              <div className="profile-card-toggle">
+                                <Switch
+                                  ariaLabel={pauseDisabledReason || (isPaused ? `Enable ${profile.name}` : `Pause ${profile.name}`)}
+                                  checked={!isPaused}
+                                  compact
+                                  disabled={Boolean(pauseDisabledReason)}
+                                  onChange={(enabled) => void run(async () => {
+                                    await api!.setProviderProfileDisabled(selectedProvider.id, profile.id, !enabled);
+                                  })}
+                                  title={pauseDisabledReason || (isPaused ? `Paused — click to enable ${profile.name}` : `Active — click to pause ${profile.name}`)}
+                                />
+                              </div>
                             </>
                           )}
                         </div>
@@ -3050,18 +3123,20 @@ function IconButton({
   icon,
   label,
   onClick,
+  spinning = false,
 }: {
   disabled?: boolean;
   expanded?: boolean;
   icon: IconName;
   label: string;
   onClick: () => void;
+  spinning?: boolean;
 }) {
   return (
     <button
       aria-expanded={expanded}
       aria-label={label}
-      className="icon-button"
+      className={`icon-button${spinning ? " is-spinning" : ""}`}
       disabled={disabled}
       onClick={onClick}
       title={label}
@@ -3073,21 +3148,29 @@ function IconButton({
 }
 
 function Switch({
+  ariaLabel,
   checked,
+  compact = false,
   disabled = false,
   onChange,
+  title,
 }: {
+  ariaLabel?: string;
   checked: boolean;
+  compact?: boolean;
   disabled?: boolean;
   onChange: (checked: boolean) => void;
+  title?: string;
 }) {
   return (
     <button
       aria-checked={checked}
-      className={`switch${checked ? " is-on" : ""}`}
+      aria-label={ariaLabel}
+      className={`switch${compact ? " is-compact" : ""}${checked ? " is-on" : ""}`}
       disabled={disabled}
       onClick={() => onChange(!checked)}
       role="switch"
+      title={title}
       type="button"
     >
       <span />

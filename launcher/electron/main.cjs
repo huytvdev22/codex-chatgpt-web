@@ -618,7 +618,9 @@ async function start() {
     path.join(CORE_HOME, "models.json"),
     () => runtimeHost?.runtimeConfigSnapshot?.()?.config ?? null,
   );
+  const PER_PROFILE_AUTO_DISCOVERY_PROVIDERS = new Set(["gemini"]);
   const inFlightProfileDiscoveries = new Set();
+  const inFlightProviderFirstDiscovery = new Set();
   const toRuntimeModelProviderId = (providerId) =>
     providerId === "m365" ? "m365-copilot" : providerId;
   const scheduleProfileModelDiscovery = (launcherProviderId, profileId) => {
@@ -627,8 +629,25 @@ async function start() {
     );
     const cleanProfileId = String(profileId || "default").trim().toLowerCase();
     if (!runtimeProviderId || !cleanProfileId || quitting) return;
+    const perProfileAuto = PER_PROFILE_AUTO_DISCOVERY_PROVIDERS.has(runtimeProviderId);
+    if (perProfileAuto) {
+      if (modelsStore.hasProfileDiscoveryCache(runtimeProviderId, cleanProfileId)) return;
+    } else {
+      // Provider dùng chung catalog (ai-studio, chatgpt, claude...): chỉ tự fetch 1 profile đại diện
+      // khi cả provider chưa có cache nào; các profile khác dùng nút Fetch models chủ động.
+      if (
+        modelsStore.hasAnyDiscoveryCache(runtimeProviderId)
+        || inFlightProviderFirstDiscovery.has(runtimeProviderId)
+      ) {
+        return;
+      }
+      inFlightProviderFirstDiscovery.add(runtimeProviderId);
+    }
     const key = `${runtimeProviderId}::${cleanProfileId}`;
-    if (inFlightProfileDiscoveries.has(key)) return;
+    if (inFlightProfileDiscoveries.has(key)) {
+      if (!perProfileAuto) inFlightProviderFirstDiscovery.delete(runtimeProviderId);
+      return;
+    }
     inFlightProfileDiscoveries.add(key);
     void (async () => {
       try {
@@ -644,6 +663,7 @@ async function start() {
         });
       } finally {
         inFlightProfileDiscoveries.delete(key);
+        if (!perProfileAuto) inFlightProviderFirstDiscovery.delete(runtimeProviderId);
       }
     })();
   };
@@ -661,6 +681,31 @@ async function start() {
           if (quitting) return;
           const runtimeProviderId = toRuntimeModelProviderId(launcherProviderId);
           const list = Array.isArray(group?.profiles) ? group.profiles : [];
+          const perProfileAuto = PER_PROFILE_AUTO_DISCOVERY_PROVIDERS.has(runtimeProviderId);
+          if (!perProfileAuto) {
+            if (modelsStore.hasAnyDiscoveryCache(runtimeProviderId)) continue;
+            const activeId = typeof group?.activeProfileId === "string"
+              ? group.activeProfileId.trim().toLowerCase()
+              : "";
+            const eligible = list.filter(
+              (profile) => profile?.authenticated === true && profile?.disabled !== true && profile?.id,
+            );
+            const representative = eligible.find((profile) => profile.id === activeId) ?? eligible[0];
+            if (!representative) continue;
+            try {
+              const outcome = await modelsStore.refreshModels(runtimeProviderId, representative.id);
+              if (outcome?.snapshot && !quitting && mainWindow && !mainWindow.isDestroyed()) {
+                send("launcher:models-changed", outcome.snapshot);
+              }
+            } catch (error) {
+              logger.warn("models.initial_profile_scan_skipped", {
+                providerId: runtimeProviderId,
+                profileId: representative.id,
+                message: error instanceof Error ? error.message : String(error),
+              });
+            }
+            continue;
+          }
           for (const profile of list) {
             if (quitting) return;
             if (profile?.authenticated !== true || profile?.disabled === true || !profile?.id) continue;

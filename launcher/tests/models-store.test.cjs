@@ -162,3 +162,40 @@ test("resolveOfflineSnapshot keeps auto routes available and preserves multi-eff
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("hasAnyDiscoveryCache detects provider-level and profile-level refresh timestamps", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "codex-models-any-cache-"));
+  const file = path.join(root, "models.json");
+  try {
+    const store = createModelsStore(file, () => null);
+    assert.equal(store.hasAnyDiscoveryCache("ai-studio"), false);
+
+    fs.writeFileSync(file, JSON.stringify({
+      version: 1,
+      providers: {
+        "ai-studio": {
+          profiles: {
+            p2: { lastRefreshedAt: "2026-12-19T12:00:00.000Z" },
+          },
+        },
+        gemini: {
+          lastRefreshedAt: "2026-12-19T12:00:00.000Z",
+        },
+        claude: {
+          profiles: {
+            default: {},
+          },
+        },
+      },
+    }));
+
+    assert.equal(store.hasAnyDiscoveryCache("ai-studio"), true);
+    assert.equal(store.hasProfileDiscoveryCache("ai-studio", "p2"), true);
+    assert.equal(store.hasProfileDiscoveryCache("ai-studio", "p3"), false);
+    assert.equal(store.hasAnyDiscoveryCache("gemini"), true);
+    assert.equal(store.hasAnyDiscoveryCache("claude"), false);
+    assert.equal(store.hasAnyDiscoveryCache("chatgpt"), false);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
