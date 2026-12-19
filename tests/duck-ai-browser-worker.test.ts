@@ -664,6 +664,7 @@ describe("DuckAiBrowserWorker & DuckAiDomObserver", () => {
       expect(parseStrictWebResponse(obsA.text)).toEqual({
         kind: "final_answer",
         content: "Xin chào! Bạn cần mình giúp gì?",
+        hasEnvelope: true,
         rawResponse: obsA.text,
       });
 

@@ -332,6 +332,7 @@ describe("Google AI Studio Web Adapter (Playwright CDP)", () => {
     expect(parseStrictWebResponse(settle2.text)).toEqual({
       kind: "final_answer",
       content: "Chào bạn!",
+      hasEnvelope: true,
       rawResponse: "````markdown\n<webResponse>\nChào bạn!\n</webResponse>\n````",
     });
   });
