@@ -2560,6 +2560,14 @@ function SettingsSurface({
               .catch((cause) => setError(messageOf(cause)))}
           />
         </SettingRow>
+        <SettingRow body={copy.lowResourceModeBody} label={copy.lowResourceMode}>
+          <Switch
+            checked={snapshot.state.lowResourceMode === true}
+            onChange={(checked) => void api!.setPreference("lowResourceMode", checked)
+              .then(updateState)
+              .catch((cause) => setError(messageOf(cause)))}
+          />
+        </SettingRow>
         <SettingRow body={copy.autoSwitchOnQuotaLimitBody} label={copy.autoSwitchOnQuotaLimit}>
           <Switch
             checked={snapshot.state.autoSwitchProfileOnQuotaLimit === true}

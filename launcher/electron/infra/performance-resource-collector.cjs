@@ -100,6 +100,7 @@ class PerformanceResourceCollector {
       pendingSlotWaiters = scheduler.pendingSlotCount();
     }
 
+    const effectiveMaxTabs = host.turnTabManager?.effectiveMaxBrowserTabs?.() ?? this.maxTabs;
     return {
       runningTabs,
       retainedTabs,
@@ -108,7 +109,7 @@ class PerformanceResourceCollector {
       primaryViews: host.primaryViewManager?.values().length ?? 0,
       pendingKeyWaiters,
       pendingSlotWaiters,
-      ...(Number.isFinite(this.maxTabs) ? { maxTabs: this.maxTabs } : {}),
+      ...(Number.isFinite(effectiveMaxTabs) ? { maxTabs: effectiveMaxTabs } : {}),
     };
   }
 }

@@ -91,19 +91,42 @@ test("FreshPrewarmPolicy.reset hỗ trợ lọc theo predicate", () => {
 test("computeDefaultMemoryBudgets tự điều chỉnh ngưỡng RAM theo dung lượng máy", () => {
   const GiB = 1024 * 1024 * 1024;
   assert.deepEqual(computeDefaultMemoryBudgets(4 * GiB), {
-    maxTotalWorkingSetMb: 2048,
-    maxRendererWorkingSetMb: 1536,
+    maxTotalWorkingSetMb: 1280,
+    maxRendererWorkingSetMb: 960,
   });
   assert.deepEqual(computeDefaultMemoryBudgets(8 * GiB), {
-    maxTotalWorkingSetMb: 3072,
-    maxRendererWorkingSetMb: 2304,
+    maxTotalWorkingSetMb: 2048,
+    maxRendererWorkingSetMb: 1536,
   });
   assert.deepEqual(computeDefaultMemoryBudgets(16 * GiB), {
     maxTotalWorkingSetMb: 4096,
     maxRendererWorkingSetMb: 3072,
   });
   assert.deepEqual(computeDefaultMemoryBudgets(Number.NaN), {
-    maxTotalWorkingSetMb: 2048,
-    maxRendererWorkingSetMb: 1536,
+    maxTotalWorkingSetMb: 1280,
+    maxRendererWorkingSetMb: 960,
   });
+});
+
+test("FreshPrewarmPolicy chặn prewarm khi RAM trống toàn hệ thống thấp và fail-open khi lỗi", () => {
+  let freeMb = 2048;
+  const policy = new FreshPrewarmPolicy({
+    minFreeSystemMemMb: 1024,
+    readFreeSystemMemMb: () => {
+      if (freeMb instanceof Error) throw freeMb;
+      return freeMb;
+    },
+  });
+
+  assert.deepEqual(policy.canPrewarm("gemini", "default"), { allowed: true });
+
+  freeMb = 512;
+  assert.deepEqual(policy.canPrewarm("gemini", "default"), {
+    allowed: false,
+    reason: "system_memory_pressure",
+    freeSystemMemMb: 512,
+  });
+
+  freeMb = new Error("freemem unavailable");
+  assert.deepEqual(policy.canPrewarm("gemini", "default"), { allowed: true });
 });

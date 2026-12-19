@@ -137,6 +137,8 @@ const en = {
   showDuringTurnsBody: "Reveal the embedded ChatGPT surface whenever a browser turn is active.",
   muteAllAudio: "Mute all app audio",
   muteAllAudioBody: "Silence 100% of audio output across the entire app, including the main browser tab and background voice generation.",
+  lowResourceMode: "Low-resource mode (weak PC)",
+  lowResourceModeBody: "Cap browser tabs to 3 (keep at most 2 idle tabs), disable background tab prewarming, and throttle idle tabs sooner to reduce RAM and CPU spikes.",
   autoSwitchOnQuotaLimit: "Auto-switch profile on quota limit",
   autoSwitchOnQuotaLimitBody: "Automatically fail over to another signed-in profile with a fresh conversation when the current profile hits a model quota limit.",
   autoSwitchOnAuthError: "Auto-switch profile when signed out",

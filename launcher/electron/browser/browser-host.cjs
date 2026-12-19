@@ -454,6 +454,7 @@ class BrowserHost {
     backgroundWorkerHost = null,
     performanceStore = null,
     readProcessMetrics = null,
+    lowResourceMode = false,
   }) {
     this.window = window;
     this.descriptorPath = descriptorPath;
@@ -563,7 +564,10 @@ class BrowserHost {
     this.backgroundWorkerHost = backgroundWorkerHost || new BackgroundWorkerHost({
       logger: this.logger,
     });
-    this.turnTabManager = new TurnTabManager(this);
+    this.lowResourceMode = lowResourceMode === true;
+    this.turnTabManager = new TurnTabManager(this, {
+      lowResourceMode: this.lowResourceMode,
+    });
     this.primaryViewManager = new PrimaryViewManager({
       window,
       logger: this.logger,
@@ -1320,6 +1324,11 @@ class BrowserHost {
     return turnManagerFor(this).initializeTurnTab(tab, signal);
   }
 
+  setLowResourceMode(enabled) {
+    this.lowResourceMode = enabled === true;
+    return turnManagerFor(this).setLowResourceMode(this.lowResourceMode);
+  }
+
   evictOldestRetainedTurnTab() {
     return turnManagerFor(this).evictOldestRetainedTurnTab();
   }
@@ -1635,7 +1644,7 @@ class BrowserHost {
               ]
             : [homeTab])
         : [...this.turnTabs.values()].map((tab) => this.tabSnapshot(tab)),
-      maxTabs: MAX_BROWSER_TABS,
+      maxTabs: this.turnTabManager?.effectiveMaxBrowserTabs?.() ?? MAX_BROWSER_TABS,
     };
   }
 

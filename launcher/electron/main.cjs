@@ -755,6 +755,7 @@ async function start() {
     getAssistantSupervisor: () => assistantSupervisor,
     syncFailoverSettings,
     syncAudioMute: (muted) => audioMuteController.setMuted(muted),
+    syncLowResourceMode: (enabled) => browserHost?.setLowResourceMode?.(enabled),
     launcherProfile: LAUNCHER_PROFILE,
     isDevProfile: IS_DEV_PROFILE,
     coreHome: CORE_HOME,
@@ -914,6 +915,7 @@ async function start() {
     providerProfiles: stateStore.read().providerProfiles,
     externalChromeLogin,
     partitionStorage,
+    lowResourceMode: stateStore.read().lowResourceMode === true,
     onProviderProfilesChanged: (providerId, group) => {
       const current = stateStore.read();
       const next = stateStore.update({

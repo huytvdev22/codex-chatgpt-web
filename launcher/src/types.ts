@@ -641,6 +641,7 @@ export interface LauncherState {
   keepRunningOnClose: boolean;
   showBrowserDuringTurns: boolean;
   muteAllAudio: boolean;
+  lowResourceMode: boolean;
   autoSwitchProfileOnQuotaLimit: boolean;
   autoSwitchProfileOnAuthError: boolean;
   autoSwitchProviders: string[];
@@ -1189,6 +1190,7 @@ export interface LauncherApi {
       | "keepRunningOnClose"
       | "showBrowserDuringTurns"
       | "muteAllAudio"
+      | "lowResourceMode"
       | "autoSwitchProfileOnQuotaLimit"
       | "autoSwitchProfileOnAuthError"
       | "loadBalanceProfiles",

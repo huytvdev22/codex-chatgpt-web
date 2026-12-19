@@ -254,17 +254,22 @@ export async function insertGeminiPrompt(
   if (options.signal?.aborted) {
     throw new DOMException("Gemini turn aborted", "AbortError");
   }
-  await waitForVisibleGeminiComposer(
-    page,
-    15_000,
-    options.logPrefix,
-    options.signal,
-  );
-
-  const composerLocator = await findVisibleGeminiLocator(
+  let composerLocator = await findVisibleGeminiLocator(
     page,
     GEMINI_SELECTORS.composer,
   );
+  if (!composerLocator) {
+    await waitForVisibleGeminiComposer(
+      page,
+      15_000,
+      options.logPrefix,
+      options.signal,
+    );
+    composerLocator = await findVisibleGeminiLocator(
+      page,
+      GEMINI_SELECTORS.composer,
+    );
+  }
   if (!composerLocator) {
     throw new Error(
       `[${options.logPrefix}] Không tìm thấy ô nhập liệu đang hiển thị để chèn prompt.`,
@@ -310,9 +315,9 @@ export async function insertGeminiPrompt(
       }, GEMINI_SELECTORS.composer)
       .catch(() => {});
   } else {
-    await composerLocator.fill("", { timeout: 3_000 }).catch(() => {});
+    await composerLocator.fill("", { timeout: 1_500 }).catch(() => {});
   }
-  await driver.pause(page, 80, 150, options.signal);
+  await driver.pause(page, 30, 60, options.signal);
 
   let fillSuccess = false;
   if (!isQuillEditor || promptText.length <= 1_500) {
@@ -333,7 +338,7 @@ export async function insertGeminiPrompt(
     }
     if (!fillSuccess) {
       try {
-        await composerLocator.fill(promptText, { timeout: 5_000 });
+        await composerLocator.fill(promptText, { timeout: 2_500 });
         fillSuccess = true;
       } catch {
         fillSuccess = false;
@@ -397,7 +402,7 @@ export async function insertGeminiPrompt(
         useQuillFragment: isQuillEditor,
       },
     );
-    await driver.pause(page, 180, 320, options.signal);
+    await driver.pause(page, 80, 140, options.signal);
   }
 
   const sendLocator = await findVisibleGeminiLocator(
@@ -405,17 +410,17 @@ export async function insertGeminiPrompt(
     GEMINI_SELECTORS.sendButton,
   );
   const isSendEnabled = sendLocator
-    ? await sendLocator.isEnabled({ timeout: 500 }).catch(() => false)
+    ? await sendLocator.isEnabled({ timeout: 400 }).catch(() => false)
     : false;
   if (!isSendEnabled) {
     await composerLocator.focus({ timeout: 1_500 }).catch(() => {});
     await page.keyboard.press("Space").catch(() => {});
-    await driver.pause(page, 40, 90, options.signal);
+    await driver.pause(page, 30, 60, options.signal);
     await page.keyboard.press("Backspace").catch(() => {});
-    await driver.pause(page, 120, 220, options.signal);
+    await driver.pause(page, 60, 120, options.signal);
   }
 
-  const [postMin, postMax] = options.postInsertPauseMs ?? [120, 240];
+  const [postMin, postMax] = options.postInsertPauseMs ?? [50, 100];
   await driver.pause(page, postMin, postMax, options.signal);
 }
 
@@ -494,7 +499,7 @@ export async function submitGeminiPrompt(
 
     // Một khi đã dispatch click Send, chỉ quan sát postcondition (tránh gửi lặp khi click timeout).
     if (clickAttempted) {
-      await page.waitForTimeout(250);
+      await page.waitForTimeout(100);
       continue;
     }
 
@@ -513,7 +518,7 @@ export async function submitGeminiPrompt(
         { signal: options.signal },
       );
       if (position) {
-        await driver.pause(page, 140, 280, options.signal);
+        await driver.pause(page, 60, 120, options.signal);
       }
       try {
         await sendLocator.click({
@@ -523,7 +528,7 @@ export async function submitGeminiPrompt(
         });
       } catch {
         trialFailures += 1;
-        await page.waitForTimeout(200);
+        await page.waitForTimeout(120);
         continue;
       }
 
@@ -536,6 +541,9 @@ export async function submitGeminiPrompt(
           timeout: Math.max(1, Math.min(4_000, submitDeadline - Date.now())),
         });
         clickOutcome = "acknowledged";
+        if (options.isNetworkSubmitted?.() === true) {
+          return;
+        }
       } catch (error) {
         clickOutcome =
           error instanceof Error && error.name === "TimeoutError"
@@ -548,7 +556,7 @@ export async function submitGeminiPrompt(
       await page.keyboard.press("Backspace").catch(() => {});
     }
 
-    await page.waitForTimeout(300);
+    await page.waitForTimeout(clickAttempted ? 100 : 200);
   }
 
   const errorMessage = `[${options.logPrefix}] Không thể xác nhận prompt đã được gửi trong ${Math.round(submitTimeoutMs / 1000)} giây (clickAttempted=${clickAttempted}, clickOutcome=${clickOutcome}, trialFailures=${trialFailures}, stopVisible=${lastStopVisible}, composerLength=${lastComposerLength ?? "unreadable"}).`;

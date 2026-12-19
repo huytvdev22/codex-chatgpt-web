@@ -12,7 +12,7 @@ const {
 const { M365BrowserProvider } = require("./providers/m365/m365-browser-provider.cjs");
 const { TurnTabScheduler, TurnTabWaitTimeoutError } = require("./turn-tab-scheduler.cjs");
 const { FreshSurfacePool, DEFAULT_FRESH_POOL_TTL_MS } = require("./fresh-surface-pool.cjs");
-const { FreshPrewarmPolicy } = require("./fresh-prewarm-policy.cjs");
+const { FreshPrewarmPolicy, defaultReadFreeSystemMemMb } = require("./fresh-prewarm-policy.cjs");
 const { resolveFreshTextTarget, verifyFreshTextSurface } = require("./fresh-surface-readiness.cjs");
 const { createFreshTextSurface } = require("./fresh-surface-prewarm.cjs");
 
@@ -29,6 +29,11 @@ const PRIMARY_VIEW_BOOTSTRAP_TIMEOUT_MS = 10_000;
 const TURN_TAB_INITIAL_LOAD_TIMEOUT_MS = 20_000;
 const TURN_TAB_RETRY_LOAD_TIMEOUT_MS = 30_000;
 const MAX_BROWSER_TABS = 10;
+const LOW_RESOURCE_MAX_BROWSER_TABS = 3;
+const LOW_RESOURCE_MAX_RETAINED_TABS = 2;
+const LOW_RESOURCE_WARM_GRACE_MS = 15_000;
+const LOW_RESOURCE_RETAINED_TTL_MS = 10 * 60 * 1000;
+const LOW_RESOURCE_SECONDARY_RETAINED_TTL_MS = 2 * 60 * 1000;
 const MAX_ASSISTANT_RETAINED_TABS = 3;
 const ASSISTANT_CONNECTOR_SUFFIX = ":assistant";
 const MAX_CANCELLED_TURN_TRACES = 256;
@@ -123,6 +128,7 @@ function loadCommittedBrowserSurface(
     let settled = false;
     const cleanup = () => {
       clearTimeout(timeout);
+      contents.off("dom-ready", onReady);
       contents.off("did-stop-loading", onReady);
       contents.off("did-finish-load", onReady);
       contents.off("did-fail-load", onFailed);
@@ -160,10 +166,19 @@ function loadCommittedBrowserSurface(
     };
     const onDestroyed = () => finish(new Error("Browser closed during idle document bootstrap"));
     const timeout = setTimeout(() => {
+      if (allowRedirectAbort && !contents.isDestroyed() && isCommittedUrl(contents.getURL())) {
+        // Trang HTTPS đã commit đúng URL đích; không gọi contents.stop() vì sẽ cắt ngang
+        // quá trình hydrate SPA trên máy yếu và kéo dài thời gian chọn model ở bước sau.
+        finish();
+        return;
+      }
       finish(new Error(`Browser idle document did not commit within ${timeoutMs}ms`));
       if (!contents.isDestroyed()) contents.stop();
     }, timeoutMs);
     timeout.unref?.();
+    if (allowRedirectAbort) {
+      contents.on("dom-ready", onReady);
+    }
     contents.on("did-stop-loading", onReady);
     contents.on("did-finish-load", onReady);
     contents.on("did-fail-load", onFailed);
@@ -202,6 +217,7 @@ class TurnTabManager {
     freshPoolTtlMs,
     prewarmPolicy = null,
     freshPoolEnabled = process.env.CODEX_WEB_GPT_FRESH_POOL !== "0",
+    lowResourceMode = false,
   } = {}) {
     this.host = host;
     this.turnTabs = host.turnTabs instanceof Map ? host.turnTabs : new Map();
@@ -232,9 +248,14 @@ class TurnTabManager {
         readMemorySnapshot: typeof host.readProcessMetrics === "function"
           ? host.readProcessMetrics
           : null,
+        readFreeSystemMemMb: defaultReadFreeSystemMemMb,
       });
+    this.baseFreshPoolEnabled = !standalone && freshPoolEnabled === true;
+    this.lowResourceMode = lowResourceMode === true || host.lowResourceMode === true;
+    this.maxBrowserTabs = this.lowResourceMode ? LOW_RESOURCE_MAX_BROWSER_TABS : MAX_BROWSER_TABS;
+    this.maxRetainedTabs = this.lowResourceMode ? LOW_RESOURCE_MAX_RETAINED_TABS : null;
     this.freshSurfacePool = new FreshSurfacePool({
-      enabled: !standalone && freshPoolEnabled === true,
+      enabled: this.lowResourceMode ? false : this.baseFreshPoolEnabled,
       ttlMs: this.freshPoolTtlMs,
       dispose: surface => {
         if (typeof surface.dispose === "function") {
@@ -321,6 +342,17 @@ class TurnTabManager {
           10,
           MAX_ASSISTANT_RETAINED_TABS,
         );
+    this.baseWarmThrottleGraceMs = this.warmThrottleGraceMs;
+    this.baseRetainedTabTtlMs = this.retainedTabTtlMs;
+    this.baseSecondaryRetainedTabTtlMs = this.secondaryRetainedTabTtlMs;
+    if (this.lowResourceMode) {
+      this.warmThrottleGraceMs = Math.min(this.baseWarmThrottleGraceMs, LOW_RESOURCE_WARM_GRACE_MS);
+      this.retainedTabTtlMs = Math.min(this.baseRetainedTabTtlMs, LOW_RESOURCE_RETAINED_TTL_MS);
+      this.secondaryRetainedTabTtlMs = Math.min(
+        this.baseSecondaryRetainedTabTtlMs,
+        LOW_RESOURCE_SECONDARY_RETAINED_TTL_MS,
+      );
+    }
     this.turnLeaseSweep = null;
     this.resumeListener = null;
     this.prewarmScheduleTimer = null;
@@ -365,6 +397,81 @@ class TurnTabManager {
       closable: true,
       provider: tab.provider || this.host.provider || "m365",
       ...(tab.profileId ? { profileId: tab.profileId } : {}),
+    };
+  }
+
+  effectiveMaxBrowserTabs() {
+    return this.maxBrowserTabs;
+  }
+
+  effectiveProviderMaxSurfaces(providerObj) {
+    const providerMax = Number.isInteger(providerObj?.maxSurfaces) && providerObj.maxSurfaces > 0
+      ? providerObj.maxSurfaces
+      : this.maxBrowserTabs;
+    return Math.min(providerMax, this.maxBrowserTabs);
+  }
+
+  trimRetainedTabs(keepTabId = null) {
+    if (!Number.isInteger(this.maxRetainedTabs) || this.maxRetainedTabs < 1) return 0;
+    const retained = [...this.turnTabs.values()]
+      .filter(tab => tab.status === "ready" && tab.id !== keepTabId)
+      .sort((left, right) => {
+        const leftIsAssistant = isAssistantTab(left);
+        const rightIsAssistant = isAssistantTab(right);
+        if (leftIsAssistant !== rightIsAssistant) return leftIsAssistant ? -1 : 1;
+        const leftHasId = Boolean(left.conversationId);
+        const rightHasId = Boolean(right.conversationId);
+        if (leftHasId !== rightHasId) return leftHasId ? -1 : 1;
+        return (left.lastHeartbeatAt ?? 0) - (right.lastHeartbeatAt ?? 0);
+      });
+    const keepCount = keepTabId && this.turnTabs.get(keepTabId)?.status === "ready" ? 1 : 0;
+    let overflow = retained.length + keepCount - this.maxRetainedTabs;
+    let removed = 0;
+    while (overflow > 0 && retained.length > 0) {
+      const oldest = retained.shift();
+      (this.host.removeTurnTab || this.removeTurnTab).call(this.host, oldest, false);
+      overflow -= 1;
+      removed += 1;
+    }
+    return removed;
+  }
+
+  setLowResourceMode(enabled) {
+    const next = enabled === true;
+    const changed = this.lowResourceMode !== next;
+    this.lowResourceMode = next;
+    this.maxBrowserTabs = next ? LOW_RESOURCE_MAX_BROWSER_TABS : MAX_BROWSER_TABS;
+    this.maxRetainedTabs = next ? LOW_RESOURCE_MAX_RETAINED_TABS : null;
+    this.warmThrottleGraceMs = next
+      ? Math.min(this.baseWarmThrottleGraceMs, LOW_RESOURCE_WARM_GRACE_MS)
+      : this.baseWarmThrottleGraceMs;
+    this.retainedTabTtlMs = next
+      ? Math.min(this.baseRetainedTabTtlMs, LOW_RESOURCE_RETAINED_TTL_MS)
+      : this.baseRetainedTabTtlMs;
+    this.secondaryRetainedTabTtlMs = next
+      ? Math.min(this.baseSecondaryRetainedTabTtlMs, LOW_RESOURCE_SECONDARY_RETAINED_TTL_MS)
+      : this.baseSecondaryRetainedTabTtlMs;
+    this.freshSurfacePool.setEnabled(next ? false : this.baseFreshPoolEnabled);
+    if (next && this.prewarmScheduleTimer) {
+      clearTimeout(this.prewarmScheduleTimer);
+      this.prewarmScheduleTimer = null;
+    }
+    const trimmed = next ? this.trimRetainedTabs() : 0;
+    if (changed || trimmed > 0) {
+      this.host.logger?.info?.("browser.low_resource_mode_updated", {
+        enabled: next,
+        maxTabs: this.maxBrowserTabs,
+        maxRetainedTabs: this.maxRetainedTabs,
+        trimmedRetainedTabs: trimmed,
+      });
+      this.host.publishState?.(this.host.snapshot());
+      this.host.writeDescriptor?.();
+    }
+    return {
+      enabled: next,
+      maxTabs: this.maxBrowserTabs,
+      maxRetainedTabs: this.maxRetainedTabs,
+      trimmedRetainedTabs: trimmed,
     };
   }
 
@@ -480,12 +587,13 @@ class TurnTabManager {
     signal?.throwIfAborted();
     await this._waitAiStudioReopenCooldown(providerId, traceId, signal);
     const evictReclaimable = this.host.evictOldestReclaimableTurnTab || (() => this.evictOldestReclaimableTurnTab());
-    if (this.turnTabs.size >= MAX_BROWSER_TABS && !evictReclaimable.call(this.host)) {
+    const maxTabs = this.effectiveMaxBrowserTabs();
+    if (this.turnTabs.size >= maxTabs && !evictReclaimable.call(this.host)) {
       const providerLabel = this.hasProvider(providerId)
         ? this.resolveProvider(providerId).displayName
         : "Browser";
       throw new Error(
-        `${providerLabel} already has ${MAX_BROWSER_TABS} browser tabs; close one before starting another turn to avoid excessive parallel traffic on the account`,
+        `${providerLabel} already has ${maxTabs} browser tabs; close one before starting another turn to avoid excessive parallel traffic on the account`,
       );
     }
     const providerObj = this.resolveProvider(providerId);
@@ -552,7 +660,7 @@ class TurnTabManager {
     }
     if (freshClaim && !useFreshSurface) freshClaim.surface.dispose();
     // Allocate the ordinal immediately before creating the surface.
-    const ordinal = Array.from({ length: MAX_BROWSER_TABS }, (_unused, index) => index + 1)
+    const ordinal = Array.from({ length: Math.max(MAX_BROWSER_TABS, this.effectiveMaxBrowserTabs()) }, (_unused, index) => index + 1)
       .find(candidate => ![...this.turnTabs.values()].some(tab => tab.ordinal === candidate));
     if (!ordinal) throw new Error("Browser tab allocation is inconsistent");
     const view = useFreshSurface ? freshClaim.surface.view : new WebContentsView({
@@ -561,9 +669,8 @@ class TurnTabManager {
         contextIsolation: true,
         nodeIntegration: false,
         sandbox: true,
-        spellcheck: true,
+        spellcheck: false,
         backgroundThrottling: false,
-        v8CacheOptions: "bypassHeatCheck",
       },
     });
     const labelPrefix = providerObj.id.toUpperCase();
@@ -1107,8 +1214,8 @@ class TurnTabManager {
       || this.scheduler.pendingCount() > 0
       || !identity || !this.hasProvider(identity.providerId)) return null;
     const providerObj = this.resolveProvider(identity.providerId);
-    if (this.occupiedSurfaceCount() >= MAX_BROWSER_TABS
-      || this.occupiedSurfaceCount(providerObj.id) >= providerObj.maxSurfaces) return null;
+    if (this.occupiedSurfaceCount() >= this.effectiveMaxBrowserTabs()
+      || this.occupiedSurfaceCount(providerObj.id) >= this.effectiveProviderMaxSurfaces(providerObj)) return null;
     return this.freshSurfacePool.reserve(identity);
   }
 
@@ -1215,8 +1322,8 @@ class TurnTabManager {
     }
     if (this.hasProvider(identity.providerId)) {
       const targetProvider = this.resolveProvider(identity.providerId);
-      if (this.occupiedSurfaceCount() >= MAX_BROWSER_TABS
-        || this.occupiedSurfaceCount(targetProvider.id) >= targetProvider.maxSurfaces) {
+      if (this.occupiedSurfaceCount() >= this.effectiveMaxBrowserTabs()
+        || this.occupiedSurfaceCount(targetProvider.id) >= this.effectiveProviderMaxSurfaces(targetProvider)) {
         this.reclaimIdleRetainedTabsForPrewarm(2);
       }
     }
@@ -1233,6 +1340,13 @@ class TurnTabManager {
         profileId: identity.profileId,
         reason: policyCheck.reason,
         ...(policyCheck.retryAfterMs !== undefined ? { retryAfterMs: policyCheck.retryAfterMs } : {}),
+        ...(policyCheck.workingSetMb !== undefined ? { workingSetMb: policyCheck.workingSetMb } : {}),
+        ...(policyCheck.rendererWorkingSetMb !== undefined
+          ? { rendererWorkingSetMb: policyCheck.rendererWorkingSetMb }
+          : {}),
+        ...(policyCheck.freeSystemMemMb !== undefined
+          ? { freeSystemMemMb: policyCheck.freeSystemMemMb }
+          : {}),
       });
       this.recordPerformanceTab("fresh_prewarm_skipped", {
         provider: identity.providerId,
@@ -1264,9 +1378,8 @@ class TurnTabManager {
             contextIsolation: true,
             nodeIntegration: false,
             sandbox: true,
-            spellcheck: true,
+            spellcheck: false,
             backgroundThrottling: false,
-            v8CacheOptions: "bypassHeatCheck",
           },
         }),
         configureSession: session => {
@@ -1341,13 +1454,13 @@ class TurnTabManager {
   }
 
   _hasCapacityForNewTab(providerObj) {
-    if (this.occupiedSurfaceCount() >= MAX_BROWSER_TABS && !this._hasReclaimableTab(null)) {
+    if (this.occupiedSurfaceCount() >= this.effectiveMaxBrowserTabs() && !this._hasReclaimableTab(null)) {
       return false;
     }
     const providerTabs = [...this.turnTabs.values()].filter(
       (tab) => (tab.provider || providerObj.id) === providerObj.id,
     );
-    if (this.occupiedSurfaceCount(providerObj.id) < providerObj.maxSurfaces) return true;
+    if (this.occupiedSurfaceCount(providerObj.id) < this.effectiveProviderMaxSurfaces(providerObj)) return true;
     return providerTabs.some((tab) => tab.status === "ready");
   }
 
@@ -1600,13 +1713,13 @@ class TurnTabManager {
       }
 
       // Foreground cold allocation takes priority over incompatible speculation.
-      if (this.occupiedSurfaceCount(providerId) >= providerObj.maxSurfaces) {
+      if (this.occupiedSurfaceCount(providerId) >= this.effectiveProviderMaxSurfaces(providerObj)) {
         this.freshSurfacePool.invalidate(
           identity => identity.providerId === providerId,
           "foreground-provider-capacity",
         );
       }
-      if (this.occupiedSurfaceCount() >= MAX_BROWSER_TABS) {
+      if (this.occupiedSurfaceCount() >= this.effectiveMaxBrowserTabs()) {
         this.freshSurfacePool.invalidate(() => true, "foreground-global-capacity");
       }
 
@@ -1652,8 +1765,9 @@ class TurnTabManager {
       conversationKey,
       tab => this.host.removeTurnTab ? this.host.removeTurnTab(tab, false) : this.removeTurnTab(tab, false),
       this.pendingAllocationCount(providerId) + this.freshSurfacePool.count(providerId),
+      this.effectiveProviderMaxSurfaces(providerObj),
     );
-    if (this.occupiedSurfaceCount() >= MAX_BROWSER_TABS) {
+    if (this.occupiedSurfaceCount() >= this.effectiveMaxBrowserTabs()) {
       const evicted = this.host.evictOldestReclaimableTurnTab
         ? this.host.evictOldestReclaimableTurnTab()
         : this.evictOldestReclaimableTurnTab();
@@ -1864,6 +1978,7 @@ class TurnTabManager {
       if (isAssistantTab(tab)) {
         this.trimAssistantRetainedTabs(tab.id);
       }
+      this.trimRetainedTabs(tab.id);
       if (hideAfterTurn && !this.host.activeTraceId) this.host.hide();
       else this.host.syncViewVisibility?.();
       this.host.publishState?.(this.host.snapshot());
@@ -1908,7 +2023,18 @@ class TurnTabManager {
     this.scheduler.destroy(new Error("Browser host destroyed"));
     if (this.turnLeaseSweep) {
       clearInterval(this.turnLeaseSweep);
-      this.turnLeaseSweep = null;
+      this.baseWarmThrottleGraceMs = this.warmThrottleGraceMs;
+    this.baseRetainedTabTtlMs = this.retainedTabTtlMs;
+    this.baseSecondaryRetainedTabTtlMs = this.secondaryRetainedTabTtlMs;
+    if (this.lowResourceMode) {
+      this.warmThrottleGraceMs = Math.min(this.baseWarmThrottleGraceMs, LOW_RESOURCE_WARM_GRACE_MS);
+      this.retainedTabTtlMs = Math.min(this.baseRetainedTabTtlMs, LOW_RESOURCE_RETAINED_TTL_MS);
+      this.secondaryRetainedTabTtlMs = Math.min(
+        this.baseSecondaryRetainedTabTtlMs,
+        LOW_RESOURCE_SECONDARY_RETAINED_TTL_MS,
+      );
+    }
+    this.turnLeaseSweep = null;
     }
     if (this.resumeListener && powerMonitor && typeof powerMonitor.removeListener === "function") {
       powerMonitor.removeListener("resume", this.resumeListener);
@@ -1983,6 +2109,11 @@ module.exports = {
   IDLE_BROWSER_URL,
   MAX_ASSISTANT_RETAINED_TABS,
   MAX_BROWSER_TABS,
+  LOW_RESOURCE_MAX_BROWSER_TABS,
+  LOW_RESOURCE_MAX_RETAINED_TABS,
+  LOW_RESOURCE_WARM_GRACE_MS,
+  LOW_RESOURCE_RETAINED_TTL_MS,
+  LOW_RESOURCE_SECONDARY_RETAINED_TTL_MS,
   MAX_CANCELLED_TURN_TRACES,
   PRIMARY_VIEW_BOOTSTRAP_TIMEOUT_MS,
   RETAINED_TURN_TAB_TTL_MS,

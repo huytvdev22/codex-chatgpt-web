@@ -634,7 +634,7 @@ export class GeminiCapabilityPicker {
         while (Date.now() < deadline) {
           options.signal?.throwIfAborted();
           if (await isSatisfied()) return;
-          const elapsed = await this.waitBriefly(page, 100);
+          const elapsed = await this.waitBriefly(page, 60);
           if (elapsed < 0) return;
         }
         if (!(await isSatisfied())) {
@@ -1311,7 +1311,11 @@ export class GeminiCapabilityPicker {
 
       // Cập nhật tọa độ chuột về đúng hàng Thinking level trước khi mở hover submenu
       // để tránh đường chuột cũ từ ngoài menu làm Base UI tự đóng submenu.
-      await geminiHumanDriver.moveMouseToLocator(page, thinkingTrigger, { signal });
+      const { position: triggerPos } = await geminiHumanDriver.moveMouseToLocator(
+        page,
+        thinkingTrigger,
+        { signal },
+      );
 
       let { submenu, submenuSelector } = await this.resolveThinkingSubmenu(page, thinkingTrigger);
 
@@ -1322,19 +1326,14 @@ export class GeminiCapabilityPicker {
         if (typeof submenu.waitFor === "function") {
           await submenu.waitFor({ state: "visible", timeout: 300 }).catch(() => {});
         } else {
-          await this.waitBriefly(page, 120);
+          await this.waitBriefly(page, 80);
         }
         ({ submenu, submenuSelector } = await this.resolveThinkingSubmenu(page, thinkingTrigger));
       }
 
       if (!(await submenu.isVisible().catch(() => false))) {
-        const { position: triggerPos } = await geminiHumanDriver.moveMouseToLocator(
-          page,
-          thinkingTrigger,
-          { signal },
-        );
         if (triggerPos) {
-          await geminiHumanDriver.pause(page, 40, 90, signal);
+          await geminiHumanDriver.pause(page, 30, 60, signal);
         }
         await clickWithVerifiedCdpFallback(page, thinkingTrigger, {
           timeoutMs: 1_500,

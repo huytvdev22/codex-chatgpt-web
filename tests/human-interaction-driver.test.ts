@@ -235,8 +235,9 @@ describe("HumanInteractionDriver & Common Browser Stealth Helpers", () => {
 
     await driver.click(fakePage, fakeLocator, { timeoutMs: 2_000 });
 
-    // `balanced` với rng=0.5 -> 7 bước chuột (6 khoảng nghỉ mouseStepDelayMs) + 1 lần preClickPauseMs (~105ms)
-    expect(moves).toBeGreaterThanOrEqual(5);
+    // `balanced` với rng=0.5 -> số bước nằm trong mouseCurveSteps + 1 lần preClickPauseMs
+    expect(moves).toBeGreaterThanOrEqual(HUMAN_INTERACTION_PROFILES.balanced.mouseCurveSteps[0]);
+    expect(moves).toBeLessThanOrEqual(HUMAN_INTERACTION_PROFILES.balanced.mouseCurveSteps[1]);
     expect(waits.length).toBe(moves);
     const preClickWait = waits[waits.length - 1]!;
     expect(preClickWait).toBeGreaterThanOrEqual(HUMAN_INTERACTION_PROFILES.balanced.preClickPauseMs[0]);

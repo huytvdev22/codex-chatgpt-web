@@ -88,8 +88,8 @@ export function isGeminiGenerationRequest(url: string, method: string): boolean 
   );
 }
 const GEMINI_REUSED_COOLDOWN_MAX_ENTRIES = 200;
-const GEMINI_REUSED_SHORT_COOLDOWN_MS: readonly [number, number] = [1_200, 2_000];
-const GEMINI_REUSED_LONG_COOLDOWN_MS: readonly [number, number] = [2_000, 3_200];
+const GEMINI_REUSED_SHORT_COOLDOWN_MS: readonly [number, number] = [600, 1_000];
+const GEMINI_REUSED_LONG_COOLDOWN_MS: readonly [number, number] = [1_000, 1_600];
 const GEMINI_REUSED_LONG_PROMPT_CHARS = 5_000;
 
 /**

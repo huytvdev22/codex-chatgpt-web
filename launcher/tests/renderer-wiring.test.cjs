@@ -833,6 +833,14 @@ test("global audio mute preference wires Settings toggle to Electron AudioMuteCo
   assert.match(electronMain, /audioMuteController\.attach\(\)/);
 });
 
+test("low-resource mode preference wires Settings toggle to BrowserHost.setLowResourceMode", () => {
+  assert.match(appSource, /setPreference\("lowResourceMode", checked\)/);
+  assert.match(ipcRouterSource, /key === "lowResourceMode"/);
+  assert.match(ipcRouterSource, /syncLowResourceMode\?\.\(nextState\.lowResourceMode === true\)/);
+  assert.match(electronMain, /syncLowResourceMode:\s*\(enabled\)\s*=>\s*browserHost\?\.\s*setLowResourceMode\?\.\(enabled\)/);
+  assert.match(electronMain, /lowResourceMode:\s*stateStore\.read\(\)\.lowResourceMode === true/);
+});
+
 test("SetupSurface uses wide master-detail layout, profile grid, delete confirmation dialog, and granular running locks", () => {
   const setupSlice = appSource.slice(
     appSource.indexOf("function SetupSurface("),

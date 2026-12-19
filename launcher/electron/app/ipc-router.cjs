@@ -72,6 +72,7 @@ class IpcRouter {
       getAssistantSupervisor,
       syncFailoverSettings,
       syncAudioMute,
+      syncLowResourceMode,
       launcherProfile,
       isDevProfile,
       coreHome,
@@ -502,6 +503,7 @@ class IpcRouter {
         key === "keepRunningOnClose" ||
         key === "showBrowserDuringTurns" ||
         key === "muteAllAudio" ||
+        key === "lowResourceMode" ||
         key === "autoSwitchProfileOnQuotaLimit" ||
         key === "autoSwitchProfileOnAuthError" ||
         key === "loadBalanceProfiles";
@@ -515,6 +517,8 @@ class IpcRouter {
         syncFailoverSettings?.(nextState);
       } else if (key === "muteAllAudio") {
         syncAudioMute?.(nextState.muteAllAudio === true);
+      } else if (key === "lowResourceMode") {
+        syncLowResourceMode?.(nextState.lowResourceMode === true);
       }
       return nextState;
     });

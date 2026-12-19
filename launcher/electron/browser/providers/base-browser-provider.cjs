@@ -299,9 +299,11 @@ class BaseBrowserProvider {
     return this.ensureStore(profileId).bind(conversationKey, conversationId);
   }
 
-  prepareAllocation(turnTabs, conversationKey, removeTab, pendingCount = 0) {
+  prepareAllocation(turnTabs, conversationKey, removeTab, pendingCount = 0, limitOverride = null) {
     const tabs = [...turnTabs.values()].filter(tab => (tab.provider || this.id) === this.id);
-    const limit = this.maxSurfaces;
+    const limit = Number.isInteger(limitOverride) && limitOverride > 0
+      ? Math.min(this.maxSurfaces, limitOverride)
+      : this.maxSurfaces;
     // Exact retained matches are handled by TurnTabManager.
     // Pending allocations consume capacity just like materialized tabs.
     while (tabs.length + pendingCount >= limit) {

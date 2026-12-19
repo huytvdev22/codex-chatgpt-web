@@ -141,6 +141,69 @@ test("primary browser bootstrap fails closed on navigation, renderer, and timeou
       100,
       { isCommittedUrl: (current) => current === "https://copilot.cloud.microsoft/chat" },
     );
+
+    // HTTPS surface resolve sớm tại dom-ready khi đã commit URL đích (không chờ subresource load)
+    const domReadySurface = new EventEmitter();
+    let domReadyUrl = "https://gemini.google.com/app";
+    const domReadyCalls = [];
+    domReadySurface.isDestroyed = () => false;
+    domReadySurface.getURL = () => domReadyUrl;
+    domReadySurface.stop = () => domReadyCalls.push("stop");
+    domReadySurface.loadURL = () => {
+      queueMicrotask(() => {
+        domReadySurface.emit("dom-ready");
+      });
+      return new Promise(() => {});
+    };
+    await loadCommittedBrowserSurface(
+      domReadySurface,
+      "https://gemini.google.com/app",
+      50,
+      { isCommittedUrl: (current) => current.startsWith("https://gemini.google.com/app") },
+    );
+    assert.deepEqual(domReadyCalls, []);
+    assert.equal(domReadySurface.listenerCount("dom-ready"), 0);
+
+    // dom-ready trên redirect trung gian chưa khớp URL đích thì vẫn tiếp tục chờ
+    const intermediateDomReady = new EventEmitter();
+    let intermediateUrl = "https://accounts.google.com/v3/signin";
+    intermediateDomReady.isDestroyed = () => false;
+    intermediateDomReady.getURL = () => intermediateUrl;
+    intermediateDomReady.stop = () => {};
+    intermediateDomReady.loadURL = () => {
+      queueMicrotask(() => {
+        intermediateDomReady.emit("dom-ready");
+        setTimeout(() => {
+          intermediateUrl = "https://gemini.google.com/app";
+          intermediateDomReady.emit("dom-ready");
+        }, 5);
+      });
+      return new Promise(() => {});
+    };
+    await loadCommittedBrowserSurface(
+      intermediateDomReady,
+      "https://gemini.google.com/app",
+      100,
+      { isCommittedUrl: (current) => current.startsWith("https://gemini.google.com/app") },
+    );
+    assert.equal(intermediateUrl, "https://gemini.google.com/app");
+    assert.equal(intermediateDomReady.listenerCount("dom-ready"), 0);
+
+    // HTTPS surface đã commit URL nhưng quá timeout không gọi contents.stop() và vẫn resolve
+    const slowHydrateSurface = new EventEmitter();
+    const slowHydrateCalls = [];
+    slowHydrateSurface.isDestroyed = () => false;
+    slowHydrateSurface.getURL = () => "https://gemini.google.com/app";
+    slowHydrateSurface.stop = () => slowHydrateCalls.push("stop");
+    slowHydrateSurface.loadURL = () => new Promise(() => {});
+    await loadCommittedBrowserSurface(
+      slowHydrateSurface,
+      "https://gemini.google.com/app",
+      10,
+      { isCommittedUrl: (current) => current.startsWith("https://gemini.google.com/app") },
+    );
+    assert.deepEqual(slowHydrateCalls, []);
+    assert.equal(slowHydrateSurface.listenerCount("dom-ready"), 0);
   } finally {
     clearTimeout(keepTestAlive);
   }
@@ -4694,4 +4757,78 @@ test("completeExternalLogin không tự deadlock 'Browser is busy with Gemini Ch
   assert.equal(setCookies.length, 1);
   assert.equal(gemini2.getActiveProfileId(), "default");
   assert.equal(gemini2.getProfiles().find((p) => p.id === "p2").authenticated, true);
+});
+
+test("TurnTabManager.setLowResourceMode giảm trần tab, cắt ngay retained tab thừa và tắt prewarm", () => {
+  const {
+    TurnTabManager,
+    MAX_BROWSER_TABS,
+    LOW_RESOURCE_MAX_BROWSER_TABS,
+    LOW_RESOURCE_MAX_RETAINED_TABS,
+    LOW_RESOURCE_WARM_GRACE_MS,
+  } = require("../electron/browser/turn-tab-manager.cjs");
+
+  const removedIds = [];
+  const turnTabs = new Map();
+  const makeTab = (id, status, lastHeartbeatAt, conversationId = null) => ({
+    id,
+    status,
+    lastHeartbeatAt,
+    conversationId,
+    provider: "gemini",
+    view: { webContents: { isDestroyed: () => true } },
+  });
+  turnTabs.set("t1", makeTab("t1", "ready", 100, "conv-1"));
+  turnTabs.set("t2", makeTab("t2", "ready", 200, "conv-2"));
+  turnTabs.set("t3", makeTab("t3", "ready", 300, "conv-3"));
+  turnTabs.set("t4", makeTab("t4", "ready", 400, "conv-4"));
+  turnTabs.set("t-run", makeTab("t-run", "running", 500, "conv-5"));
+
+  let publishedSnapshots = 0;
+  const host = {
+    turnTabs,
+    logger: { info() {}, warn() {}, error() {} },
+    removeTurnTab(tab) {
+      removedIds.push(tab.id);
+      turnTabs.delete(tab.id);
+    },
+    publishState() {
+      publishedSnapshots += 1;
+    },
+    snapshot() {
+      return { tabs: [...turnTabs.values()] };
+    },
+    writeDescriptor() {},
+  };
+
+  const manager = new TurnTabManager(host, {
+    standalone: false,
+    freshPoolEnabled: true,
+    lowResourceMode: false,
+  });
+  try {
+    assert.equal(manager.effectiveMaxBrowserTabs(), MAX_BROWSER_TABS);
+    assert.equal(manager.freshSurfacePool.enabled, true);
+
+    const enabledResult = manager.setLowResourceMode(true);
+    assert.equal(enabledResult.enabled, true);
+    assert.equal(enabledResult.maxTabs, LOW_RESOURCE_MAX_BROWSER_TABS);
+    assert.equal(enabledResult.maxRetainedTabs, LOW_RESOURCE_MAX_RETAINED_TABS);
+    assert.equal(enabledResult.trimmedRetainedTabs, 2);
+    assert.deepEqual(removedIds, ["t1", "t2"]);
+    assert.equal(turnTabs.has("t-run"), true);
+    assert.equal(turnTabs.has("t3"), true);
+    assert.equal(turnTabs.has("t4"), true);
+    assert.equal(manager.freshSurfacePool.enabled, false);
+    assert.equal(manager.warmThrottleGraceMs, LOW_RESOURCE_WARM_GRACE_MS);
+    assert.equal(publishedSnapshots, 1);
+
+    const disabledResult = manager.setLowResourceMode(false);
+    assert.equal(disabledResult.enabled, false);
+    assert.equal(disabledResult.maxTabs, MAX_BROWSER_TABS);
+    assert.equal(manager.freshSurfacePool.enabled, true);
+    assert.equal(manager.warmThrottleGraceMs, manager.baseWarmThrottleGraceMs);
+  } finally {
+    manager.destroy();
+  }
 });

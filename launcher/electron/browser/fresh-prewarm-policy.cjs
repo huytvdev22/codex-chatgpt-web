@@ -4,8 +4,9 @@ const os = require("node:os");
 
 const DEFAULT_PREWARM_BACKOFF_BASE_MS = 30_000;
 const DEFAULT_PREWARM_BACKOFF_MAX_MS = 300_000;
-const DEFAULT_MAX_TOTAL_WORKING_SET_MB = 2048;
-const DEFAULT_MAX_RENDERER_WORKING_SET_MB = 1536;
+const DEFAULT_MAX_TOTAL_WORKING_SET_MB = 1280;
+const DEFAULT_MAX_RENDERER_WORKING_SET_MB = 960;
+const DEFAULT_MIN_FREE_SYSTEM_MEM_MB = 1024;
 const GIB = 1024 * 1024 * 1024;
 
 function computeDefaultMemoryBudgets(totalMemBytes = os.totalmem()) {
@@ -13,12 +14,21 @@ function computeDefaultMemoryBudgets(totalMemBytes = os.totalmem()) {
     return { maxTotalWorkingSetMb: 4096, maxRendererWorkingSetMb: 3072 };
   }
   if (Number.isFinite(totalMemBytes) && totalMemBytes >= 8 * GIB) {
-    return { maxTotalWorkingSetMb: 3072, maxRendererWorkingSetMb: 2304 };
+    return { maxTotalWorkingSetMb: 2048, maxRendererWorkingSetMb: 1536 };
   }
   return {
     maxTotalWorkingSetMb: DEFAULT_MAX_TOTAL_WORKING_SET_MB,
     maxRendererWorkingSetMb: DEFAULT_MAX_RENDERER_WORKING_SET_MB,
   };
+}
+
+function defaultReadFreeSystemMemMb(platform = process.platform) {
+  // Trên macOS, os.freemem() không tính purgeable/inactive file cache nên thường rất thấp
+  // dù RAM vẫn dư; chỉ dùng os.freemem() mặc định trên Windows/Linux.
+  if (platform !== "win32" && platform !== "linux") return null;
+  const freeBytes = os.freemem();
+  if (!Number.isFinite(freeBytes) || freeBytes < 0) return null;
+  return Math.round(freeBytes / (1024 * 1024));
 }
 
 function parseMemoryBudgetEnv(name, fallbackMb) {
@@ -49,7 +59,12 @@ class FreshPrewarmPolicy {
       "CODEX_WEB_GPT_FRESH_POOL_MAX_RENDERER_MEMORY_MB",
       computeDefaultMemoryBudgets().maxRendererWorkingSetMb,
     ),
+    minFreeSystemMemMb = parseMemoryBudgetEnv(
+      "CODEX_WEB_GPT_FRESH_POOL_MIN_FREE_MEMORY_MB",
+      DEFAULT_MIN_FREE_SYSTEM_MEM_MB,
+    ),
     readMemorySnapshot = null,
+    readFreeSystemMemMb = null,
     now = Date.now,
   } = {}) {
     if (!Number.isFinite(baseBackoffMs) || baseBackoffMs <= 0) {
@@ -66,7 +81,11 @@ class FreshPrewarmPolicy {
     this.maxRendererWorkingSetMb = Number.isFinite(maxRendererWorkingSetMb) && maxRendererWorkingSetMb > 0
       ? maxRendererWorkingSetMb
       : 0;
+    this.minFreeSystemMemMb = Number.isFinite(minFreeSystemMemMb) && minFreeSystemMemMb > 0
+      ? minFreeSystemMemMb
+      : 0;
     this.readMemorySnapshot = typeof readMemorySnapshot === "function" ? readMemorySnapshot : null;
+    this.readFreeSystemMemMb = typeof readFreeSystemMemMb === "function" ? readFreeSystemMemMb : null;
     this.now = now;
     this.backoffByTarget = new Map();
   }
@@ -81,7 +100,25 @@ class FreshPrewarmPolicy {
     }
   }
 
+  _evaluateSystemFreeMemory() {
+    if (this.minFreeSystemMemMb <= 0 || !this.readFreeSystemMemMb) {
+      return { underPressure: false };
+    }
+    let freeSystemMemMb = null;
+    try {
+      freeSystemMemMb = this.readFreeSystemMemMb();
+    } catch {
+      return { underPressure: false };
+    }
+    if (Number.isFinite(freeSystemMemMb) && freeSystemMemMb >= 0 && freeSystemMemMb < this.minFreeSystemMemMb) {
+      return { underPressure: true, freeSystemMemMb: Math.round(freeSystemMemMb) };
+    }
+    return { underPressure: false };
+  }
+
   _evaluateMemoryPressure() {
+    const sysFree = this._evaluateSystemFreeMemory();
+    if (sysFree.underPressure) return sysFree;
     if (this.maxTotalWorkingSetMb <= 0 && this.maxRendererWorkingSetMb <= 0) {
       return { underPressure: false };
     }
@@ -121,10 +158,13 @@ class FreshPrewarmPolicy {
     if (memory.underPressure) {
       return {
         allowed: false,
-        reason: "memory_pressure",
+        reason: memory.freeSystemMemMb !== undefined ? "system_memory_pressure" : "memory_pressure",
         ...(memory.workingSetMb !== undefined ? { workingSetMb: memory.workingSetMb } : {}),
         ...(memory.rendererWorkingSetMb !== undefined
           ? { rendererWorkingSetMb: memory.rendererWorkingSetMb }
+          : {}),
+        ...(memory.freeSystemMemMb !== undefined
+          ? { freeSystemMemMb: memory.freeSystemMemMb }
           : {}),
       };
     }
@@ -181,8 +221,10 @@ class FreshPrewarmPolicy {
 
 module.exports = {
   computeDefaultMemoryBudgets,
+  defaultReadFreeSystemMemMb,
   DEFAULT_MAX_RENDERER_WORKING_SET_MB,
   DEFAULT_MAX_TOTAL_WORKING_SET_MB,
+  DEFAULT_MIN_FREE_SYSTEM_MEM_MB,
   DEFAULT_PREWARM_BACKOFF_BASE_MS,
   DEFAULT_PREWARM_BACKOFF_MAX_MS,
   FreshPrewarmPolicy,
