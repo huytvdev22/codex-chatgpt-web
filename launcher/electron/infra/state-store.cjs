@@ -101,6 +101,7 @@ function sanitizeProviderProfiles(rawValue) {
         name,
         authenticated,
         ...(!authenticated && item.signedOut === true ? { signedOut: true } : {}),
+        ...(item.disabled === true ? { disabled: true } : {}),
       });
     }
 

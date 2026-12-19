@@ -27,6 +27,7 @@ export interface LauncherDescriptorProfileEntry {
   id: string;
   name: string;
   authenticated: boolean;
+  disabled?: boolean;
 }
 
 export interface LauncherDescriptorProviderProfiles {
@@ -158,6 +159,7 @@ function assertDescriptorShape(value: unknown): LauncherBrowserHostDescriptor {
           id,
           name: typeof item.name === "string" && item.name.trim() ? item.name.trim() : id,
           authenticated: item.authenticated === true,
+          ...(item.disabled === true ? { disabled: true } : {}),
         });
       }
       if (profiles.length > 0) {

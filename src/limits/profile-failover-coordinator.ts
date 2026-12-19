@@ -244,11 +244,11 @@ export class ProfileFailoverCoordinator {
     );
     const profileAuthById = new Map<string, boolean>();
     for (const entry of group.profiles) {
-      profileAuthById.set(entry.id, entry.authenticated === true);
+      profileAuthById.set(entry.id, entry.authenticated === true && entry.disabled !== true);
     }
 
     const authenticatedProfiles = group.profiles.filter(
-      (entry) => entry.authenticated === true,
+      (entry) => entry.authenticated === true && entry.disabled !== true,
     );
     const authenticatedProfileIds = authenticatedProfiles.map((entry) => entry.id);
     const eligibleProfileIds = this.filterProfilesSupportingModel(
@@ -462,13 +462,13 @@ export class ProfileFailoverCoordinator {
 
     const profileAuthById = new Map<string, boolean>();
     for (const item of group?.profiles ?? []) {
-      profileAuthById.set(item.id, item.authenticated === true);
+      profileAuthById.set(item.id, item.authenticated === true && item.disabled !== true);
     }
     const eligibleProfileIds = this.filterProfilesSupportingModel(
       params.providerId,
       params.modelId,
       (group?.profiles ?? [])
-        .filter((item) => item.authenticated === true)
+        .filter((item) => item.authenticated === true && item.disabled !== true)
         .map((item) => item.id),
     );
     const attempted = new Set(params.attemptedProfileIds);
@@ -560,13 +560,13 @@ export class ProfileFailoverCoordinator {
 
     const profileAuthById = new Map<string, boolean>();
     for (const item of group?.profiles ?? []) {
-      profileAuthById.set(item.id, item.authenticated === true);
+      profileAuthById.set(item.id, item.authenticated === true && item.disabled !== true);
     }
     const eligibleProfileIds = this.filterProfilesSupportingModel(
       params.providerId,
       params.modelId,
       (group?.profiles ?? [])
-        .filter((item) => item.authenticated === true)
+        .filter((item) => item.authenticated === true && item.disabled !== true)
         .map((item) => item.id),
     );
     const attempted = new Set(params.attemptedProfileIds);
@@ -626,13 +626,13 @@ export class ProfileFailoverCoordinator {
     }
     const profileAuthById = new Map<string, boolean>();
     for (const entry of group.profiles) {
-      profileAuthById.set(entry.id, entry.authenticated === true);
+      profileAuthById.set(entry.id, entry.authenticated === true && entry.disabled !== true);
     }
     const eligibleProfileIds = this.filterProfilesSupportingModel(
       params.providerId,
       params.modelId,
       group.profiles
-        .filter((entry) => entry.authenticated === true)
+        .filter((entry) => entry.authenticated === true && entry.disabled !== true)
         .map((entry) => entry.id),
     );
     if (eligibleProfileIds.length <= 1) {

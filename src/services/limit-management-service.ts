@@ -176,6 +176,7 @@ export class LimitManagementService {
         if (group && Array.isArray(group.profiles) && group.profiles.length > 0) {
           const activeId = group.activeProfileId || "default";
           for (const item of group.profiles) {
+            if (item.disabled === true) continue;
             results.push({
               providerId,
               profileId: item.id,

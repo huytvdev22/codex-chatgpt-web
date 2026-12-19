@@ -23,6 +23,8 @@ const {
 } = require("./browser/browser-host.cjs");
 const { sanitizeChromeUserAgent } = require("./browser/providers/base-browser-provider.cjs");
 const { ExternalChromeLoginService } = require("./browser/external-chrome-login-service.cjs");
+const { PartitionStorageService } = require("./browser/partition-storage-service.cjs");
+const { ProfileBundleService } = require("./browser/profile-bundle-service.cjs");
 const { ExternalAuthRefreshScheduler } = require("./browser/external-auth-refresh-scheduler.cjs");
 const { BrowserControlServer } = require("./browser/control-server.cjs");
 const { AudioMuteController } = require("./app/audio-mute-controller.cjs");
@@ -408,6 +410,14 @@ function configureAutomationSignalsPolicy(commandLine) {
   appendCommaSeparatedSwitch(commandLine, "disable-blink-features", "AutomationControlled");
 }
 
+function configureDiskCachePolicy(commandLine) {
+  // Giới hạn kích thước HTTP/media cache cho từng Electron persist: partition
+  // (mặc định Chromium không kìm chặt khiến 20+ profile phình >15GB cache).
+  if (!commandLine) return;
+  commandLine.appendSwitch("disk-cache-size", String(64 * 1024 * 1024));
+  commandLine.appendSwitch("media-cache-size", String(16 * 1024 * 1024));
+}
+
 async function start() {
   const gotLock = app.requestSingleInstanceLock();
   if (!gotLock) {
@@ -429,6 +439,7 @@ async function start() {
   app.commandLine.removeSwitch("disable-renderer-backgrounding");
   configureWindowsOcclusionPolicy(app.commandLine);
   configureAutomationSignalsPolicy(app.commandLine);
+  configureDiskCachePolicy(app.commandLine);
   app.commandLine.appendSwitch("disable-component-update");
   app.commandLine.appendSwitch("remote-debugging-address", "127.0.0.1");
   app.commandLine.appendSwitch("remote-debugging-port", String(cdpPort));
@@ -652,7 +663,7 @@ async function start() {
           const list = Array.isArray(group?.profiles) ? group.profiles : [];
           for (const profile of list) {
             if (quitting) return;
-            if (profile?.authenticated !== true || !profile?.id) continue;
+            if (profile?.authenticated !== true || profile?.disabled === true || !profile?.id) continue;
             if (modelsStore.hasProfileDiscoveryCache(runtimeProviderId, profile.id)) continue;
             try {
               const outcome = await modelsStore.refreshModels(runtimeProviderId, profile.id);
@@ -711,6 +722,7 @@ async function start() {
     getBrowserHost: () => browserHost,
     getRuntimeHost: () => runtimeHost,
     getUpdateController: () => updateController,
+    profileBundleService: new ProfileBundleService({ logger }),
     getLastOperation: () => lastOperation,
     isSmokePassedThisSession: () => smokePassedThisSession,
     markSmokePassedThisSession: () => { smokePassedThisSession = true; },
@@ -832,6 +844,10 @@ async function start() {
       browserHost?.setState?.({ status: "error", message, loading: false });
     },
   });
+  const partitionStorage = new PartitionStorageService({
+    userDataDir: launcherUserData,
+    logger,
+  });
   browserHost = new BrowserHost({
     window: mainWindow,
     performanceStore,
@@ -852,6 +868,7 @@ async function start() {
     providerRegistry,
     providerProfiles: stateStore.read().providerProfiles,
     externalChromeLogin,
+    partitionStorage,
     onProviderProfilesChanged: (providerId, group) => {
       const current = stateStore.read();
       const next = stateStore.update({

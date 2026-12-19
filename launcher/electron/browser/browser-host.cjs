@@ -450,6 +450,7 @@ class BrowserHost {
     onProviderProfilesChanged = null,
     onProfileAuthenticated = null,
     externalChromeLogin = null,
+    partitionStorage = null,
     backgroundWorkerHost = null,
     performanceStore = null,
     readProcessMetrics = null,
@@ -470,6 +471,7 @@ class BrowserHost {
     this.silentRefreshLastAttemptAt = new Map();
     this.externalProfileLastRefreshedAt = new Map();
     this.externalChromeLogin = externalChromeLogin;
+    this.partitionStorage = partitionStorage;
     if (profile !== "production" && profile !== "development") {
       throw new Error("Browser host profile is invalid");
     }
@@ -853,6 +855,54 @@ class BrowserHost {
     return { snapshot: snap, profile };
   }
 
+  async setProviderProfileDisabled(providerId, profileId, disabled) {
+    const providerObj = resolveProfileProviderForHost(this, providerId);
+    const normalizedId = typeof profileId === "string" ? profileId.trim().toLowerCase() : "";
+    const shouldDisable = disabled === true;
+    if (shouldDisable) {
+      if (isProfileTurnRunningOnHost(this, providerObj.id, normalizedId)) {
+        throw new Error(
+          `Cannot pause profile "${normalizedId}" for ${providerObj.displayName} while a Codex turn is running on it`,
+        );
+      }
+      const activeExternal = this.externalChromeLogin?.getState?.();
+      if (activeExternal?.active
+        && activeExternal.providerId === providerObj.id
+        && (activeExternal.profileId || "default") === normalizedId) {
+        throw new Error("Finish or cancel the active Chrome sign-in session for this profile first");
+      }
+    }
+    const profile = providerObj.setProfileDisabled(normalizedId, shouldDisable);
+    if (shouldDisable) {
+      this.turnTabManager?.freshSurfacePool?.invalidate(
+        identity => identity.providerId === providerObj.id
+          && (identity.profileId || "default") === normalizedId,
+        "profile-paused",
+      );
+      this.turnTabManager?.freshPrewarmPolicy?.reset(
+        identity => identity.providerId === providerObj.id
+          && (identity.profileId || "default") === normalizedId,
+      );
+      // Nếu tạm tắt đúng profile đang active và provider không có turn chạy thì chuyển sang profile enabled đầu tiên còn lại.
+      if (normalizedId === providerObj.getActiveProfileId()
+        && !isProfileTurnRunningOnHost(this, providerObj.id)) {
+        const nextEnabled = (providerObj.getProfiles?.() || []).find(
+          entry => entry.id !== normalizedId && entry.disabled !== true,
+        );
+        if (nextEnabled) {
+          await this.switchProviderProfile(providerObj.id, nextEnabled.id);
+        }
+      }
+    } else if (profile.authenticated === true) {
+      this.onProfileAuthenticated?.(providerObj.id, normalizedId);
+    }
+    this._persistProviderProfiles(providerObj);
+    this.writeDescriptor();
+    const snap = this.snapshot();
+    this.publishState?.(snap);
+    return { snapshot: snap, profile };
+  }
+
   async deleteProviderProfile(providerId, profileId) {
     const providerObj = resolveProfileProviderForHost(this, providerId);
     const normalizedId = typeof profileId === "string" ? profileId.trim().toLowerCase() : "";
@@ -894,8 +944,17 @@ class BrowserHost {
     if (removed.storePath) {
       try { fs.rmSync(removed.storePath, { force: true }); } catch {}
     }
-    if (removed.partition && session && typeof session.fromPartition === "function") {
-      await session.fromPartition(removed.partition)?.clearStorageData?.().catch(() => {});
+    if (removed.partition) {
+      const removedSession = session && typeof session.fromPartition === "function"
+        ? session.fromPartition(removed.partition)
+        : null;
+      if (this.partitionStorage?.purgeDeletedPartition) {
+        await this.partitionStorage.purgeDeletedPartition(removed.partition, removedSession);
+      } else if (removedSession) {
+        await removedSession.clearStorageData?.().catch(() => {});
+        await removedSession.clearCache?.().catch(() => {});
+        await removedSession.clearCodeCaches?.({}).catch(() => {});
+      }
     }
     await this.externalChromeLogin?.deleteProfile?.(providerObj.id, normalizedId);
     this._persistProviderProfiles(providerObj);
@@ -903,6 +962,260 @@ class BrowserHost {
     const snap = this.snapshot();
     this.publishState?.(snap);
     return snap;
+  }
+
+  isProfileTurnRunning(providerId, profileId = null) {
+    return isProfileTurnRunningOnHost(this, providerId, profileId);
+  }
+
+  listAllActivePartitions() {
+    const partitions = new Set();
+    const providers = this.providerRegistry?.list?.() || [];
+    for (const providerObj of providers) {
+      if (providerObj.isProfileSupported?.()) {
+        for (const profile of providerObj.getProfiles?.() || []) {
+          const part = providerObj.partitionForProfile?.(profile.id);
+          if (part) partitions.add(part);
+        }
+      } else {
+        const part = providerObj.partition || providerObj.basePartition;
+        if (part) partitions.add(part);
+      }
+    }
+    if (this.partition) partitions.add(this.partition);
+    return [...partitions];
+  }
+
+  _resolvePartitionSession(partition) {
+    if (!partition) return null;
+    if (typeof this._resolveSessionForPartition === "function") {
+      return this._resolveSessionForPartition(partition);
+    }
+    if (session && typeof session.fromPartition === "function") {
+      return session.fromPartition(partition);
+    }
+    return null;
+  }
+
+  getStorageReport() {
+    if (!this.partitionStorage) {
+      throw new Error("Partition storage service is unavailable");
+    }
+    return this.partitionStorage.getStorageReport(this.listAllActivePartitions());
+  }
+
+  async clearPartitionCaches() {
+    if (!this.partitionStorage) {
+      throw new Error("Partition storage service is unavailable");
+    }
+    if (hasAnyRunningTurnOnHost(this)) {
+      throw new Error("Cannot clear browser caches while a Codex turn is running");
+    }
+    return await this.partitionStorage.clearCaches(
+      this.listAllActivePartitions(),
+      (partition) => this._resolvePartitionSession(partition),
+    );
+  }
+
+  removeOrphanPartitions() {
+    if (!this.partitionStorage) {
+      throw new Error("Partition storage service is unavailable");
+    }
+    return this.partitionStorage.removeOrphanPartitions(this.listAllActivePartitions());
+  }
+
+  async exportProfileSessionData(providerId, profileId = "default") {
+    const providerObj = resolveProviderFromHost(this, providerId);
+    const cleanProfileId = typeof profileId === "string" && profileId.trim()
+      ? profileId.trim().toLowerCase()
+      : "default";
+    const partition = providerObj.isProfileSupported?.()
+      ? providerObj.partitionForProfile(cleanProfileId)
+      : providerObj.partition;
+    const browserSession = this._resolvePartitionSession(partition);
+    let cookies = [];
+    if (browserSession?.cookies && typeof browserSession.cookies.get === "function") {
+      try {
+        cookies = await browserSession.cookies.get({});
+      } catch (error) {
+        this.logger?.warn?.("browser.profile_export_cookies_failed", {
+          providerId: providerObj.id,
+          profileId: cleanProfileId,
+          message: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
+
+    let localStorage = [];
+    const activeProfileId = providerObj.isProfileSupported?.()
+      ? (providerObj.getActiveProfileId?.() || "default")
+      : "default";
+    const contents = this.view?.webContents;
+    if (this.provider === providerObj.id
+      && activeProfileId === cleanProfileId
+      && contents
+      && !contents.isDestroyed()
+      && typeof contents.executeJavaScript === "function") {
+      try {
+        const currentUrl = typeof contents.getURL === "function" ? contents.getURL() : "";
+        if (currentUrl && providerObj.origin && new URL(currentUrl).origin === providerObj.origin) {
+          const entries = await contents.executeJavaScript(`(() => {
+            const items = [];
+            for (let i = 0; i < localStorage.length; i += 1) {
+              const name = localStorage.key(i);
+              if (typeof name === "string") {
+                const value = localStorage.getItem(name);
+                if (typeof value === "string") items.push({ name, value });
+              }
+            }
+            return items;
+          })()`, true);
+          if (Array.isArray(entries)) localStorage = entries;
+        }
+      } catch {}
+    }
+
+    return {
+      origin: providerObj.origin || null,
+      cookies: Array.isArray(cookies) ? cookies : [],
+      localStorage,
+    };
+  }
+
+  async applyImportedProfile({
+    providerId,
+    profileId = "default",
+    name = "",
+    disabled = false,
+    cookies = null,
+    localStorage = null,
+    origin = null,
+  }) {
+    const providerObj = resolveProviderFromHost(this, providerId);
+    const supportsProfiles = Boolean(providerObj.isProfileSupported?.());
+    const cleanProfileId = supportsProfiles
+      ? (typeof profileId === "string" && profileId.trim() ? profileId.trim().toLowerCase() : "default")
+      : "default";
+
+    if (isProfileTurnRunningOnHost(this, providerObj.id, cleanProfileId)) {
+      throw new Error(
+        `Cannot import profile "${cleanProfileId}" for ${providerObj.displayName} while a Codex turn is running on it`,
+      );
+    }
+
+    let action = "updated";
+    if (supportsProfiles) {
+      const existingList = providerObj.getProfiles?.() || [];
+      const existing = existingList.find(item => item.id === cleanProfileId);
+      if (!existing) {
+        const nextProfiles = [
+          ...existingList,
+          {
+            id: cleanProfileId,
+            name: (typeof name === "string" && name.trim() ? name.trim().slice(0, 40) : cleanProfileId),
+            authenticated: false,
+            ...(disabled === true ? { disabled: true } : {}),
+          },
+        ];
+        providerObj.configureProfiles({
+          activeProfileId: providerObj.getActiveProfileId?.() || "default",
+          profiles: nextProfiles,
+        });
+        action = "created";
+      } else {
+        if (cleanProfileId !== "default" && typeof name === "string" && name.trim() && existing.name !== name.trim().slice(0, 40)) {
+          providerObj.renameProfile?.(cleanProfileId, name.trim().slice(0, 40));
+        }
+        providerObj.setProfileDisabled?.(cleanProfileId, disabled === true);
+      }
+      this._persistProviderProfiles?.(providerObj);
+    }
+
+    let cookiesImported = 0;
+    let hasAuth = false;
+    if (Array.isArray(cookies) && cookies.length > 0) {
+      const partition = supportsProfiles
+        ? providerObj.partitionForProfile(cleanProfileId)
+        : providerObj.partition;
+      const targetSession = this._resolvePartitionSession(partition);
+      if (!targetSession?.cookies || typeof targetSession.cookies.set !== "function") {
+        throw new Error(`Embedded browser session is unavailable for ${providerObj.displayName} (${cleanProfileId})`);
+      }
+      cookiesImported = await importExternalCookiesIntoSession(
+        targetSession,
+        cookies,
+        this.logger,
+        { clearLocalStorage: false },
+      );
+      const checkedAuth = typeof providerObj.hasAuthCookies === "function"
+        ? await providerObj.hasAuthCookies(targetSession)
+        : null;
+      if (checkedAuth === null || checkedAuth === undefined) {
+        hasAuth = typeof providerObj.hasExternalAuthSessionCookies === "function"
+          ? providerObj.hasExternalAuthSessionCookies(cookies)
+          : cookiesImported > 0;
+      } else {
+        hasAuth = checkedAuth === true;
+      }
+
+      if (hasAuth && cookiesImported > 0) {
+        const profileKey = `${providerObj.id}::${cleanProfileId}`;
+        this.explicitlySignedOutProfiles?.delete(profileKey);
+        this.externalProfileLastRefreshedAt ||= new Map();
+        this.externalProfileLastRefreshedAt.set(profileKey, Date.now());
+        if (supportsProfiles) {
+          providerObj.updateProfileAuthentication?.(cleanProfileId, true);
+        }
+        this.turnTabManager?.freshSurfacePool?.invalidate(
+          identity => identity.providerId === providerObj.id
+            && (identity.profileId || "default") === cleanProfileId,
+          "profile-bundle-import",
+        );
+        this.turnTabManager?.freshPrewarmPolicy?.reset(
+          identity => identity.providerId === providerObj.id
+            && (identity.profileId || "default") === cleanProfileId,
+        );
+        this.authenticatedByProvider ||= {};
+        const activeProfileId = supportsProfiles ? (providerObj.getActiveProfileId?.() || "default") : "default";
+        if (!supportsProfiles || activeProfileId === cleanProfileId) {
+          this.authenticatedByProvider[providerObj.id] = true;
+        }
+        this._persistProviderProfiles?.(providerObj);
+        this.onProfileAuthenticated?.(providerObj.id, cleanProfileId);
+      }
+
+      if (Array.isArray(localStorage) && localStorage.length > 0) {
+        const activeProfileId = supportsProfiles ? (providerObj.getActiveProfileId?.() || "default") : "default";
+        const contents = this.view?.webContents;
+        const targetOrigin = origin || providerObj.origin;
+        if (this.provider === providerObj.id
+          && activeProfileId === cleanProfileId
+          && targetOrigin
+          && contents
+          && !contents.isDestroyed()
+          && typeof contents.executeJavaScript === "function") {
+          try {
+            const currentUrl = typeof contents.getURL === "function" ? contents.getURL() : "";
+            if (currentUrl && new URL(currentUrl).origin === targetOrigin) {
+              await contents.executeJavaScript(`(() => {
+                if (location.origin !== ${JSON.stringify(targetOrigin)}) return false;
+                for (const entry of ${JSON.stringify(localStorage)}) {
+                  if (entry && typeof entry.name === "string" && typeof entry.value === "string") {
+                    localStorage.setItem(entry.name, entry.value);
+                  }
+                }
+                return true;
+              })()`, true).catch(() => {});
+            }
+          } catch {}
+        }
+      }
+    }
+
+    this.writeDescriptor?.();
+    const snap = this.snapshot?.();
+    if (snap) this.publishState?.(snap);
+    return { action, cookiesImported, hasAuth };
   }
 
   async ready() {

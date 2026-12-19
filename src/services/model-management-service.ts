@@ -54,7 +54,13 @@ export class ModelManagementService {
       descriptor.providerProfiles[providerId];
     if (!group || !Array.isArray(group.profiles)) return [];
     return group.profiles
-      .filter((profile) => profile.authenticated === true && typeof profile.id === "string" && profile.id.trim())
+      .filter(
+        (profile) =>
+          profile.authenticated === true &&
+          profile.disabled !== true &&
+          typeof profile.id === "string" &&
+          profile.id.trim(),
+      )
       .map((profile) => profile.id.trim().toLowerCase());
   }
 

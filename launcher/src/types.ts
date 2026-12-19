@@ -605,6 +605,7 @@ export interface BrowserProfileInfo {
   id: string;
   name: string;
   authenticated: boolean;
+  disabled?: boolean;
 }
 
 export interface ProviderProfilesGroup {
@@ -822,9 +823,14 @@ export interface AssistantMcpServerEntry {
   description: string;
   enabled: boolean;
   preset: boolean;
+  transport?: "stdio" | "http";
   command: string;
   args: string[];
   env?: Record<string, string>;
+  url?: string;
+  bearerTokenEnvVar?: string;
+  httpHeaders?: Record<string, string>;
+  envHttpHeaders?: Record<string, string>;
 }
 
 export interface AssistantPublicSettings {
@@ -1025,6 +1031,95 @@ export interface AssistantAuditEntry {
   createdAt: string;
 }
 
+export interface OrphanPartitionInfo {
+  name: string;
+  sizeBytes: number;
+}
+
+export interface StorageReport {
+  partitionsRoot: string;
+  totalPartitionsBytes: number;
+  totalCacheBytes: number;
+  activePartitionsCount: number;
+  orphanPartitions: OrphanPartitionInfo[];
+  orphanBytes: number;
+  chromeLoginProfilesBytes: number;
+}
+
+export interface ClearPartitionCachesResult {
+  clearedPartitions: number;
+  beforeBytes: number;
+  afterBytes: number;
+  freedBytes: number;
+  report: StorageReport;
+}
+
+export interface RemoveOrphanPartitionsResult {
+  removed: OrphanPartitionInfo[];
+  failed: Array<{ name: string; error: string }>;
+  freedBytes: number;
+  report: StorageReport;
+}
+
+export interface ProfileBundleExportOptions {
+  includeSessions: boolean;
+  includePreferences?: boolean;
+  passphrase?: string;
+  selectedProfiles?: Array<{ providerId: string; profileId: string }> | null;
+}
+
+export type ProfileBundleExportResult =
+  | { canceled: true }
+  | {
+    canceled: false;
+    filePath: string;
+    fileSizeBytes: number;
+    encrypted: boolean;
+    includesSessions: boolean;
+    providerCount: number;
+    profileCount: number;
+    cookieCount: number;
+    providers: Record<string, number>;
+  };
+
+export interface ProfileBundleInspection {
+  filePath: string;
+  fileSizeBytes: number;
+  format: string;
+  version: number;
+  encrypted: boolean;
+  includesSessions: boolean;
+  exportedAt: string | null;
+  sourcePlatform: string | null;
+  providerCount: number;
+  profileCount: number;
+  providers: Record<string, number>;
+}
+
+export type ProfileBundlePickResult =
+  | { canceled: true }
+  | { canceled: false; bundle: ProfileBundleInspection };
+
+export interface ProfileBundleImportItem {
+  providerId: string;
+  profileId: string;
+  name: string;
+  action: string;
+  cookiesImported: number;
+  hasAuth: boolean;
+  status: "ok" | "no_auth_cookies" | "config_only" | "skipped" | "error";
+  needsChromeRefresh?: boolean;
+  error?: string;
+}
+
+export interface ProfileBundleImportResult {
+  mode: "merge" | "replace";
+  includesSessions: boolean;
+  appliedPreferences: boolean;
+  results: ProfileBundleImportItem[];
+  snapshot: BrowserState | null;
+}
+
 export interface LauncherApi {
   snapshot(): Promise<LauncherSnapshot>;
   setLanguage(language: Language): Promise<LauncherState>;
@@ -1052,7 +1147,24 @@ export interface LauncherApi {
     profileId: string,
     name: string,
   ): Promise<{ snapshot: BrowserState; profile: BrowserProfileInfo }>;
+  setProviderProfileDisabled(
+    providerId: string,
+    profileId: string,
+    disabled: boolean,
+  ): Promise<{ snapshot: BrowserState; profile: BrowserProfileInfo }>;
   deleteProviderProfile(providerId: string, profileId: string): Promise<BrowserState>;
+  getStorageReport(): Promise<StorageReport>;
+  clearPartitionCaches(): Promise<ClearPartitionCachesResult>;
+  removeOrphanPartitions(): Promise<RemoveOrphanPartitionsResult>;
+  exportProfilesBundle(options: ProfileBundleExportOptions): Promise<ProfileBundleExportResult>;
+  pickProfilesBundleImport(): Promise<ProfileBundlePickResult>;
+  importProfilesBundle(options: {
+    filePath: string;
+    passphrase?: string;
+    mode?: "merge" | "replace";
+    importSessions?: boolean;
+    importPreferences?: boolean;
+  }): Promise<ProfileBundleImportResult>;
   openLogin(providerId?: string, profileId?: string): Promise<BrowserState>;
   startExternalLogin(providerId?: string, profileId?: string): Promise<BrowserState>;
   completeExternalLogin(): Promise<BrowserState>;
