@@ -4,6 +4,9 @@ import type { NormalizedCodexRequest, NormalizedTool } from "../normalization/ca
 import type { McpToolDeltaOptions } from "../prompt/mcp-tool-catalog-renderer";
 import { GUARD_TTL_MS } from "./turn-guard";
 
+export const BRIDGE_REFRESH_TURN_INTERVAL = 8;
+export const BRIDGE_REFRESH_CONTEXT_GROWTH_TOKENS = 20_000;
+
 export interface PendingSchemaErrorState {
   toolName: string;
   code: string;
@@ -33,7 +36,22 @@ export interface WebPromptSessionSnapshot {
   pendingSchemaError?: PendingSchemaErrorState;
   sessionContextTokens?: number;
   activeTaskUsage?: TaskUsageAccumulator;
+  turnsSinceBridgeRefresh?: number;
+  contextTokensAtLastBridgeRefresh?: number;
+  lastTurnDroppedEnvelope?: boolean;
+  lastTurnHadFormatError?: boolean;
   updatedAt: number;
+}
+
+export interface BridgeCommitState {
+  /** Lượt này có sử dụng tool (có trailingToolResults hoặc model vừa xuất tool_calls hợp lệ). */
+  usedTools?: boolean;
+  /** Model trả final_answer nhưng bỏ qua `<webResponse>` envelope. */
+  droppedEnvelope?: boolean;
+  /** Lượt này phải retry do lỗi format/protocol. */
+  hadFormatError?: boolean;
+  /** Lượt này vừa gửi Capability Refresh Card. */
+  bridgeRefreshed?: boolean;
 }
 
 export interface PromptTurnDirectives {
@@ -43,6 +61,7 @@ export interface PromptTurnDirectives {
   includeWorkspaceMemoryHint: boolean;
   includeAvailableSkills: boolean;
   includeSelectedSkills: boolean;
+  includeBridgeRefresh: boolean;
   toolDelta?: McpToolDeltaOptions;
 }
 
@@ -144,6 +163,7 @@ export class WebPromptSessionStore {
         includeWorkspaceMemoryHint: isNewConversation && hasWorkspaceMemory,
         includeAvailableSkills: isNewConversation && hasAvailableSkills,
         includeSelectedSkills: hasSelectedSkills && (isNewConversation || !hasToolResults),
+        includeBridgeRefresh: false,
         toolDelta: undefined,
       };
     }
@@ -157,6 +177,7 @@ export class WebPromptSessionStore {
         includeWorkspaceMemoryHint: hasWorkspaceMemory,
         includeAvailableSkills: hasAvailableSkills,
         includeSelectedSkills: hasSelectedSkills,
+        includeBridgeRefresh: false,
         toolDelta: undefined,
       };
     }
@@ -165,7 +186,7 @@ export class WebPromptSessionStore {
     const snapshot = this.sessions.get(sessionKey);
     if (!snapshot) {
       // Sau khi restart process trên một phiên đã tồn tại: không lặp lại full tool catalog,
-      // giữ user instruction 1 lần để thiết lập lại digest cho các turn nối tiếp.
+      // nhưng kèm thẻ Refresh Card ngắn ở lượt chat chữ để tránh model quên cầu nối.
       return {
         includeEnvironment: !hasToolResults,
         includeUserInstruction: true,
@@ -173,6 +194,7 @@ export class WebPromptSessionStore {
         includeWorkspaceMemoryHint: hasWorkspaceMemory && !hasToolResults,
         includeAvailableSkills: hasAvailableSkills && !hasToolResults,
         includeSelectedSkills: hasSelectedSkills && !hasToolResults,
+        includeBridgeRefresh: !hasToolResults,
         toolDelta: undefined,
       };
     }
@@ -250,6 +272,19 @@ export class WebPromptSessionStore {
       removedDeferredNamespaces.length > 0 ||
       pendingErr !== undefined;
 
+    const hasContextGrowthTrigger =
+      snapshot.sessionContextTokens !== undefined &&
+      snapshot.sessionContextTokens - (snapshot.contextTokensAtLastBridgeRefresh ?? 0) >=
+        BRIDGE_REFRESH_CONTEXT_GROWTH_TOKENS;
+    const hasTurnIntervalTrigger =
+      (snapshot.turnsSinceBridgeRefresh ?? 0) + 1 >= BRIDGE_REFRESH_TURN_INTERVAL;
+    const includeBridgeRefresh =
+      !hasToolResults &&
+      (hasTurnIntervalTrigger ||
+        hasContextGrowthTrigger ||
+        snapshot.lastTurnDroppedEnvelope === true ||
+        snapshot.lastTurnHadFormatError === true);
+
     return {
       includeEnvironment,
       includeUserInstruction,
@@ -257,6 +292,7 @@ export class WebPromptSessionStore {
       includeWorkspaceMemoryHint,
       includeAvailableSkills,
       includeSelectedSkills,
+      includeBridgeRefresh,
       toolDelta: hasDelta
         ? {
             currentTools: visibleTools,
@@ -290,6 +326,7 @@ export class WebPromptSessionStore {
       sessionContextTokens?: number;
       activeTaskUsage?: TaskUsageAccumulator;
     },
+    bridgeState?: BridgeCommitState,
   ): void {
     if (!sessionKey) return;
     this.pruneExpired();
@@ -306,6 +343,21 @@ export class WebPromptSessionStore {
     for (const name of describedNames) {
       if (name) describedTools.add(name);
     }
+
+    const nextSessionContextTokens =
+      usageSnapshot?.sessionContextTokens !== undefined
+        ? usageSnapshot.sessionContextTokens
+        : existing?.sessionContextTokens;
+    const usedTools =
+      bridgeState?.usedTools === true || normalized.trailingToolResults.length > 0;
+    const shouldResetBridgeCounter =
+      usedTools || bridgeState?.bridgeRefreshed === true || !existing;
+    const nextTurnsSinceBridgeRefresh = shouldResetBridgeCounter
+      ? 0
+      : (existing?.turnsSinceBridgeRefresh ?? 0) + 1;
+    const nextContextTokensAtLastBridgeRefresh = shouldResetBridgeCounter
+      ? (nextSessionContextTokens ?? 0)
+      : (existing?.contextTokensAtLastBridgeRefresh ?? nextSessionContextTokens ?? 0);
 
     this.sessions.set(sessionKey, {
       announcedToolDigests,
@@ -340,14 +392,15 @@ export class WebPromptSessionStore {
           : existing?.lastSelectedSkillsDigest,
       lastCollaborationMode: normalized.collaborationMode,
       pendingSchemaError: undefined,
-      sessionContextTokens:
-        usageSnapshot?.sessionContextTokens !== undefined
-          ? usageSnapshot.sessionContextTokens
-          : existing?.sessionContextTokens,
+      sessionContextTokens: nextSessionContextTokens,
       activeTaskUsage:
         usageSnapshot?.activeTaskUsage !== undefined
           ? usageSnapshot.activeTaskUsage
           : existing?.activeTaskUsage,
+      turnsSinceBridgeRefresh: nextTurnsSinceBridgeRefresh,
+      contextTokensAtLastBridgeRefresh: nextContextTokensAtLastBridgeRefresh,
+      lastTurnDroppedEnvelope: Boolean(bridgeState?.droppedEnvelope),
+      lastTurnHadFormatError: Boolean(bridgeState?.hadFormatError),
       updatedAt: Date.now(),
     });
   }
@@ -415,6 +468,15 @@ export class WebPromptSessionStore {
     const existing = this.sessions.get(sessionKey);
     if (!existing) return;
     existing.pendingSchemaError = failure;
+    existing.lastTurnHadFormatError = true;
+    existing.updatedAt = Date.now();
+  }
+
+  recordFormatError(sessionKey: string | undefined): void {
+    if (!sessionKey) return;
+    const existing = this.sessions.get(sessionKey);
+    if (!existing) return;
+    existing.lastTurnHadFormatError = true;
     existing.updatedAt = Date.now();
   }
 

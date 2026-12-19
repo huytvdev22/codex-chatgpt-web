@@ -63,6 +63,7 @@ export interface ScenarioBuilderInput {
   priorHistoryText?: string;
   toolResultsText?: string;
   taskAnchorText?: string;
+  bridgeRefreshText?: string;
   userInstructionText?: string;
   hasImages?: boolean;
 }
@@ -328,7 +329,7 @@ export class ConversationScenarioBuilder {
         if (input.hasImages) {
           sections.push(WEB_IMAGE_ATTACHMENT_HINT);
         }
-        sections.push(PURE_CONVERSATION_ANCHOR);
+        sections.push(input.bridgeRefreshText || PURE_CONVERSATION_ANCHOR);
 
         if (input.personalizationText) {
           sections.push(input.personalizationText);

@@ -388,10 +388,46 @@ export function formatUserInputAnswers(rawOutput: string): string {
  */
 export function buildPureConversationAnchor(): string {
   return `---
-Nhắc nhanh: bọc toàn bộ trong 1 codeblock chứa đúng 1 \`<webResponse>...</webResponse>\` (thẻ trên dòng riêng). Cần chạy lệnh/sửa file thì đừng bảo mình tự chạy — xuất thẳng \`<tool_call>\` hoặc \`<custom_tool_call name="apply_patch">\` không lời dẫn; xong hết thì viết Markdown.`;
+Nhắc nhanh: mình và bạn vẫn đang nối cầu nối cục bộ trên máy mình. Cần đọc/sửa file hay chạy lệnh thì đừng bảo mình tự chạy hoặc tự dán nội dung — cứ xuất thẳng \`<tool_call>\` hoặc \`<custom_tool_call name="apply_patch">\` không lời dẫn để ứng dụng trên máy mình chạy hộ rồi gửi kết quả lại; xong hết thì viết Markdown. Bọc toàn bộ trong 1 codeblock chứa đúng 1 \`<webResponse>...</webResponse>\` (thẻ trên dòng riêng).`;
 }
 
 export const PURE_CONVERSATION_ANCHOR = buildPureConversationAnchor();
+
+export interface BridgeRefreshCardOptions {
+  assistantName?: string;
+  cwd?: string;
+  toolNamesLine?: string;
+  mcpNamespacesLine?: string;
+}
+
+/**
+ * Thẻ nhắc lại cầu nối gọn nhẹ (~750–950 chars) khi cuộc trò chuyện chữ kéo dài (>= 8 lượt),
+ * context tăng mạnh, hoặc lượt trước model vừa rớt `<webResponse>` / lỗi format `<tool_call>`.
+ */
+export function buildBridgeRefreshCard(options: BridgeRefreshCardOptions = {}): string {
+  const assistantName = options.assistantName || "bạn";
+  const lines: string[] = [
+    "---",
+    `[NHẮC LẠI CẦU NỐI CỤC BỘ]: Mình vẫn đang nối ${assistantName} với ứng dụng trên máy mình. Bạn không truy cập trực tiếp ổ cứng máy mình, nhưng hễ bạn xuất \`<tool_call>\` hoặc \`<custom_tool_call name="apply_patch">\` thì ứng dụng trên máy mình sẽ chạy hộ rồi gửi kết quả lại ngay (không giới hạn số bước). Đừng bảo mình tự dán file hay báo không có quyền truy cập máy cục bộ nhé.`,
+  ];
+  if (options.cwd) {
+    lines.push(`- Thư mục dự án: \`${options.cwd}\``);
+  }
+  if (options.toolNamesLine) {
+    lines.push(`- Công cụ sẵn có: ${options.toolNamesLine}`);
+  }
+  if (options.mcpNamespacesLine) {
+    lines.push(`- MCP / nhóm mở rộng: ${options.mcpNamespacesLine} (cần schema chi tiết thì gọi \`tools.describe\`)`);
+  }
+  lines.push(
+    "Mẫu gọi lệnh nhanh (bọc trong đúng 1 codeblock ````markdown):",
+    "<webResponse>",
+    '<tool_call>{"name":"exec_command","arguments":{"cmd":"ls"}}</tool_call>',
+    "</webResponse>",
+    "Xong hết việc (hoặc chỉ trả lời chữ bình thường) thì viết Markdown bên trong `<webResponse>...</webResponse>`.",
+  );
+  return lines.join("\n");
+}
 
 export interface StructuredJsonPromptOptions {
   assistantName: string;

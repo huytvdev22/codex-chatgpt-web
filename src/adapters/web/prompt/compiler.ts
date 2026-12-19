@@ -16,6 +16,7 @@ import {
   SANDBOX_REQUEST_PERMISSIONS_HINT,
   TOOL_REMINDER_PROMPT,
   buildApplyPatchErrorRecoveryHint,
+  buildBridgeRefreshCard,
   buildStructuredJsonOutputProtocol,
   buildUnifiedToolProtocol,
   UNIFIED_TOOL_PROTOCOL as UNIFIED_TOOL_PROTOCOL_TEMPLATE,
@@ -139,6 +140,7 @@ export interface PromptCompileInput {
   toolDelta?: McpToolDeltaOptions;
   includeEnvironment?: boolean;
   includeUserInstruction?: boolean;
+  includeBridgeRefresh?: boolean;
   includePersonalization?: boolean;
   personalizationText?: string;
   workspaceMemoryHintText?: string;
@@ -661,6 +663,24 @@ export class WebPromptCompiler {
 
     const includeEnvironment = input.includeEnvironment ?? (isNewConversation || !hasToolResults);
     const includeUserInstruction = input.includeUserInstruction ?? true;
+    const bridgeRefreshText =
+      !structuredOutputFormat &&
+      !isNewConversation &&
+      !hasToolResults &&
+      input.includeBridgeRefresh === true
+        ? (() => {
+            const summary = mcpToolCatalogRenderer.renderRefreshSummary({
+              tools: normalized.activeCodingTools,
+              deferredNamespaces: normalized.deferredNamespaces,
+            });
+            return buildBridgeRefreshCard({
+              assistantName,
+              cwd: normalized.workspaceCwd,
+              toolNamesLine: summary.toolNamesLine,
+              mcpNamespacesLine: summary.mcpNamespacesLine,
+            });
+          })()
+        : undefined;
     const includePersonalization = input.includePersonalization ?? true;
     const taskAnchorText = structuredOutputFormat
       ? ""
@@ -778,6 +798,7 @@ export class WebPromptCompiler {
         priorHistoryText: historyOverride,
         toolResultsText,
         taskAnchorText,
+        bridgeRefreshText,
         userInstructionText,
         hasImages: Boolean(normalized.images && normalized.images.length > 0),
       });

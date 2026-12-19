@@ -5,6 +5,7 @@ export {
   buildShortOutputFormatAnchor,
   buildShortOutputFormatPlanAnchor,
   buildPureConversationAnchor,
+  buildBridgeRefreshCard,
   PLAN_MODE_PROMPT,
   IMPLEMENT_PLAN_PROMPT,
   IMPLEMENT_PLAN_CONTINUATION_PROMPT,
