@@ -192,6 +192,18 @@ Tin nhắn này có đính kèm hình ảnh thực tế trong khung chat.
 Bạn quan sát trực tiếp hình ảnh đính kèm để phân tích giao diện, mã nguồn, biểu đồ hoặc lỗi giúp mình nhé.`;
 
 /**
+ * Tạo dòng chỉ dẫn ngắn khi lịch sử trao đổi cũ dài được đóng gói thành file `.txt` đính kèm.
+ */
+export function buildHistoryAttachmentPointer(
+  fileName: string,
+  charCount: number,
+  turnsCount: number,
+): string {
+  const formattedChars = charCount.toLocaleString("en-US");
+  return `[LỊCH SỬ ĐÍNH KÈM]: Toàn bộ ${turnsCount} lượt trao đổi trước đó (${formattedChars} ký tự) đã được đính kèm trong file \`${fileName}\` để tránh bị cắt. Bạn chỉ tham khảo file khi cần chi tiết cũ, không chạy lại các lệnh/bước đã xong trước đó nhé.`;
+}
+
+/**
  * Lời nhắc định dạng đầu ra chốt hạ súc tích ở cuối prompt.
  */
 export function buildShortOutputFormatAnchor(): string {

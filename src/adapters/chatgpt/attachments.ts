@@ -1,5 +1,8 @@
 import type { Page } from "playwright-core";
-import type { NormalizedImageAttachment } from "../web/normalization/canonical-types";
+import type {
+  NormalizedDocumentAttachment,
+  NormalizedImageAttachment,
+} from "../web/normalization/canonical-types";
 import { CHATGPT_SELECTORS } from "./selectors";
 
 export interface ChatGptAttachmentPayload {
@@ -20,6 +23,16 @@ export function chatGptImageFilePayloads(
     name: image.name,
     mimeType: image.mimeType,
     buffer: image.buffer,
+  }));
+}
+
+export function chatGptDocumentFilePayloads(
+  documents: readonly NormalizedDocumentAttachment[],
+): ChatGptAttachmentPayload[] {
+  return documents.slice(0, 2).map((doc) => ({
+    name: doc.name,
+    mimeType: doc.mimeType,
+    buffer: doc.buffer,
   }));
 }
 
@@ -79,6 +92,53 @@ export class ChatGptAttachments {
         "[chatgpt-attachments] File chooser không hỗ trợ đính kèm nhiều ảnh cùng lúc.",
       );
     }
+    await fileChooser.setFiles(payloads, { timeout: 8_000 });
+    await page.keyboard?.press("Escape").catch(() => {});
+    await this.waitForUploadSettlement(page, signal, options);
+    return true;
+  }
+
+  /**
+   * Đính kèm tệp văn bản (vd: `conversation-history.txt`) vào composer ChatGPT Web.
+   */
+  public async attachDocuments(
+    page: Page,
+    documents: readonly NormalizedDocumentAttachment[],
+    signal?: AbortSignal,
+    options?: ChatGptAttachmentOptions,
+  ): Promise<boolean> {
+    if (!documents || documents.length === 0) return false;
+    if (signal?.aborted) {
+      throw new DOMException("ChatGPT document attachment aborted", "AbortError");
+    }
+
+    const payloads = chatGptDocumentFilePayloads(documents);
+    const directInput = page.locator(CHATGPT_SELECTORS.documentFileInput).first();
+    if ((await directInput.count().catch(() => 0)) > 0) {
+      signal?.throwIfAborted();
+      await directInput.setInputFiles(payloads, { timeout: 8_000 });
+      await this.waitForUploadSettlement(page, signal, options);
+      return true;
+    }
+
+    const addButton = page.locator(CHATGPT_SELECTORS.addFilesButton).first();
+    if (!(await addButton.isVisible().catch(() => false))) {
+      throw new Error(
+        "[chatgpt-attachments] Không tìm thấy thẻ input tệp hoặc nút đính kèm trên ChatGPT.",
+      );
+    }
+
+    await addButton.click({ timeout: 3_000 });
+    const uploadMenuItem = page
+      .locator('[role="menuitem"], button')
+      .filter({ hasText: /add photos|add files|upload from computer|tải lên/i })
+      .first();
+
+    const [fileChooser] = await Promise.all([
+      page.waitForEvent("filechooser", { timeout: 8_000 }),
+      uploadMenuItem.click({ timeout: 3_000 }),
+    ]);
+    signal?.throwIfAborted();
     await fileChooser.setFiles(payloads, { timeout: 8_000 });
     await page.keyboard?.press("Escape").catch(() => {});
     await this.waitForUploadSettlement(page, signal, options);

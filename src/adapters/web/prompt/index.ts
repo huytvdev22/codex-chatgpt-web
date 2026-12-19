@@ -15,6 +15,7 @@ export {
   TOOL_RESULT_HINTS,
   OUTPUT_FORMAT_HINTS,
   WEB_IMAGE_ATTACHMENT_HINT,
+  buildHistoryAttachmentPointer,
   SHORT_OUTPUT_FORMAT_ANCHOR,
   SHORT_OUTPUT_FORMAT_PLAN_ANCHOR,
   FIRST_HANDSHAKE_ACTION_ANCHOR,
@@ -54,6 +55,14 @@ export {
   type PromptCompileInput,
   type PromptCompileResult,
 } from "./compiler";
+
+export {
+  PriorHistoryPackager,
+  priorHistoryPackager,
+  DEFAULT_HISTORY_FILE_NAME,
+  type PriorHistoryPackageInput,
+  type PriorHistoryPackageResult,
+} from "./prior-history-packager";
 
 export {
   buildFormatRetryPrompt,

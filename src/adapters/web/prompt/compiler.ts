@@ -2,6 +2,7 @@
 import type { CodexParsedRequest } from "../../../types";
 import type {
   NormalizedCodexRequest,
+  NormalizedDocumentAttachment,
   NormalizedPermissionContext,
   NormalizedTool,
 } from "../normalization/canonical-types";
@@ -24,6 +25,7 @@ import {
   formatUserInputAnswers,
 } from "./templates";
 import { conversationScenarioBuilder, type ConversationScenario } from "./conversation-scenario-builder";
+import { priorHistoryPackager, type PriorHistoryPackageResult } from "./prior-history-packager";
 import { taskAnchorBuilder } from "./task-anchor-builder";
 import { sanitizeCodexBoilerplate } from "../normalization/instruction-sanitizer";
 import { WebToolRegistry } from "../tools/web-tool-registry";
@@ -143,10 +145,14 @@ export interface PromptCompileInput {
   includeSkills?: boolean;
   availableSkillsText?: string;
   selectedSkillsText?: string;
+  allowHistoryAttachment?: boolean;
+  historyAttachThresholdChars?: number;
 }
 
 export interface PromptCompileResult {
   finalPrompt: string;
+  documentAttachments?: NormalizedDocumentAttachment[];
+  fallbackPromptWithoutDocuments?: string;
   metrics: PromptSectionMetrics;
   audit: PromptAuditData;
   collaborationMode: "default" | "plan";
@@ -446,6 +452,8 @@ export function formatTrailingToolResultsSection(
 export interface WebPromptCompilerOptions {
   assistantName?: string;
   maxPromptChars?: number;
+  allowHistoryAttachment?: boolean;
+  historyAttachThresholdChars?: number;
 }
 
 /**
@@ -548,28 +556,32 @@ export class WebPromptCompiler {
       systemInstructionsContent.length +
       (developerRulesText ? (systemInstructionsContent ? 2 : 0) + developerRulesText.length : 0);
 
-    let priorHistoryText = "";
+    const allowHistoryAttachment =
+      !structuredOutputFormat &&
+      (input.allowHistoryAttachment ?? this.options?.allowHistoryAttachment ?? false);
+    const historyAttachThresholdChars =
+      input.historyAttachThresholdChars ?? this.options?.historyAttachThresholdChars;
+
+    let historyPackage: PriorHistoryPackageResult = {
+      inlineHistoryText: "",
+      fallbackHistoryText: "",
+      documentAttachments: [],
+      attachedAsDocument: false,
+      prunedHistoryChars: 0,
+      rawHistoryChars: 0,
+      prunedToolOutputsCount: 0,
+    };
     if (isNewConversation && normalized.priorHistory.length > 0) {
-      const historyLines: string[] = [];
-      for (const h of normalized.priorHistory) {
-        if (h.role === "user") {
-          historyLines.push(`Mình: ${h.content}`);
-        } else if (h.role === "assistant") {
-          historyLines.push(`Bạn: ${h.content}`);
-        } else if (h.role === "tool") {
-          // Chỉ bọc <tool_result> khi thực sự có callId; ngữ cảnh IDE mồ côi (callId rỗng)
-          // đưa dạng văn bản thường để tránh model nghi ngờ fake tool injection ngay Turn 1.
-          if (h.callId && h.callId.trim().length > 0) {
-            historyLines.push(`Kết quả lệnh trước đó:\n${h.content}`);
-          } else {
-            historyLines.push(`Ngữ cảnh hiện tại từ IDE của mình:\n${h.content}`);
-          }
-        }
-      }
-      if (historyLines.length > 0) {
-        priorHistoryText = `Bối cảnh trước đó:\n${historyLines.join("\n\n")}`;
-      }
+      historyPackage = priorHistoryPackager.package({
+        priorHistory: normalized.priorHistory,
+        maxPromptChars,
+        allowAttachment: allowHistoryAttachment,
+        ...(historyAttachThresholdChars !== undefined
+          ? { attachThresholdChars: historyAttachThresholdChars }
+          : {}),
+      });
     }
+    const priorHistoryText = historyPackage.inlineHistoryText;
 
     const toolResultsText = formatTrailingToolResultsSection(
       normalized.trailingToolResults,
@@ -770,35 +782,55 @@ export class WebPromptCompiler {
         hasImages: Boolean(normalized.images && normalized.images.length > 0),
       });
 
-    let scenarioResult = buildScenario(priorHistoryText);
-    let finalPrompt = scenarioResult.finalPrompt;
+    const applyBudgetGuard = (historyCandidate: string) => {
+      let built = buildScenario(historyCandidate);
+      let prompt = built.finalPrompt;
 
-    // 4. Budget Guard: Ưu tiên rút gọn lịch sử cũ trước để giữ nguyên Personalization & yêu cầu hiện tại
-    if (finalPrompt.length > maxPromptChars && priorHistoryText.length > 0) {
-      const overflow = finalPrompt.length - maxPromptChars + 160;
-      const allowedHistoryChars = Math.max(0, priorHistoryText.length - overflow);
-      const trimmedHistory =
-        allowedHistoryChars > 240
-          ? `... [Một số lịch sử trao đổi cũ được rút gọn để tối ưu độ dài] ...\n\n${priorHistoryText.slice(-allowedHistoryChars)}`
-          : "";
-      scenarioResult = buildScenario(trimmedHistory);
-      finalPrompt = scenarioResult.finalPrompt;
-    }
+      // 4. Budget Guard: Ưu tiên rút gọn thông minh (giữ mục tiêu đầu + diễn biến cuối) của lịch sử cũ trước
+      if (prompt.length > maxPromptChars && historyCandidate.length > 0) {
+        const overflow = prompt.length - maxPromptChars + 180;
+        const allowedHistoryChars = Math.max(0, historyCandidate.length - overflow);
+        const trimmedHistory =
+          allowedHistoryChars > 320
+            ? priorHistoryPackager.trimHeadTail(
+                historyCandidate,
+                allowedHistoryChars,
+                "... [Một số lịch sử trao đổi cũ ở giữa được rút gọn để tối ưu độ dài] ...",
+              )
+            : "";
+        built = buildScenario(trimmedHistory);
+        prompt = built.finalPrompt;
+      }
 
-    if (finalPrompt.length > maxPromptChars) {
-      const headLimit = Math.min(25_000, Math.floor(maxPromptChars * 0.3));
-      const tailLimit = Math.max(0, maxPromptChars - headLimit - 200);
-      const head = finalPrompt.slice(0, headLimit);
-      const tail = tailLimit > 0 ? finalPrompt.slice(-tailLimit) : "";
-      finalPrompt = `${head}\n\n... [Một số ngữ cảnh cũ được rút gọn để tối ưu độ dài cho ${assistantName}] ...\n\n${tail}`;
-    }
+      if (prompt.length > maxPromptChars) {
+        const headLimit = Math.min(25_000, Math.floor(maxPromptChars * 0.3));
+        const tailLimit = Math.max(0, maxPromptChars - headLimit - 200);
+        const head = prompt.slice(0, headLimit);
+        const tail = tailLimit > 0 ? prompt.slice(-tailLimit) : "";
+        prompt = `${head}\n\n... [Một số ngữ cảnh cũ được rút gọn để tối ưu độ dài cho ${assistantName}] ...\n\n${tail}`;
+      }
+
+      return { built, prompt };
+    };
+
+    const primaryGuarded = applyBudgetGuard(priorHistoryText);
+    const scenarioResult = primaryGuarded.built;
+    const finalPrompt = primaryGuarded.prompt;
+
+    const documentAttachments = historyPackage.documentAttachments;
+    const fallbackPromptWithoutDocuments = historyPackage.attachedAsDocument
+      ? applyBudgetGuard(historyPackage.fallbackHistoryText).prompt
+      : undefined;
 
     console.log(
       `scenario=${scenarioResult.scenario}\n` +
       `planMode=${isPlanMode}\n` +
       `collaborationMode=${collaborationMode}\n` +
       `finalPromptLength=${finalPrompt.length}\n` +
-      `mode=${isNewConversation ? "full_handshake" : "incremental_scenario"}`
+      `mode=${isNewConversation ? "full_handshake" : "incremental_scenario"}` +
+      (historyPackage.prunedToolOutputsCount > 0 || historyPackage.attachedAsDocument
+        ? `\nhistoryRawChars=${historyPackage.rawHistoryChars}\nhistoryPrunedChars=${historyPackage.prunedHistoryChars}\nhistoryPrunedToolOutputs=${historyPackage.prunedToolOutputsCount}\nhistoryAttached=${historyPackage.attachedAsDocument ? documentAttachments.map((d) => `${d.name}(${d.buffer.length}B)`).join(",") : "none"}`
+        : "")
     );
 
     const combinedDevText = [systemInstructionsContent, developerRulesText].filter(Boolean).join("\n\n");
@@ -831,6 +863,8 @@ export class WebPromptCompiler {
 
     return {
       finalPrompt,
+      ...(documentAttachments.length > 0 ? { documentAttachments } : {}),
+      ...(fallbackPromptWithoutDocuments !== undefined ? { fallbackPromptWithoutDocuments } : {}),
       metrics,
       audit,
       collaborationMode,

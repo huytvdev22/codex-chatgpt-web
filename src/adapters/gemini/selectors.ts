@@ -111,6 +111,8 @@ export const GEMINI_SELECTORS = {
   ].join(", "),
   imageFileInput:
     'input[type="file"][accept*="image/"], input[type="file"][accept*="image"]',
+  documentFileInput:
+    'input[type="file"]:not([accept*="image"]):not([disabled])',
   attachmentPreview: [
     "uploader-file-preview",
     "gem-media-attachment",

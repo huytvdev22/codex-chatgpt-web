@@ -7,6 +7,7 @@ import type { ProviderReportedTokens } from "../../usage/types";
 import type { LauncherBrowserHostDescriptor } from "../../launcher-browser-host";
 import type {
   NormalizedCodexRequest,
+  NormalizedDocumentAttachment,
   NormalizedImageAttachment,
 } from "./normalization/canonical-types";
 import type { WebProtocolErrorCode } from "./protocol/strict-response-parser";
@@ -93,6 +94,8 @@ export interface WebAttachmentExtractContext {
 export interface WebAttachmentDriver {
   /** Số lượng ảnh tối đa adapter hỗ trợ trong một lượt (mặc định 3). */
   maxInputImages?: number;
+  /** Có hỗ trợ đính kèm tệp văn bản (vd `conversation-history.txt`) khi Branch in new chat quá dài hay không. */
+  supportsTextDocumentAttachment?: boolean;
   extractAttachments?(
     context: WebAttachmentExtractContext,
   ): NormalizedImageAttachment[];
@@ -117,6 +120,10 @@ export interface WebBrowserTurnExecutionInput {
   isNewConversation: boolean;
   retain?: boolean;
   attachments: NormalizedImageAttachment[];
+  /** Tệp văn bản đính kèm (vd: `conversation-history.txt`) cho lượt đầu cuộc trò chuyện mới quá dài. */
+  documentAttachments?: NormalizedDocumentAttachment[];
+  /** Prompt dự phòng (đã rút gọn đầu+cuối inline) nếu upload `documentAttachments` thất bại. */
+  fallbackPromptWithoutDocuments?: string;
   turnTraceId: string;
   /** Bật đọc snapshot văn bản tăng dần khi đang sinh (opt-in, mặc định false). */
   streamIncremental?: boolean;

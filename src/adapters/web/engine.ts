@@ -747,6 +747,9 @@ export class WebTurnEngine {
             includeSkills: !structuredOutputFormat,
             availableSkillsText,
             selectedSkillsText,
+            allowHistoryAttachment: Boolean(
+              this.definition.attachments?.supportsTextDocumentAttachment,
+            ),
           });
       const initialPrompt = this.definition.compilePrompt
         ? this.definition.compilePrompt(parsed, isNewConversation, normalized)
@@ -904,6 +907,19 @@ export class WebTurnEngine {
                   isNewConversation: effectiveIsNewConversation,
                   retain: retainTurn,
                   attachments,
+                  ...(isFirstExternalAttempt &&
+                  compileResult?.documentAttachments &&
+                  compileResult.documentAttachments.length > 0
+                    ? {
+                        documentAttachments: compileResult.documentAttachments,
+                        ...(compileResult.fallbackPromptWithoutDocuments !== undefined
+                          ? {
+                              fallbackPromptWithoutDocuments:
+                                compileResult.fallbackPromptWithoutDocuments,
+                            }
+                          : {}),
+                      }
+                    : {}),
                   turnTraceId,
                   heartbeat: turnHeartbeat,
                 });

@@ -26,6 +26,8 @@ export interface CompileWebPromptOptions {
   includeSkills?: boolean;
   availableSkillsText?: string;
   selectedSkillsText?: string;
+  allowHistoryAttachment?: boolean;
+  historyAttachThresholdChars?: number;
 }
 
 /**
@@ -63,6 +65,8 @@ export function compileWebPrompt(
     includeSkills: options.includeSkills,
     availableSkillsText: options.availableSkillsText,
     selectedSkillsText: options.selectedSkillsText,
+    allowHistoryAttachment: options.allowHistoryAttachment,
+    historyAttachThresholdChars: options.historyAttachThresholdChars,
   });
 }
 
