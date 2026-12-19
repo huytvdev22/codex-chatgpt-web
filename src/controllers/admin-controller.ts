@@ -1,8 +1,19 @@
 import { timingSafeEqual } from "node:crypto";
 import { readFileSync } from "node:fs";
+import type { z } from "zod";
 import { activeWebTurnRegistry, ProviderBusyError } from "../adapters/web";
 import { readCodexSubagentProtocol } from "../codex-integration";
 import type { AppConfig } from "../config";
+import {
+  AdminCancelTurnRequestSchema,
+  AdminInterruptTurnRequestSchema,
+  AdminLimitsRefreshRequestSchema,
+  AdminModelOverrideRequestSchema,
+  AdminModelRefreshRequestSchema,
+  AdminModelResetRequestSchema,
+  AdminProviderToggleRequestSchema,
+} from "../docs/api-schemas";
+import { buildOpenApiDocument } from "../docs/openapi-document";
 import { ModelConfigError, type ModelOverridePatch } from "../models/model-config-store";
 import { LimitManagementService } from "../services/limit-management-service";
 import { ModelManagementService } from "../services/model-management-service";
@@ -25,9 +36,9 @@ export interface AdminControllerOptions {
 
 /**
  * Controller xử lý các endpoint vận hành, chẩn đoán và điều khiển vòng đời server:
- * `/docs`, `/swagger`, `/healthz`, `/admin/drain`, `/admin/resume`, `/admin/cancel-turn`,
- * `/admin/interrupt-turn`, `/admin/cancel-turns`, `/admin/shutdown`, `/admin/models/*`,
- * `/admin/limits/*`, `/v1/limits`.
+ * `/docs`, `/swagger`, `/openapi.json`, `/swagger.json`, `/healthz`, `/admin/drain`,
+ * `/admin/resume`, `/admin/cancel-turn`, `/admin/interrupt-turn`, `/admin/cancel-turns`,
+ * `/admin/shutdown`, `/admin/models/*`, `/admin/limits/*`, `/v1/limits`.
  */
 export class AdminController {
   private readonly modelManagementService: ModelManagementService;
@@ -54,6 +65,36 @@ export class AdminController {
     };
   }
 
+  private async parseJsonBody<T>(
+    req: Request,
+    schema: z.ZodType<T>,
+    allowEmpty = false,
+  ): Promise<{ ok: true; data: T } | { ok: false; response: Response }> {
+    try {
+      let raw: unknown;
+      if (allowEmpty) {
+        const text = await req.text();
+        raw = text.trim() ? JSON.parse(text) : {};
+      } else {
+        raw = await req.json();
+      }
+      const parsed = schema.safeParse(raw);
+      if (!parsed.success) {
+        const issue = parsed.error.issues[0];
+        throw new Error(issue?.message || "Invalid request payload");
+      }
+      return { ok: true, data: parsed.data };
+    } catch (error) {
+      return {
+        ok: false,
+        response: Response.json(
+          { status: "error", error: error instanceof Error ? error.message : String(error) },
+          { status: 400 },
+        ),
+      };
+    }
+  }
+
   /**
    * Phục vụ trang Swagger UI tĩnh.
    */
@@ -67,6 +108,22 @@ export class AdminController {
     } catch {
       return new Response("Swagger UI not found", { status: 404 });
     }
+  }
+
+  /**
+   * Trả về đặc tả OpenAPI 3.0.3 dạng JSON (`GET /openapi.json`, `GET /swagger.json`).
+   */
+  public handleOpenApiSpec(req: Request): Response {
+    let serverOrigin: string | undefined;
+    try {
+      serverOrigin = new URL(req.url).origin;
+    } catch {
+      serverOrigin = undefined;
+    }
+    return Response.json(buildOpenApiDocument({ serverOrigin }), {
+      status: 200,
+      headers: { "cache-control": "no-store" },
+    });
   }
 
   /**
@@ -106,24 +163,10 @@ export class AdminController {
   public async handleCancelTurn(req: Request): Promise<Response> {
     if (!this.isAuthorized(req)) return new Response("Unauthorized", { status: 401 });
 
-    let traceId = "";
-    let reasonText: string | undefined;
-    try {
-      const body = await req.json() as { traceId?: unknown; reason?: unknown };
-      traceId = typeof body?.traceId === "string" ? body.traceId.trim() : "";
-      if (!/^[A-Za-z0-9_-]{6,128}$/.test(traceId)) {
-        throw new Error("Browser turn trace id is invalid");
-      }
-      if (typeof body?.reason === "string" && body.reason.trim()) {
-        reasonText = body.reason.trim();
-      }
-    } catch (error) {
-      return Response.json(
-        { status: "error", error: error instanceof Error ? error.message : String(error) },
-        { status: 400 },
-      );
-    }
+    const parsed = await this.parseJsonBody(req, AdminCancelTurnRequestSchema);
+    if (!parsed.ok) return parsed.response;
 
+    const { traceId, reason: reasonText } = parsed.data;
     const cancelReason = new DOMException(
       reasonText ? `Browser turn cancelled (${reasonText})` : "Browser turn cancelled by launcher",
       "AbortError",
@@ -145,22 +188,10 @@ export class AdminController {
   public async handleInterruptTurn(req: Request): Promise<Response> {
     if (!this.isAuthorized(req)) return new Response("Unauthorized", { status: 401 });
 
-    let identity: NativeCodexTurnIdentity;
-    try {
-      const body = await req.json() as { threadId?: unknown; turnId?: unknown };
-      const threadId = typeof body?.threadId === "string" ? body.threadId.trim() : "";
-      const turnId = typeof body?.turnId === "string" ? body.turnId.trim() : "";
-      if (!/^[A-Za-z0-9_-]{6,128}$/.test(threadId) || !/^[A-Za-z0-9_-]{6,128}$/.test(turnId)) {
-        throw new Error("native Codex threadId or turnId is invalid");
-      }
-      identity = { threadId, turnId };
-    } catch (error) {
-      return Response.json(
-        { status: "error", error: error instanceof Error ? error.message : String(error) },
-        { status: 400 },
-      );
-    }
+    const parsed = await this.parseJsonBody(req, AdminInterruptTurnRequestSchema);
+    if (!parsed.ok) return parsed.response;
 
+    const identity: NativeCodexTurnIdentity = parsed.data;
     const reason = new DOMException("Codex turn interrupted", "AbortError");
     const httpCancellation = this.options.httpTurns.beginCancelTurn(identity, reason);
     return Response.json({
@@ -271,27 +302,13 @@ export class AdminController {
   /** Cập nhật bật/tắt hoặc override metadata của một model (`PUT /admin/models/override`). */
   public async handleUpdateModelOverride(req: Request): Promise<Response> {
     if (!this.isAuthorized(req)) return new Response("Unauthorized", { status: 401 });
-    let slug = "";
-    let patch: ModelOverridePatch = {};
-    try {
-      const body = await req.json() as { slug?: unknown; patch?: unknown };
-      slug = typeof body?.slug === "string" ? body.slug.trim() : "";
-      if (!slug) throw new Error("'slug' is required");
-      if (!body?.patch || typeof body.patch !== "object" || Array.isArray(body.patch)) {
-        throw new Error("'patch' must be a JSON object");
-      }
-      patch = body.patch as ModelOverridePatch;
-    } catch (error) {
-      return Response.json(
-        { status: "error", error: error instanceof Error ? error.message : String(error) },
-        { status: 400 },
-      );
-    }
+    const parsed = await this.parseJsonBody(req, AdminModelOverrideRequestSchema);
+    if (!parsed.ok) return parsed.response;
 
     try {
       const snapshot = this.modelManagementService.updateOverride(
-        slug,
-        patch,
+        parsed.data.slug,
+        parsed.data.patch as ModelOverridePatch,
         this.resolveCatalogConfig(),
       );
       return Response.json({ status: "ok", snapshot });
@@ -303,25 +320,13 @@ export class AdminController {
   /** Bật/tắt toàn bộ model khả dụng của một provider (`PUT /admin/models/provider-toggle`). */
   public async handleToggleProviderModels(req: Request): Promise<Response> {
     if (!this.isAuthorized(req)) return new Response("Unauthorized", { status: 401 });
-    let providerId = "";
-    let enabled = true;
-    try {
-      const body = await req.json() as { providerId?: unknown; enabled?: unknown };
-      providerId = typeof body?.providerId === "string" ? body.providerId.trim() : "";
-      if (!providerId) throw new Error("'providerId' is required");
-      if (typeof body?.enabled !== "boolean") throw new Error("'enabled' must be a boolean");
-      enabled = body.enabled;
-    } catch (error) {
-      return Response.json(
-        { status: "error", error: error instanceof Error ? error.message : String(error) },
-        { status: 400 },
-      );
-    }
+    const parsed = await this.parseJsonBody(req, AdminProviderToggleRequestSchema);
+    if (!parsed.ok) return parsed.response;
 
     try {
       const snapshot = this.modelManagementService.toggleProvider(
-        providerId,
-        enabled,
+        parsed.data.providerId,
+        parsed.data.enabled,
         this.resolveCatalogConfig(),
       );
       return Response.json({ status: "ok", snapshot });
@@ -333,29 +338,13 @@ export class AdminController {
   /** Khôi phục 1 model hoặc toàn bộ danh mục về mặc định (`POST /admin/models/reset`). */
   public async handleResetModels(req: Request): Promise<Response> {
     if (!this.isAuthorized(req)) return new Response("Unauthorized", { status: 401 });
-    let slug: string | undefined;
-    try {
-      const text = await req.text();
-      if (text.trim()) {
-        const body = JSON.parse(text) as { slug?: unknown };
-        if (body.slug !== undefined) {
-          if (typeof body.slug !== "string" || !body.slug.trim()) {
-            throw new Error("'slug' must be a non-empty string when provided");
-          }
-          slug = body.slug.trim();
-        }
-      }
-    } catch (error) {
-      return Response.json(
-        { status: "error", error: error instanceof Error ? error.message : String(error) },
-        { status: 400 },
-      );
-    }
+    const parsed = await this.parseJsonBody(req, AdminModelResetRequestSchema, true);
+    if (!parsed.ok) return parsed.response;
 
     try {
       const config = this.resolveCatalogConfig();
-      const snapshot = slug
-        ? this.modelManagementService.resetModel(slug, config)
+      const snapshot = parsed.data.slug
+        ? this.modelManagementService.resetModel(parsed.data.slug, config)
         : this.modelManagementService.resetAll(config);
       return Response.json({ status: "ok", snapshot });
     } catch (error) {
@@ -366,30 +355,15 @@ export class AdminController {
   /** Kích hoạt Auto-Discovery quét model sống cho 1 hoặc tất cả provider (`POST /admin/models/refresh`). */
   public async handleRefreshModels(req: Request): Promise<Response> {
     if (!this.isAuthorized(req)) return new Response("Unauthorized", { status: 401 });
-    let providerId: string | undefined;
-    try {
-      const text = await req.text();
-      if (text.trim()) {
-        const body = JSON.parse(text) as { providerId?: unknown };
-        if (body.providerId !== undefined) {
-          if (typeof body.providerId !== "string" || !body.providerId.trim()) {
-            throw new Error("'providerId' must be a non-empty string when provided");
-          }
-          providerId = body.providerId.trim();
-        }
-      }
-    } catch (error) {
-      return Response.json(
-        { status: "error", error: error instanceof Error ? error.message : String(error) },
-        { status: 400 },
-      );
-    }
+    const parsed = await this.parseJsonBody(req, AdminModelRefreshRequestSchema, true);
+    if (!parsed.ok) return parsed.response;
 
     try {
       const outcome = await this.modelManagementService.refreshModels(
-        providerId,
+        parsed.data.providerId,
         this.resolveCatalogConfig(),
         req.signal,
+        parsed.data.profileId,
       );
       return Response.json({
         status: "ok",
@@ -424,36 +398,13 @@ export class AdminController {
   /** Kích hoạt kiểm tra hạn mức trực tiếp cho 1 profile/provider hoặc tất cả (`POST /admin/limits/refresh`). */
   public async handleRefreshLimits(req: Request): Promise<Response> {
     if (!this.isAuthorized(req)) return new Response("Unauthorized", { status: 401 });
-    let providerId: string | undefined;
-    let profileId: string | undefined;
-    try {
-      const text = await req.text();
-      if (text.trim()) {
-        const body = JSON.parse(text) as { providerId?: unknown; profileId?: unknown };
-        if (body.providerId !== undefined) {
-          if (typeof body.providerId !== "string" || !body.providerId.trim()) {
-            throw new Error("'providerId' must be a non-empty string when provided");
-          }
-          providerId = body.providerId.trim();
-        }
-        if (body.profileId !== undefined) {
-          if (typeof body.profileId !== "string" || !body.profileId.trim()) {
-            throw new Error("'profileId' must be a non-empty string when provided");
-          }
-          profileId = body.profileId.trim();
-        }
-      }
-    } catch (error) {
-      return Response.json(
-        { status: "error", error: error instanceof Error ? error.message : String(error) },
-        { status: 400 },
-      );
-    }
+    const parsed = await this.parseJsonBody(req, AdminLimitsRefreshRequestSchema, true);
+    if (!parsed.ok) return parsed.response;
 
     try {
       const outcome = await this.limitManagementService.refreshLimits({
-        providerId,
-        profileId,
+        providerId: parsed.data.providerId,
+        profileId: parsed.data.profileId,
         abortSignal: req.signal,
       });
       return Response.json({

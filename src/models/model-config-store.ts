@@ -9,12 +9,14 @@ import type {
   ManagedModelsSnapshot,
   ManagedModelView,
   ManagedProviderGroupView,
+  ManagedProviderProfileDiscoverySummary,
   ModelInputModality,
   ModelProviderId,
   ModelReasoningEffort,
   ModelRouteDefinition,
   ModelStoreFile,
   ModelUserOverride,
+  ProfileDiscoveryCache,
   ProviderDiscoveryCache,
 } from "./types";
 
@@ -175,6 +177,12 @@ function sanitizeDiscoveredEntry(raw: unknown, fallbackProviderId?: string): Dis
     ...(typeof raw.isAccountDefault === "boolean"
       ? { isAccountDefault: raw.isAccountDefault }
       : {}),
+    ...(typeof raw.hasThinkingSubmenu === "boolean"
+      ? { hasThinkingSubmenu: raw.hasThinkingSubmenu }
+      : {}),
+    ...(typeof raw.isAutoOption === "boolean"
+      ? { isAutoOption: raw.isAutoOption }
+      : {}),
     ...(capabilityMeta ? { capabilityMeta } : {}),
     ...(contextWindow !== undefined ? { contextWindow } : {}),
     ...(inputModalities ? { inputModalities } : {}),
@@ -245,10 +253,39 @@ function sanitizeStoreFile(raw: unknown): ModelStoreFile {
           models.push(sanitized);
         }
       }
+      const profiles: Record<string, ProfileDiscoveryCache> = {};
+      if (isPlainObject(rawCache.profiles)) {
+        for (const [rawProfileId, rawProfileCache] of Object.entries(rawCache.profiles)) {
+          const cleanProfileId = rawProfileId.trim().toLowerCase();
+          if (!cleanProfileId || !isPlainObject(rawProfileCache)) continue;
+          const profileSeen = new Set<string>();
+          const profileModels: DiscoveredModelEntry[] = [];
+          if (Array.isArray(rawProfileCache.models)) {
+            for (const item of rawProfileCache.models) {
+              const sanitized = sanitizeDiscoveredEntry(item, providerId);
+              if (!sanitized || profileSeen.has(sanitized.slug)) continue;
+              profileSeen.add(sanitized.slug);
+              profileModels.push(sanitized);
+            }
+          }
+          profiles[cleanProfileId] = {
+            lastRefreshedAt:
+              typeof rawProfileCache.lastRefreshedAt === "string"
+                ? rawProfileCache.lastRefreshedAt
+                : null,
+            lastError:
+              typeof rawProfileCache.lastError === "string"
+                ? rawProfileCache.lastError
+                : null,
+            models: profileModels,
+          };
+        }
+      }
       providers[providerId] = {
         lastRefreshedAt: typeof rawCache.lastRefreshedAt === "string" ? rawCache.lastRefreshedAt : null,
         lastError: typeof rawCache.lastError === "string" ? rawCache.lastError : null,
         models,
+        ...(Object.keys(profiles).length > 0 ? { profiles } : {}),
       };
     }
   }
@@ -269,6 +306,154 @@ function sanitizeStoreFile(raw: unknown): ModelStoreFile {
     providers,
     overrides,
   };
+}
+
+function isAsciiLabel(text?: string): boolean {
+  if (!text) return false;
+  return /^[\x20-\x7E]+$/.test(text.trim());
+}
+
+function normalizeProfileKey(profileId?: string): string | undefined {
+  const clean = profileId?.trim().toLowerCase();
+  return clean ? clean : undefined;
+}
+
+function isAutoSlugForProvider(providerId: string, slug: string): boolean {
+  const cleanSlug = slug.trim().toLowerCase();
+  return (
+    cleanSlug === `${providerId}/auto` ||
+    cleanSlug === providerId ||
+    cleanSlug === "auto" ||
+    cleanSlug === "default"
+  );
+}
+
+function entryMatchesModel(
+  entry: DiscoveredModelEntry,
+  targetSlug: string,
+  targetRemoteModelId?: string,
+  providerId?: string,
+): boolean {
+  if (targetRemoteModelId && entry.remoteModelId) {
+    return entry.remoteModelId === targetRemoteModelId;
+  }
+  if (entry.slug === targetSlug) return true;
+  if (
+    providerId &&
+    targetSlug === `${providerId}/auto` &&
+    (entry.isAutoOption === true || entry.slug === `${providerId}/auto`)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function pickCanonicalEntry(
+  providerId: string,
+  candidates: readonly { profileId: string; entry: DiscoveredModelEntry }[],
+): DiscoveredModelEntry {
+  const autoMatch = candidates.find(
+    (c) => c.entry.isAutoOption === true || c.entry.slug === `${providerId}/auto`,
+  );
+  if (autoMatch) return autoMatch.entry;
+  const asciiDefault = candidates.find(
+    (c) => c.profileId === "default" && isAsciiLabel(c.entry.uiLabel || c.entry.displayName),
+  );
+  if (asciiDefault) return asciiDefault.entry;
+  const asciiAny = candidates.find((c) => isAsciiLabel(c.entry.uiLabel || c.entry.displayName));
+  if (asciiAny) return asciiAny.entry;
+  const defaultProfile = candidates.find((c) => c.profileId === "default");
+  if (defaultProfile) return defaultProfile.entry;
+  return candidates[0]!.entry;
+}
+
+function aggregateProfileModels(
+  providerId: string,
+  profilesMap: Readonly<Record<string, ProfileDiscoveryCache>>,
+  prevModels: readonly DiscoveredModelEntry[] = [],
+): DiscoveredModelEntry[] {
+  const groups = new Map<string, Array<{ profileId: string; entry: DiscoveredModelEntry }>>();
+  const orderedKeys: string[] = [];
+
+  // Sắp xếp để kết quả ổn định giữa các lần ghi đĩa (profile "default" trước, sau đó theo bảng chữ cái).
+  const sortedProfileIds = Object.keys(profilesMap).sort((a, b) => {
+    if (a === "default") return -1;
+    if (b === "default") return 1;
+    return a.localeCompare(b);
+  });
+
+  for (const profileId of sortedProfileIds) {
+    const profileCache = profilesMap[profileId];
+    if (!profileCache) continue;
+    for (const entry of profileCache.models) {
+      if (entry.available === false) continue;
+      const groupKey = entry.remoteModelId
+        ? `remote:${entry.remoteModelId}`
+        : `slug:${entry.slug}`;
+      let list = groups.get(groupKey);
+      if (!list) {
+        list = [];
+        groups.set(groupKey, list);
+        orderedKeys.push(groupKey);
+      }
+      list.push({ profileId, entry });
+    }
+  }
+
+  const aggregated: DiscoveredModelEntry[] = [];
+  const seenSlugs = new Set<string>();
+  const seenRemoteIds = new Set<string>();
+
+  for (const key of orderedKeys) {
+    const candidates = groups.get(key)!;
+    const canonical = pickCanonicalEntry(providerId, candidates);
+    const hasAuto = candidates.some((c) => c.entry.isAutoOption === true);
+    const hasThinking = candidates.some((c) => c.entry.hasThinkingSubmenu === true);
+    const normalizedSlug = hasAuto ? `${providerId}/auto` : canonical.slug;
+    if (seenSlugs.has(normalizedSlug)) continue;
+    seenSlugs.add(normalizedSlug);
+    if (canonical.remoteModelId) {
+      seenRemoteIds.add(canonical.remoteModelId);
+    }
+    aggregated.push({
+      ...canonical,
+      slug: normalizedSlug,
+      providerId,
+      available: true,
+      ...(hasAuto ? { isAutoOption: true } : {}),
+      ...(hasThinking ? { hasThinkingSubmenu: true } : {}),
+    });
+  }
+
+  for (const oldEntry of prevModels) {
+    if (seenSlugs.has(oldEntry.slug)) continue;
+    if (oldEntry.remoteModelId && seenRemoteIds.has(oldEntry.remoteModelId)) continue;
+    aggregated.push({ ...oldEntry, available: false });
+  }
+
+  return aggregated;
+}
+
+function areProfileModelsEqual(
+  left: readonly DiscoveredModelEntry[],
+  right: readonly DiscoveredModelEntry[],
+): boolean {
+  if (left.length !== right.length) return false;
+  for (let i = 0; i < left.length; i += 1) {
+    const a = left[i]!;
+    const b = right[i]!;
+    if (
+      a.slug !== b.slug ||
+      a.uiLabel !== b.uiLabel ||
+      a.remoteModelId !== b.remoteModelId ||
+      a.hasThinkingSubmenu !== b.hasThinkingSubmenu ||
+      a.isAutoOption !== b.isAutoOption ||
+      (a.available !== false) !== (b.available !== false)
+    ) {
+      return false;
+    }
+  }
+  return true;
 }
 
 /**
@@ -388,6 +573,96 @@ export class ModelConfigStore {
     return undefined;
   }
 
+  /**
+   * Tra cứu route đã hiệu chỉnh theo từng `profileId` (vd `uiLabel` EN vs VI,
+   * `hasThinkingSubmenu`, và ngữ nghĩa kép cho `<provider>/auto` khi profile không có mục Auto).
+   */
+  public findResolvedRouteForProfile(
+    provider: BaseModelProvider,
+    modelId: string,
+    profileId?: string,
+  ): ModelRouteDefinition | undefined {
+    const file = this.readFile();
+    const canonical = this.findResolvedRoute(provider, modelId);
+    const cleanProfileId = normalizeProfileKey(profileId);
+    const profileCache = cleanProfileId
+      ? file.providers[provider.id]?.profiles?.[cleanProfileId]
+      : undefined;
+    if (!canonical || !profileCache?.lastRefreshedAt) {
+      return canonical;
+    }
+
+    const profileMatch = profileCache.models.find(
+      (entry) =>
+        entry.available !== false &&
+        entryMatchesModel(entry, canonical.slug, canonical.remoteModelId, provider.id),
+    );
+    if (profileMatch) {
+      return {
+        ...canonical,
+        ...(profileMatch.uiLabel ? { uiLabel: profileMatch.uiLabel } : {}),
+        ...(profileMatch.remoteModelId ? { remoteModelId: profileMatch.remoteModelId } : {}),
+        ...(profileMatch.shortUiVersion ? { shortUiVersion: profileMatch.shortUiVersion } : {}),
+        ...(profileMatch.hasThinkingSubmenu !== undefined
+          ? { hasThinkingSubmenu: profileMatch.hasThinkingSubmenu }
+          : {}),
+        ...(profileMatch.isAutoOption !== undefined
+          ? { isAutoOption: profileMatch.isAutoOption }
+          : {}),
+        ...(profileMatch.capabilityMeta ? { capabilityMeta: profileMatch.capabilityMeta } : {}),
+      };
+    }
+
+    // Ngữ nghĩa kép: nếu profile đã quét nhưng không có mục Auto thật trên UI -> bỏ qua picker, gửi thẳng.
+    if (isAutoSlugForProvider(provider.id, canonical.slug)) {
+      return {
+        ...canonical,
+        isAutoOption: false,
+        skipCapabilitySelection: true,
+      };
+    }
+
+    return canonical;
+  }
+
+  /**
+   * Kiểm tra một `profileId` có hỗ trợ `modelId` dựa trên kết quả quét per-profile hay không.
+   */
+  public getProfileSupportForModel(
+    providerId: string,
+    modelId: string,
+    profileId: string,
+  ): "supported" | "unsupported" | "unknown" {
+    const cleanProvider = providerId.trim().toLowerCase();
+    const cleanModel = modelId.trim().toLowerCase();
+    const cleanProfile = normalizeProfileKey(profileId);
+    if (!cleanProvider || !cleanProfile || !cleanModel) return "unknown";
+    if (isAutoSlugForProvider(cleanProvider, cleanModel)) return "supported";
+
+    const file = this.readFile();
+    const providerCache = file.providers[cleanProvider];
+    const profileCache = providerCache?.profiles?.[cleanProfile];
+    if (!profileCache?.lastRefreshedAt) return "unknown";
+
+    const normalizedSlug = cleanModel.includes("/")
+      ? cleanModel
+      : `${cleanProvider}/${cleanModel}`;
+    const canonicalEntry = providerCache?.models.find(
+      (entry) => entry.slug.toLowerCase() === normalizedSlug,
+    );
+    const hasMatch = profileCache.models.some(
+      (entry) =>
+        entry.available !== false &&
+        entryMatchesModel(
+          entry,
+          normalizedSlug,
+          canonicalEntry?.remoteModelId,
+          cleanProvider,
+        ),
+    );
+    return hasMatch ? "supported" : "unsupported";
+  }
+
   private resolveProviderGroup(
     provider: BaseModelProvider,
     file: ModelStoreFile,
@@ -413,10 +688,15 @@ export class ModelConfigStore {
     } else {
       const seenSlugs = new Set<string>();
       for (const builtin of provider.routes) {
-        if (!builtin.skipCapabilitySelection) continue;
+        if (!builtin.skipCapabilitySelection && !builtin.alwaysAvailable) continue;
+        const discoveredMatch = !builtin.skipCapabilitySelection
+          ? cache!.models.find(entry => entry.slug === builtin.slug)
+          : undefined;
         seenSlugs.add(builtin.slug);
         items.push({
-          baseRoute: builtin,
+          baseRoute: discoveredMatch
+            ? this.mergeDiscoveredIntoBuiltin(builtin, discoveredMatch)
+            : builtin,
           source: "builtin",
           available: true,
           defaultEnabled: true,
@@ -442,7 +722,7 @@ export class ModelConfigStore {
           baseRoute: builtRoute,
           source: "discovered",
           available: entry.available !== false,
-          defaultEnabled: false,
+          defaultEnabled: true,
         });
       }
 
@@ -459,11 +739,40 @@ export class ModelConfigStore {
       }
     }
 
-    const models: ManagedModelView[] = items.map(item =>
-      this.applyOverride(provider.id, item, file.overrides[item.baseRoute.slug]),
-    );
+    const models: ManagedModelView[] = items.map(item => {
+      const view = this.applyOverride(provider.id, item, file.overrides[item.baseRoute.slug]);
+      if (!cache?.profiles) return view;
+      const availableProfileIds = Object.entries(cache.profiles)
+        .filter(([, profileCache]) => {
+          if (!profileCache?.lastRefreshedAt) return false;
+          if (isAutoSlugForProvider(provider.id, view.slug)) return true;
+          return profileCache.models.some(
+            (entry) =>
+              entry.available !== false &&
+              entryMatchesModel(entry, view.slug, view.route.remoteModelId, provider.id),
+          );
+        })
+        .map(([pid]) => pid);
+      return {
+        ...view,
+        availableProfileIds,
+      };
+    });
     const enabledCount = models.filter(model => model.effectiveEnabled).length;
     const availableCount = models.filter(model => model.available).length;
+    const profileSummaries: Record<string, ManagedProviderProfileDiscoverySummary> | undefined =
+      cache?.profiles
+        ? Object.fromEntries(
+            Object.entries(cache.profiles).map(([pid, profileCache]) => [
+              pid,
+              {
+                lastRefreshedAt: profileCache.lastRefreshedAt,
+                lastError: profileCache.lastError,
+                modelCount: profileCache.models.filter((m) => m.available !== false).length,
+              },
+            ]),
+          )
+        : undefined;
 
     return {
       providerId: provider.id,
@@ -473,6 +782,7 @@ export class ModelConfigStore {
       availableCount,
       totalCount: models.length,
       models,
+      ...(profileSummaries ? { profiles: profileSummaries } : {}),
     };
   }
 
@@ -490,6 +800,12 @@ export class ModelConfigStore {
       ...(entry.shortUiVersion ? { shortUiVersion: entry.shortUiVersion } : {}),
       ...(entry.isAccountDefault !== undefined
         ? { isAccountDefault: entry.isAccountDefault }
+        : {}),
+      ...(entry.hasThinkingSubmenu !== undefined
+        ? { hasThinkingSubmenu: entry.hasThinkingSubmenu }
+        : {}),
+      ...(entry.isAutoOption !== undefined
+        ? { isAutoOption: entry.isAutoOption }
         : {}),
       ...(entry.capabilityMeta ? { capabilityMeta: entry.capabilityMeta } : {}),
       ...(entry.contextWindow ? { contextWindow: entry.contextWindow } : {}),
@@ -890,7 +1206,7 @@ export class ModelConfigStore {
       unavailableCount += 1;
     }
     for (const builtinRoute of provider.routes) {
-      if (builtinRoute.skipCapabilitySelection) continue;
+      if (builtinRoute.skipCapabilitySelection || builtinRoute.alwaysAvailable) continue;
       if (incomingSlugs.has(builtinRoute.slug)) continue;
       if (nextModels.some(item => item.slug === builtinRoute.slug)) continue;
       nextModels.push({
@@ -953,6 +1269,232 @@ export class ModelConfigStore {
       discoveredCount: dedupedIncoming.length,
       ...(autoEnabledSlug ? { autoEnabledSlug } : {}),
     };
+  }
+
+  /** Hợp nhất kết quả quét model sống theo từng `profileId`, tự gom trùng theo `remoteModelId` lên catalog provider. */
+  public applyProfileDiscoveryResult(
+    providers: readonly BaseModelProvider[],
+    providerId: ModelProviderId,
+    profileId: string,
+    discovered: readonly DiscoveredModelEntry[],
+  ): DiscoveryMergeOutcome {
+    const provider = providers.find(item => item.id === providerId);
+    if (!provider) {
+      throw new ModelConfigError("PROVIDER_NOT_FOUND", `Unknown provider '${providerId}'.`, 404);
+    }
+    const cleanProfileId = normalizeProfileKey(profileId);
+    if (!cleanProfileId) {
+      throw new ModelConfigError("INVALID_MODEL_PATCH", "'profileId' must be a non-empty string.", 400);
+    }
+    if (discovered.length === 0) {
+      throw new ModelConfigError(
+        "INVALID_MODEL_PATCH",
+        `Discovery for provider '${providerId}' (profile '${cleanProfileId}') returned no models.`,
+        400,
+      );
+    }
+
+    const currentFile = this.readFile();
+    const prevCache = currentFile.providers[providerId];
+    const prevModels = prevCache?.models ?? [];
+    const prevBySlug = new Map(prevModels.map(item => [item.slug, item]));
+    const builtinSlugs = new Set(provider.routes.map(route => route.slug));
+
+    const dedupedIncoming: DiscoveredModelEntry[] = [];
+    const incomingSlugs = new Set<string>();
+    for (const rawEntry of discovered) {
+      const sanitized = sanitizeDiscoveredEntry({ ...rawEntry, providerId, available: true }, providerId);
+      if (!sanitized || incomingSlugs.has(sanitized.slug)) continue;
+      incomingSlugs.add(sanitized.slug);
+      dedupedIncoming.push(sanitized);
+    }
+
+    const nowIso = new Date().toISOString();
+    const nextProfiles: Record<string, ProfileDiscoveryCache> = {
+      ...(prevCache?.profiles ?? {}),
+      [cleanProfileId]: {
+        lastRefreshedAt: nowIso,
+        lastError: null,
+        models: dedupedIncoming,
+      },
+    };
+
+    const aggregatedModels = aggregateProfileModels(providerId, nextProfiles, prevModels);
+    const aggregatedAvailableSlugs = new Set(
+      aggregatedModels.filter((m) => m.available !== false).map((m) => m.slug),
+    );
+
+    let addedCount = 0;
+    let updatedCount = 0;
+    for (const entry of aggregatedModels) {
+      if (entry.available === false) continue;
+      const existedPreviously =
+        prevBySlug.has(entry.slug) ||
+        (!prevCache?.lastRefreshedAt && builtinSlugs.has(entry.slug));
+      if (existedPreviously) updatedCount += 1;
+      else addedCount += 1;
+    }
+
+    let unavailableCount = 0;
+    for (const oldEntry of prevModels) {
+      if (!aggregatedAvailableSlugs.has(oldEntry.slug)) {
+        unavailableCount += 1;
+      }
+    }
+
+    const nextFile: ModelStoreFile = {
+      ...currentFile,
+      providers: {
+        ...currentFile.providers,
+        [providerId]: {
+          lastRefreshedAt: nowIso,
+          lastError: null,
+          models: aggregatedModels,
+          profiles: nextProfiles,
+        },
+      },
+      overrides: { ...currentFile.overrides },
+    };
+
+    let autoEnabledSlug: string | undefined;
+    const candidateSnapshot = this.resolveSnapshot(providers, nextFile);
+    if (candidateSnapshot.totalEnabledCount < 1) {
+      const group = candidateSnapshot.providers.find(item => item.providerId === providerId);
+      const fallbackModel =
+        group?.models.find(m => m.available && m.route.isAccountDefault) ??
+        group?.models.find(m => m.available);
+      if (fallbackModel) {
+        nextFile.overrides[fallbackModel.slug] = {
+          ...(nextFile.overrides[fallbackModel.slug] ?? {}),
+          enabled: true,
+        };
+        autoEnabledSlug = fallbackModel.slug;
+      }
+    }
+
+    const finalSnapshot = this.resolveSnapshot(providers, nextFile);
+    this.assertAtLeastOneEnabled(finalSnapshot);
+    const written = this.writeFile(nextFile);
+
+    return {
+      snapshot: this.resolveSnapshot(providers, written),
+      addedCount,
+      updatedCount,
+      unavailableCount,
+      discoveredCount: dedupedIncoming.length,
+      ...(autoEnabledSlug ? { autoEnabledSlug } : {}),
+    };
+  }
+
+  /** Tự chữa lành danh sách model cho một profile khi runtime quan sát thấy DOM thay đổi (vd đổi tên model). */
+  public reconcileProfileRuntimeModels(
+    providers: readonly BaseModelProvider[],
+    providerId: ModelProviderId,
+    profileId: string,
+    observed: readonly DiscoveredModelEntry[],
+  ): boolean {
+    const cleanProfileId = normalizeProfileKey(profileId);
+    if (!cleanProfileId || observed.length === 0) return false;
+    const currentFile = this.readFile();
+    const existing = currentFile.providers[providerId]?.profiles?.[cleanProfileId];
+
+    const deduped: DiscoveredModelEntry[] = [];
+    const seen = new Set<string>();
+    for (const entry of observed) {
+      const sanitized = sanitizeDiscoveredEntry({ ...entry, providerId, available: true }, providerId);
+      if (!sanitized || seen.has(sanitized.slug)) continue;
+      seen.add(sanitized.slug);
+      deduped.push(sanitized);
+    }
+    if (deduped.length === 0) return false;
+
+    if (existing?.lastRefreshedAt && areProfileModelsEqual(existing.models, deduped)) {
+      return false;
+    }
+
+    this.applyProfileDiscoveryResult(providers, providerId, cleanProfileId, deduped);
+    return true;
+  }
+
+  /** Ghi nhận lỗi refresh cho một profile cụ thể mà vẫn giữ nguyên cache cũ của profile đó. */
+  public recordProfileDiscoveryError(
+    providers: readonly BaseModelProvider[],
+    providerId: ModelProviderId,
+    profileId: string,
+    errorMessage: string,
+  ): ManagedModelsSnapshot {
+    const providerExists = providers.some(provider => provider.id === providerId);
+    if (!providerExists) {
+      throw new ModelConfigError("PROVIDER_NOT_FOUND", `Unknown provider '${providerId}'.`, 404);
+    }
+    const cleanProfileId = normalizeProfileKey(profileId) || "default";
+    const currentFile = this.readFile();
+    const prevCache = currentFile.providers[providerId];
+    const prevProfile = prevCache?.profiles?.[cleanProfileId];
+    const sanitizedError =
+      sanitizeDiscoveryErrorMessage(errorMessage).slice(0, 500) || "Model discovery failed";
+
+    const nextFile: ModelStoreFile = {
+      ...currentFile,
+      providers: {
+        ...currentFile.providers,
+        [providerId]: {
+          lastRefreshedAt: prevCache?.lastRefreshedAt ?? null,
+          lastError: sanitizedError,
+          models: prevCache?.models ?? [],
+          profiles: {
+            ...(prevCache?.profiles ?? {}),
+            [cleanProfileId]: {
+              lastRefreshedAt: prevProfile?.lastRefreshedAt ?? null,
+              lastError: sanitizedError,
+              models: prevProfile?.models ?? [],
+            },
+          },
+        },
+      },
+    };
+    const written = this.writeFile(nextFile);
+    return this.resolveSnapshot(providers, written);
+  }
+
+  /** Xóa cache discovery của một profile (khi user xóa profile khỏi Launcher). */
+  public removeProfileCache(
+    providers: readonly BaseModelProvider[],
+    providerId: ModelProviderId,
+    profileId: string,
+  ): ManagedModelsSnapshot {
+    const providerExists = providers.some(provider => provider.id === providerId);
+    if (!providerExists) {
+      throw new ModelConfigError("PROVIDER_NOT_FOUND", `Unknown provider '${providerId}'.`, 404);
+    }
+    const cleanProfileId = normalizeProfileKey(profileId);
+    const currentFile = this.readFile();
+    const prevCache = currentFile.providers[providerId];
+    if (!cleanProfileId || !prevCache?.profiles?.[cleanProfileId]) {
+      return this.resolveSnapshot(providers, currentFile);
+    }
+
+    const nextProfiles = { ...prevCache.profiles };
+    delete nextProfiles[cleanProfileId];
+    const hasRemainingProfiles = Object.keys(nextProfiles).length > 0;
+    const nextModels = hasRemainingProfiles
+      ? aggregateProfileModels(providerId, nextProfiles, prevCache.models)
+      : [];
+
+    const nextFile: ModelStoreFile = {
+      ...currentFile,
+      providers: {
+        ...currentFile.providers,
+        [providerId]: {
+          lastRefreshedAt: hasRemainingProfiles ? prevCache.lastRefreshedAt : null,
+          lastError: prevCache.lastError,
+          models: nextModels,
+          ...(hasRemainingProfiles ? { profiles: nextProfiles } : {}),
+        },
+      },
+    };
+    const written = this.writeFile(nextFile);
+    return this.resolveSnapshot(providers, written);
   }
 
   /** Ghi nhận lỗi refresh gần nhất mà vẫn bảo toàn nguyên vẹn danh sách model & overrides đã cache. */

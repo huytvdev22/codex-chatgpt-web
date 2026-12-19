@@ -146,7 +146,10 @@ describe("M365 browser worker migration contract", () => {
       "protected readonly defaultHardTimeoutMs = 20 * 60_000;",
     );
     expect(source).toContain(
-      "protected readonly defaultIdleTimeoutMs = 30_000;",
+      "protected readonly defaultIdleTimeoutMs = 90_000;",
+    );
+    expect(source).toContain(
+      "protected readonly defaultNoStartTimeoutMs = 45_000;",
     );
     expect(source).toContain(
       "protected readonly defaultPollingIntervalMs = 250;",
@@ -663,5 +666,116 @@ describe("M365 browser worker migration contract", () => {
     expect(fallbackResult).toBeNull();
     expect(bringToFrontCalled).toBe(false);
     expect(recordedTimeouts).toEqual([1_500, 1_500]);
+  });
+
+  test("M365BrowserWorker hỗ trợ forceReloadConversation và phân tầng stall timeout (120s/180s)", async () => {
+    class InspectableM365Worker extends M365BrowserWorker {
+      public async callNavigate(
+        page: any,
+        options: Parameters<M365BrowserWorker["navigate"]>[1],
+      ): Promise<void> {
+        return this.navigate(page, options);
+      }
+
+      public callResolveStall(
+        observation: Parameters<M365BrowserWorker["resolveGeneratingStallTimeoutMs"]>[0],
+        options?: Parameters<M365BrowserWorker["resolveGeneratingStallTimeoutMs"]>[1],
+      ): number | undefined {
+        return this.resolveGeneratingStallTimeoutMs(observation, options);
+      }
+    }
+
+    const worker = new InspectableM365Worker();
+    let reloadCalls = 0;
+    const convId = "12345678-1234-4234-8234-1234567890ab";
+    const fakePage = {
+      url: () => `https://m365.cloud.microsoft/chat/conversation/${convId}`,
+      reload: async () => {
+        reloadCalls += 1;
+      },
+      goto: async () => {},
+    };
+
+    await worker.callNavigate(fakePage, {
+      prompt: "hi",
+      existingConversationId: convId,
+      forceReloadConversation: true,
+    });
+    expect(reloadCalls).toBe(1);
+
+    const baseStatus = {
+      isGenerating: true,
+      blocks: [],
+      isNew: true,
+      hasContent: false,
+      detectedWebError: "",
+      fastPathRawText: null,
+    };
+    expect(
+      worker.callResolveStall(
+        {
+          text: "",
+          isGenerating: true,
+          isCompleted: false,
+          observedTextLength: 0,
+          isThinking: false,
+          activityKey: "k",
+          status: baseStatus,
+          blocks: [],
+          fastPathActive: false,
+          timedOut: false,
+        },
+        { prompt: "short" },
+      ),
+    ).toBe(120_000);
+
+    expect(
+      worker.callResolveStall(
+        {
+          text: "",
+          isGenerating: true,
+          isCompleted: false,
+          observedTextLength: 0,
+          isThinking: true,
+          activityKey: "k",
+          status: baseStatus,
+          blocks: [],
+          fastPathActive: false,
+          timedOut: false,
+        },
+        { prompt: "short" },
+      ),
+    ).toBe(180_000);
+
+    // forceReloadConversation bị SSO redirect sang login.microsoftonline.com phải settle auth rồi về đúng hội thoại
+    let currentUrl = `https://m365.cloud.microsoft/chat/conversation/${convId}`;
+    let authSettled = false;
+    const gotoUrls: string[] = [];
+    const ssoPage: any = {
+      url: () => currentUrl,
+      reload: async () => {
+        currentUrl = "https://login.microsoftonline.com/common/oauth2/authorize";
+      },
+      goto: async (url: string) => {
+        gotoUrls.push(url);
+        currentUrl = url;
+      },
+      evaluate: async () => {
+        // Giả lập silent SSO tự chuyển về trang chat M365 ngay trong quá trình settle
+        authSettled = true;
+        currentUrl = "https://m365.cloud.microsoft/chat";
+        return false;
+      },
+      waitForLoadState: async () => {},
+    };
+    await worker.callNavigate(ssoPage, {
+      prompt: "hi",
+      existingConversationId: convId,
+      forceReloadConversation: true,
+    });
+    expect(authSettled).toBe(true);
+    expect(gotoUrls).toContain(
+      `https://m365.cloud.microsoft/chat/conversation/${convId}`,
+    );
   });
 });

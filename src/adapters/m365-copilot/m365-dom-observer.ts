@@ -6,7 +6,10 @@ import {
   webHtmlToMarkdown,
   type SemanticMarkdownBlock,
 } from "../web/protocol";
-import type { BaseBrowserRunOptions } from "../web/browser";
+import type {
+  BaseBrowserRunOptions,
+  BrowserObservation,
+} from "../web/browser";
 
 /**
  * Chuyển đổi cây HTML của tin nhắn sang chuỗi Markdown chuẩn hóa (preset riêng cho Microsoft 365 Copilot).
@@ -64,16 +67,15 @@ export interface M365ResponseDomStatus {
   lightweight?: boolean;
   lightweightTextLength?: number;
   hasCodeBlocks?: boolean;
+  isThinking?: boolean;
+  thinkingActivitySignature?: string;
 }
 
 export interface M365CaptureStatusOptions {
   lightweightWhileGenerating?: boolean;
 }
 
-export interface M365ResponseObservation {
-  text: string;
-  isGenerating: boolean;
-  isCompleted: boolean;
+export interface M365ResponseObservation extends BrowserObservation {
   activityKey: string;
   status: M365ResponseDomStatus;
   blocks: SemanticMarkdownBlock[];
@@ -344,9 +346,15 @@ export class M365DomObserver {
             lastMsg.closest("[data-codex-turn-baseline]")),
       );
       // Tin nhắn đã được đánh dấu baseline ở lượt trước tuyệt đối luôn là tin nhắn cũ;
-      // không mở khóa chỉ vì innerHTML/textContent thay đổi do virtual scroll hay Code View.
+      // đồng thời giữ chốt fallback theo số lượng + text nếu virtual scroll remount mất attribute.
+      const isSameAsBaselineWithoutMark =
+        baselineCount > 0 &&
+        aiMessages.length <= baselineCount &&
+        Boolean(before.lastText) &&
+        currentLastText === before.lastText;
       const isLastMsgOld =
         (baselineCount > 0 && isMarkedBaseline) ||
+        isSameAsBaselineWithoutMark ||
         isCancellationMessage;
 
       if (isLastMsgOld) {
@@ -445,18 +453,74 @@ export class M365DomObserver {
       );
       const isInputActionsIdle = Boolean(actionsEl) && !hasSubmitBtn && !stopBtn;
 
+      const allStatusPhrases = [
+        "checking that now",
+        "taking a look",
+        "getting things ready",
+        "digging in",
+        "working on it",
+        "searching the web",
+        "searching work data",
+        "searching",
+        "thinking",
+        "generating response",
+        "putting it together",
+        "putting things together",
+        "gathering thoughts",
+        "looking through your files",
+        "đang xem xét",
+        "đang kiểm tra",
+        "đang chuẩn bị",
+        "đang tìm kiếm",
+        "đang đào sâu",
+        "đang xử lý",
+        "đang suy nghĩ",
+        "đang tạo câu trả lời",
+        "đang tổng hợp",
+      ];
+
+      const computeThinkingSignature = (snippets: string[]): string => {
+        const combined = snippets.join(" | ");
+        if (!combined) return "";
+        let hash = 0x811c9dc5;
+        for (let i = 0; i < combined.length; i += 1) {
+          hash ^= combined.charCodeAt(i);
+          hash = Math.imul(hash, 0x01000193);
+        }
+        return `${combined.length}:${(hash >>> 0).toString(16)}`;
+      };
+
+      const isStatusPhraseLine = (rawLine: string): boolean => {
+        const t = rawLine.trim().toLowerCase();
+        if (!t) return false;
+        return allStatusPhrases.some(
+          sp => t.startsWith(sp) && t.length < sp.length + 35,
+        );
+      };
+
       if (lightweightMode && isGenerating) {
         let codeLineCacheSize = 0;
         liveCodeBlocks.forEach((block) => {
           codeLineCacheSize += collectBlockLines(block).size;
         });
 
+        const statusSnippets: string[] = [];
+        for (const line of currentLastText.split(/\r?\n+/)) {
+          const cleaned = line.replace(/\s+/g, " ").trim();
+          if (cleaned && isStatusPhraseLine(cleaned)) {
+            statusSnippets.push(cleaned);
+          }
+        }
+        const thinkingActivitySignature =
+          computeThinkingSignature(statusSnippets);
+        const isThinking = statusSnippets.length > 0;
+
         const lightweightTextLength =
           currentLastText.length + codeLineCacheSize * 16;
         return {
           isGenerating: true,
           blocks: [],
-          isNew: true,
+          isNew: !isLastMsgOld,
           hasContent:
             (currentLastText.length > 0 || liveCodeBlocks.length > 0) &&
             !isCancellationMessage,
@@ -466,6 +530,8 @@ export class M365DomObserver {
           lightweight: true,
           lightweightTextLength,
           hasCodeBlocks: liveCodeBlocks.length > 0,
+          isThinking,
+          thinkingActivitySignature,
         };
       }
 
@@ -699,39 +765,17 @@ export class M365DomObserver {
       Array.from(clone.childNodes).forEach(child => processNode(child));
       flushInline();
 
-      const allStatusPhrases = [
-        "checking that now",
-        "taking a look",
-        "getting things ready",
-        "digging in",
-        "working on it",
-        "searching the web",
-        "searching work data",
-        "searching",
-        "thinking",
-        "generating response",
-        "putting it together",
-        "putting things together",
-        "gathering thoughts",
-        "looking through your files",
-        "đang xem xét",
-        "đang kiểm tra",
-        "đang chuẩn bị",
-        "đang tìm kiếm",
-        "đang đào sâu",
-        "đang xử lý",
-        "đang suy nghĩ",
-        "đang tạo câu trả lời",
-        "đang tổng hợp",
-      ];
-
+      const statusSnippets: string[] = [];
       const filteredBlocks = rawBlocks.filter(b => {
-        const t = b.text.trim().toLowerCase();
-        const isStatus = allStatusPhrases.some(
-          sp => t.startsWith(sp) && t.length < sp.length + 35,
-        );
+        const isStatus = isStatusPhraseLine(b.text);
+        if (isStatus && b.text.trim()) {
+          statusSnippets.push(b.text.trim().replace(/\s+/g, " "));
+        }
         return (b.text.length > 0 && !isStatus) || b.tag === "hr";
       });
+      const thinkingActivitySignature =
+        computeThinkingSignature(statusSnippets);
+      const isThinking = Boolean(isGenerating && statusSnippets.length > 0);
 
       const signatureOccurrences = new Map<string, number>();
       const blocks = filteredBlocks.map((b, idx) => {
@@ -764,6 +808,8 @@ export class M365DomObserver {
         fastPathRawText,
         isInputActionsIdle,
         hasCodeBlocks: liveCodeBlocks.length > 0,
+        isThinking,
+        thinkingActivitySignature,
       };
     }, {
       before: beforeState,
@@ -795,10 +841,18 @@ export class M365DomObserver {
       ? responseState.lastFastPathText
       : responseState.lastBlocks.map(block => block.text).join("\n");
 
+    const observedLen =
+      text.length || status.lightweightTextLength || 0;
+    const isThinking = Boolean(status.isGenerating && status.isThinking);
+    const thoughtSignature = status.thinkingActivitySignature || "";
+
     return {
       text,
       isGenerating: status.isGenerating,
       isCompleted: !status.isGenerating && status.hasContent,
+      hasNewResponse: status.isNew,
+      observedTextLength: observedLen,
+      isThinking,
       activityKey: [
         status.isGenerating,
         status.lightweight === true ? status.lightweightTextLength ?? 0 : "",
@@ -807,6 +861,7 @@ export class M365DomObserver {
         responseState.lastBlocks
           .map(block => `${block.key}:${block.text.length}`)
           .join("|"),
+        ...(thoughtSignature ? [`thought:${thoughtSignature}`] : []),
       ].join(":"),
       status,
       blocks: responseState.lastBlocks,

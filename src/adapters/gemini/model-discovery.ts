@@ -34,17 +34,22 @@ export function normalizeGeminiSlugFromLabel(uiLabel: string): string {
 /**
  * Chuẩn hóa danh sách mục đọc được từ Mode Picker của `gemini.google.com`
  * thành `DiscoveredModelEntry[]`:
- * - Giao diện mới (`Auto`, `Everyday help / 4 Hydrogen`, `Deeper analysis / 4 Neon`, ...):
- *   chuẩn hóa từng mục sang `gemini/auto`, `gemini/4-hydrogen`, `gemini/4-neon`...
+ * - Giao diện mới (`Auto` / `Tự động`, `Helium` / `Heli`, `Neon`, ...):
+ *   chuẩn hóa từng mục kèm `remoteModelId`, `hasThinkingSubmenu`, `isAutoOption`.
  * - Giao diện cổ điển không có submenu Thinking level (`Fast`, `Thinking`, `Pro`):
- *   gom về model mặc định `gemini/4-hydrogen`.
+ *   trả về `gemini/auto` với `isAutoOption: false` (giữ mặc định, không chọn tên model hardcode).
  */
 export function buildGeminiDiscoveredModels(
   rawItems: readonly RawGeminiDomModeItem[],
   hasThinkingSubmenu = true,
 ): DiscoveredModelEntry[] {
   const cleaned = rawItems
-    .filter((item) => !item.isDisabled && item.label.trim().length > 0)
+    .filter(
+      (item) =>
+        !item.isDisabled &&
+        !(item.modeId && /^upsell_/i.test(item.modeId.trim())) &&
+        item.label.trim().length > 0,
+    )
     .map((item) => ({
       ...item,
       uiLabel: cleanGeminiUiLabel(item),
@@ -52,19 +57,7 @@ export function buildGeminiDiscoveredModels(
     .filter((item) => item.uiLabel.length > 0);
 
   if (cleaned.length === 0) {
-    return [
-      {
-        slug: "gemini/4-hydrogen",
-        providerId: "gemini",
-        displayName: "Gemini Web - 4 Hydrogen",
-        description: "Everyday help — 4 Hydrogen qua Gemini Web",
-        uiLabel: "4 Hydrogen",
-        isAccountDefault: true,
-        contextWindow: 1_000_000,
-        inputModalities: ["text", "image"],
-        defaultReasoningLevel: "medium",
-      },
-    ];
+    return [];
   }
 
   // Giao diện cổ điển không có submenu Thinking level mà dùng Fast / Thinking / Pro trực tiếp
@@ -76,12 +69,14 @@ export function buildGeminiDiscoveredModels(
     const modeNames = cleaned.map((item) => item.uiLabel).join(" / ");
     return [
       {
-        slug: "gemini/4-hydrogen",
+        slug: "gemini/auto",
         providerId: "gemini",
-        displayName: "Gemini Web - 4 Hydrogen",
+        displayName: "Gemini Web - Auto",
         description: `Gemini Web (${modeNames})`,
-        uiLabel: "4 Hydrogen",
+        uiLabel: "Auto",
         isAccountDefault: true,
+        isAutoOption: false,
+        hasThinkingSubmenu: false,
         contextWindow: 1_000_000,
         inputModalities: ["text", "image"],
         defaultReasoningLevel: "medium",
@@ -89,18 +84,21 @@ export function buildGeminiDiscoveredModels(
     ];
   }
 
-  // Giao diện có danh sách model cụ thể (vd Auto, 4 Hydrogen, 4 Neon)
+  // Giao diện có danh sách model cụ thể (vd Auto, Helium/Heli, Neon...): ưu tiên Auto làm mặc định (có ở cả Free lẫn Pro)
   const defaultItem =
-    cleaned.find((item) => item.isChecked && !/^auto$/i.test(item.uiLabel)) ??
-    cleaned.find((item) => !/^auto$/i.test(item.uiLabel)) ??
+    cleaned.find((item) => /^auto$/i.test(item.uiLabel)) ??
+    cleaned.find((item) => item.isChecked) ??
     cleaned[0]!;
 
   const results: DiscoveredModelEntry[] = [];
   const seen = new Set<string>();
 
   for (const item of cleaned) {
+    const isAutoOption = /^auto$/i.test(item.uiLabel);
     const isPrimary = item === defaultItem;
-    const slug = normalizeGeminiSlugFromLabel(item.uiLabel);
+    const slug = isAutoOption
+      ? "gemini/auto"
+      : normalizeGeminiSlugFromLabel(item.uiLabel);
     if (seen.has(slug)) continue;
     seen.add(slug);
 
@@ -117,6 +115,8 @@ export function buildGeminiDiscoveredModels(
       uiLabel: item.uiLabel,
       ...(item.modeId ? { remoteModelId: item.modeId } : {}),
       isAccountDefault: isPrimary,
+      isAutoOption,
+      hasThinkingSubmenu: isAutoOption ? false : hasThinkingSubmenu,
       contextWindow: 1_000_000,
       inputModalities: ["text", "image"],
       defaultReasoningLevel: "medium",
@@ -183,20 +183,20 @@ export class GeminiModelDiscovery {
       }
       await menu.waitFor({ state: "visible", timeout: 2_000 });
 
-      const probe = await menu
-        .evaluate((menuEl, selectors) => {
-          const hasThinkingSubmenu = Boolean(
-            menuEl.querySelector(selectors.thinkingLevelTrigger),
-          );
-          const items = Array.from(
-            menuEl.querySelectorAll<HTMLElement>(selectors.modeRadioItem),
+    const probe = await menu
+      .evaluate((menuEl, selectors) => {
+        const hasThinkingSubmenu = Boolean(
+          menuEl.querySelector(selectors.thinkingLevelTrigger),
+        );
+        const items = Array.from(
+          menuEl.querySelectorAll<HTMLElement>(selectors.modeRadioItem),
+        )
+          .filter(
+            (el) =>
+              !el.closest(".submenu-container, [data-nested]") &&
+              el.closest('gem-menu[role="menu"], [role="menu"]') === menuEl,
           )
-            .filter(
-              (el) =>
-                !el.closest('.submenu-container, [data-nested]') &&
-                el.closest('gem-menu[role="menu"], [role="menu"]') === menuEl,
-            )
-            .map((el) => {
+          .map((el) => {
             const labelEl = el.querySelector<HTMLElement>(".label");
             const sublabelEl = el.querySelector<HTMLElement>(".sublabel");
             const spanLines = Array.from(el.querySelectorAll<HTMLElement>("span"))
@@ -219,22 +219,25 @@ export class GeminiModelDiscovery {
             const testId = el.getAttribute("data-test-id") || "";
             const testIdMatch = /^bard-mode-option-(.+)$/i.exec(testId);
             const modeId = el.getAttribute("data-mode-id") || testIdMatch?.[1] || undefined;
+            const isUpsell =
+              Boolean(modeId && /^upsell_/i.test(modeId)) ||
+              Boolean(el.querySelector('[data-test-id*="upsell" i]'));
             return {
               label,
               ...(sublabel ? { sublabel } : {}),
               ...(modeId ? { modeId } : {}),
               isChecked: el.getAttribute("aria-checked") === "true",
-              isDisabled: el.getAttribute("aria-disabled") === "true",
+              isDisabled: el.getAttribute("aria-disabled") === "true" || isUpsell,
             };
           });
-          return { hasThinkingSubmenu, items };
-        }, {
-          thinkingLevelTrigger: GEMINI_SELECTORS.thinkingLevelTrigger,
-          modeRadioItem: GEMINI_SELECTORS.modeRadioItem,
-        })
-        .catch(() => ({ hasThinkingSubmenu: true, items: [] }));
+        return { hasThinkingSubmenu, items };
+      }, {
+        thinkingLevelTrigger: GEMINI_SELECTORS.thinkingLevelTrigger,
+        modeRadioItem: GEMINI_SELECTORS.modeRadioItem,
+      })
+      .catch(() => ({ hasThinkingSubmenu: true, items: [] }));
 
-      return buildGeminiDiscoveredModels(probe.items, probe.hasThinkingSubmenu);
+    return buildGeminiDiscoveredModels(probe.items, probe.hasThinkingSubmenu);
     } finally {
       if (menuOpened) {
         await page.keyboard.press("Escape").catch(() => {});

@@ -11,7 +11,10 @@ import {
   selectPreferredChatGptResponse,
   type ChatGptResponseBaseline,
 } from "../src/adapters/chatgpt";
-import { BaseWebBrowserWorker } from "../src/adapters/web/browser";
+import {
+  BaseWebBrowserWorker,
+  BrowserComposerBusyError,
+} from "../src/adapters/web/browser";
 import { PerformanceTurnContext } from "../src/adapters/web/execution/performance-turn-context";
 
 class TestableChatGptWorker extends ChatGptBrowserWorker {
@@ -794,22 +797,39 @@ describe("ChatGptBrowserWorker, DomObserver, ClipboardSalvage & CapabilityPicker
     helper.waitForVisibleComposer = async () => {};
     helper.waitForComposerIdle = async () => {};
 
-    await expect(
-      helper.prepareProvider(stuckDisabledPage, {
+    const { ModelConfigStore } = await import("../src/models/model-config-store");
+    const { ModelRegistry } = await import("../src/models/model-registry");
+    const store = ModelConfigStore.getInstance();
+    const providers = ModelRegistry.getInstance().listProviders();
+    store.applyDiscoveryResult(providers, "chatgpt", [
+      {
+        slug: "chatgpt/gpt-6",
+        providerId: "chatgpt",
+        displayName: "ChatGPT - GPT-6",
+        uiLabel: "GPT-6",
+        shortUiVersion: "6",
+      },
+    ]);
+    try {
+      await expect(
+        helper.prepareProvider(stuckDisabledPage, {
+          modelSlug: "chatgpt/gpt-6",
+          reasoning: "medium",
+        }),
+      ).rejects.toThrow(/Không thể chuyển sang model/);
+
+      readinessChecks = 0;
+      currentModel = "GPT-6.2";
+      menuOpen = false;
+      viewMode = "simple";
+      await helper.prepareProvider(makeDelayedPage(false), {
         modelSlug: "chatgpt/gpt-6",
         reasoning: "medium",
-      }),
-    ).rejects.toThrow(/Không thể chuyển sang model/);
-
-    readinessChecks = 0;
-    currentModel = "GPT-6.2";
-    menuOpen = false;
-    viewMode = "simple";
-    await helper.prepareProvider(makeDelayedPage(false), {
-      modelSlug: "chatgpt/gpt-6",
-      reasoning: "medium",
-    });
-    expect(currentModel).toBe("GPT-6");
+      });
+      expect(currentModel).toBe("GPT-6");
+    } finally {
+      store.resetAll(providers);
+    }
   });
 
   test("ChatGptCapabilityPicker không click lại radio đã checked và cache đúng khi thiếu attr effort", async () => {
@@ -1379,5 +1399,278 @@ describe("ChatGptBrowserWorker, DomObserver, ClipboardSalvage & CapabilityPicker
 
     expect(result).toEqual({ modelSelected: true, effortAdjusted: true });
     expect(touchedDom).toBe(false);
+  });
+
+  test("ChatGptDomObserver đưa thinking signature vào activityKey và ChatGptBrowserWorker giới hạn stall theo networkState", () => {
+    const observer = new ChatGptDomObserver();
+    const state = observer.createRuntimeState();
+    const baseline = {
+      assistantIds: [],
+      assistantCount: 0,
+      initialLatestText: "",
+      previousLatestText: "",
+      hasSeenGenerating: false,
+      stableCount: 0,
+    };
+
+    const thinking1 = observer.applyStatus(
+      state,
+      baseline,
+      {
+        isGenerating: true,
+        hasNewResponse: false,
+        hasCopyControl: false,
+        rawHtml: "",
+        rawText: "",
+        singleCodeBlockText: null,
+        lightweightLength: 0,
+        isThinking: true,
+        thoughtActivitySignature: "12:abc",
+      },
+      true,
+      "in_flight",
+    );
+    const thinking2 = observer.applyStatus(
+      state,
+      baseline,
+      {
+        isGenerating: true,
+        hasNewResponse: false,
+        hasCopyControl: false,
+        rawHtml: "",
+        rawText: "",
+        singleCodeBlockText: null,
+        lightweightLength: 0,
+        isThinking: true,
+        thoughtActivitySignature: "28:def",
+      },
+      true,
+      "in_flight",
+    );
+    expect(thinking1.isThinking).toBe(true);
+    expect(thinking1.activityKey).not.toBe(thinking2.activityKey);
+    expect(thinking1.activityKey).toContain("thought:12:abc");
+    expect(thinking2.activityKey).toContain("thought:28:def");
+
+    class InspectableChatGptWorker extends ChatGptBrowserWorker {
+      public callResolveStall(
+        observation: Parameters<ChatGptBrowserWorker["resolveGeneratingStallTimeoutMs"]>[0],
+        options?: Parameters<ChatGptBrowserWorker["resolveGeneratingStallTimeoutMs"]>[1],
+      ): number | undefined {
+        return this.resolveGeneratingStallTimeoutMs(observation, options);
+      }
+    }
+
+    const worker = new InspectableChatGptWorker();
+    expect(
+      worker.callResolveStall(
+        {
+          text: "",
+          isGenerating: true,
+          isCompleted: false,
+          hasCopyControl: false,
+          networkInFlight: false,
+          networkState: "finished",
+          timedOut: false,
+        },
+        { prompt: "short" },
+      ),
+    ).toBe(60_000);
+
+    expect(
+      worker.callResolveStall(
+        {
+          text: "",
+          isGenerating: true,
+          isCompleted: false,
+          hasCopyControl: false,
+          networkInFlight: false,
+          networkState: "finished",
+          timedOut: false,
+        },
+        { prompt: "short", idleTimeoutMs: 120_000 },
+      ),
+    ).toBe(120_000);
+
+    expect(
+      worker.callResolveStall(
+        {
+          text: "",
+          isGenerating: true,
+          isCompleted: false,
+          hasCopyControl: false,
+          isThinking: true,
+          networkInFlight: true,
+          networkState: "in_flight",
+          timedOut: false,
+        },
+        { prompt: "short", reasoning: "high" },
+      ),
+    ).toBe(360_000);
+  });
+
+  test("submitPrompt ném BrowserComposerBusyError nếu nút Stop kẹt suốt 15s và chưa từng bấm Send", async () => {
+    const worker = new TestableChatGptWorker();
+    const realNow = Date.now;
+    let fakeNow = 1_000_000;
+    Date.now = () => fakeNow;
+    try {
+      const stopLoc = {
+        isVisible: async () => true,
+      };
+      const fakePage = {
+        waitForTimeout: async () => {
+          fakeNow += 20_000;
+        },
+        locator: (selector: string) => {
+          if (selector.includes("stop-button")) {
+            return { count: async () => 1, nth: () => stopLoc };
+          }
+          return { count: async () => 0 };
+        },
+      } as unknown as Page;
+
+      await expect(
+        worker.callSubmitPrompt(fakePage, { prompt: "hello" }),
+      ).rejects.toBeInstanceOf(BrowserComposerBusyError);
+    } finally {
+      Date.now = realNow;
+    }
+  });
+
+  test("ChatGptDomObserver hoàn tất dù networkInFlight=true khi DOM đã settled (turnState=complete hoặc copy control) và giữ guard an toàn", () => {
+    const observer = new ChatGptDomObserver();
+    const baseBaseline: ChatGptResponseBaseline = {
+      assistantIds: ["msg-old"],
+      assistantCount: 1,
+      initialLatestText: "Previous",
+      previousLatestText: "Previous",
+      hasSeenGenerating: true,
+      stableCount: 0,
+    };
+
+    // 1. completedWithTurnStateDespiteStream: networkInFlight=true, isGenerating=false, turnState="complete", hasCopyControl=true -> xong tại stableCycles === 2
+    const state1 = observer.createRuntimeState();
+    const baseline1 = { ...baseBaseline };
+    const makeTurnStateStatus = (overrides: Partial<Parameters<ChatGptDomObserver["applyStatus"]>[2]> = {}) => ({
+      isGenerating: false,
+      hasNewResponse: true,
+      responseId: "msg-new-1",
+      turnState: "complete",
+      hasCopyControl: true,
+      rawHtml: "<p>OK</p>",
+      rawText: "OK",
+      singleCodeBlockText: null,
+      ...overrides,
+    });
+
+    // Poll 0: lần đầu nhận text mới -> stableCycles = 0
+    expect(observer.applyStatus(state1, baseline1, makeTurnStateStatus(), true).isCompleted).toBe(false);
+    // Poll 1: stableCycles = 1 -> vẫn chờ thêm 1 nhịp
+    expect(observer.applyStatus(state1, baseline1, makeTurnStateStatus(), true).isCompleted).toBe(false);
+    // Poll 2: stableCycles = 2 -> completedWithTurnStateDespiteStream = true
+    const doneWithTurnState = observer.applyStatus(state1, baseline1, makeTurnStateStatus(), true);
+    expect(doneWithTurnState.isCompleted).toBe(true);
+    expect(doneWithTurnState.domGenerating).toBe(false);
+    expect(doneWithTurnState.isGenerating).toBe(true);
+
+    // 2. completedWithCopyDespiteStream: turnState=undefined, hasCopyControl=true -> xong tại stableCycles === 4
+    const state2 = observer.createRuntimeState();
+    const baseline2 = { ...baseBaseline };
+    for (let i = 0; i < 4; i += 1) {
+      expect(
+        observer.applyStatus(
+          state2,
+          baseline2,
+          makeTurnStateStatus({ responseId: "msg-new-2", turnState: undefined }),
+          true,
+        ).isCompleted,
+      ).toBe(false);
+    }
+    expect(
+      observer.applyStatus(
+        state2,
+        baseline2,
+        makeTurnStateStatus({ responseId: "msg-new-2", turnState: undefined }),
+        true,
+      ).isCompleted,
+    ).toBe(true);
+
+    // 3. Guard an toàn: isGenerating === true hoặc <webResponse> chưa đóng -> không hoàn tất dù stableCycles cao
+    const stateGuard = observer.createRuntimeState();
+    const baselineGuard = { ...baseBaseline };
+    for (let i = 0; i < 6; i += 1) {
+      expect(
+        observer.applyStatus(
+          stateGuard,
+          baselineGuard,
+          makeTurnStateStatus({ isGenerating: true }),
+          true,
+        ).isCompleted,
+      ).toBe(false);
+    }
+
+    const stateUnclosed = observer.createRuntimeState();
+    const baselineUnclosed = { ...baseBaseline };
+    for (let i = 0; i < 6; i += 1) {
+      expect(
+        observer.applyStatus(
+          stateUnclosed,
+          baselineUnclosed,
+          makeTurnStateStatus({
+            rawHtml: "<p>&lt;webResponse&gt;dang stream</p>",
+            rawText: "<webResponse>dang stream",
+          }),
+          true,
+        ).isCompleted,
+      ).toBe(false);
+    }
+  });
+
+  test("ChatGptBrowserWorker.resolveNextPollDelayMs chỉ giãn 450ms khi DOM đang sinh và rút xuống 150ms khi DOM đã xong", () => {
+    class PollInspectableChatGptWorker extends ChatGptBrowserWorker {
+      public callResolveNextPollDelayMs(
+        observation: Parameters<ChatGptBrowserWorker["resolveNextPollDelayMs"]>[0],
+        defaultDelayMs: number,
+        options: Parameters<ChatGptBrowserWorker["resolveNextPollDelayMs"]>[2],
+      ): number {
+        return this.resolveNextPollDelayMs(observation, defaultDelayMs, options);
+      }
+    }
+
+    const worker = new PollInspectableChatGptWorker();
+    expect(
+      worker.callResolveNextPollDelayMs(
+        {
+          text: "",
+          isGenerating: true,
+          domGenerating: true,
+          isCompleted: false,
+          hasNewResponse: true,
+          hasCopyControl: false,
+          networkInFlight: true,
+          timedOut: false,
+        },
+        250,
+        { prompt: "hi" },
+      ),
+    ).toBe(450);
+
+    expect(
+      worker.callResolveNextPollDelayMs(
+        {
+          text: "OK",
+          isGenerating: true,
+          domGenerating: false,
+          isCompleted: false,
+          hasNewResponse: true,
+          hasCopyControl: true,
+          networkInFlight: true,
+          timedOut: false,
+        },
+        250,
+        { prompt: "hi" },
+      ),
+    ).toBe(150);
   });
 });

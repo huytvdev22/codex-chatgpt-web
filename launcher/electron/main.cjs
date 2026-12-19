@@ -57,10 +57,13 @@ const { createResponseParseStore } = require("./infra/response-parse-store.cjs")
 const { MAX_BROWSER_TABS } = require("./browser/turn-tab-manager.cjs");
 const { createModelsStore } = require("./infra/models-store.cjs");
 const { createLimitsStore } = require("./infra/limits-store.cjs");
+const { createAssistantConfigStore } = require("./infra/assistant-config-store.cjs");
+const { createCodexTelegramMcpStore } = require("./infra/codex-telegram-mcp-store.cjs");
 const { embeddedRuntimeInvocation, runtimeBundlePaths } = require("./runtime/runtime-command.cjs");
 const { RuntimeHost } = require("./runtime/runtime-host.cjs");
 const { ensurePackagedRuntime, waitForPackagedRuntimeSource } = require("./runtime/runtime-install.cjs");
 const { RuntimeSupervisor } = require("./runtime/runtime-supervisor.cjs");
+const { AssistantSupervisor } = require("./runtime/assistant-supervisor.cjs");
 
 const isDev = Boolean(process.env.VITE_DEV_SERVER_URL);
 const SOURCE_ROOT = path.resolve(__dirname, "../..");
@@ -109,6 +112,8 @@ let finishRuntimeStartup;
 const runtimeStartup = new Promise(resolve => { finishRuntimeStartup = resolve; });
 let browserControl = null;
 let runtimeSupervisor = null;
+let assistantSupervisor = null;
+let assistantConfigStore = null;
 let trayController = null;
 let catalogMonitor = null;
 let authRefreshScheduler = null;
@@ -298,6 +303,7 @@ async function requestQuit() {
     if (activeOperation) {
       throw new Error(`Wait for ${activeOperation} to finish before quitting Codex Hub`);
     }
+    await assistantSupervisor?.shutdown({ timeoutMs: 3000 }).catch(() => {});
     await runtimeSupervisor?.shutdown({ cancelActiveTurns: true, force: true });
     catalogMonitor?.stop();
     authRefreshScheduler?.stop?.();
@@ -551,6 +557,21 @@ async function start() {
     () => runtimeHost?.runtimeConfigSnapshot?.()?.config ?? null,
     () => browserHost?.listProviders?.() ?? [],
   );
+  assistantConfigStore = createAssistantConfigStore({
+    dataDir: LAUNCHER_PROFILE.assistantDataDir,
+    workspaceDir: LAUNCHER_PROFILE.assistantWorkspaceDir,
+    coreHome: CORE_HOME,
+    gatewayUrlProvider: () => {
+      const cfg = runtimeHost?.runtimeConfigSnapshot?.()?.config;
+      if (cfg && Number.isInteger(cfg.port) && cfg.port > 0) {
+        return `http://${cfg.host || "127.0.0.1"}:${cfg.port}`;
+      }
+      return "http://127.0.0.1:17841";
+    },
+  });
+  const codexTelegramMcpStore = createCodexTelegramMcpStore({
+    codexConfigPath: path.join(LAUNCHER_PROFILE.codexHome, "config.toml"),
+  });
 
   let limitsWatchDebounce = null;
   let limitsWatcher = null;
@@ -582,6 +603,76 @@ async function start() {
     limitsWatcher = null;
   }
 
+  const modelsStore = createModelsStore(
+    path.join(CORE_HOME, "models.json"),
+    () => runtimeHost?.runtimeConfigSnapshot?.()?.config ?? null,
+  );
+  const inFlightProfileDiscoveries = new Set();
+  const toRuntimeModelProviderId = (providerId) =>
+    providerId === "m365" ? "m365-copilot" : providerId;
+  const scheduleProfileModelDiscovery = (launcherProviderId, profileId) => {
+    const runtimeProviderId = toRuntimeModelProviderId(
+      String(launcherProviderId || "").trim().toLowerCase(),
+    );
+    const cleanProfileId = String(profileId || "default").trim().toLowerCase();
+    if (!runtimeProviderId || !cleanProfileId || quitting) return;
+    const key = `${runtimeProviderId}::${cleanProfileId}`;
+    if (inFlightProfileDiscoveries.has(key)) return;
+    inFlightProfileDiscoveries.add(key);
+    void (async () => {
+      try {
+        const outcome = await modelsStore.refreshModels(runtimeProviderId, cleanProfileId);
+        if (outcome?.snapshot && !quitting && mainWindow && !mainWindow.isDestroyed()) {
+          send("launcher:models-changed", outcome.snapshot);
+        }
+      } catch (error) {
+        logger.warn("models.profile_discovery_skipped", {
+          providerId: runtimeProviderId,
+          profileId: cleanProfileId,
+          message: error instanceof Error ? error.message : String(error),
+        });
+      } finally {
+        inFlightProfileDiscoveries.delete(key);
+      }
+    })();
+  };
+  let migrationDiscoveryScheduled = false;
+  const scheduleMissingProfileModelDiscoveries = () => {
+    if (migrationDiscoveryScheduled || quitting) return;
+    migrationDiscoveryScheduled = true;
+    const timer = setTimeout(() => {
+      void (async () => {
+        if (quitting) return;
+        const conn = runtimeHost?.runtimeConfigSnapshot?.()?.config ?? null;
+        if (!conn?.host || !conn?.port || !conn?.controlToken) return;
+        const profilesByProvider = stateStore.read().providerProfiles || {};
+        for (const [launcherProviderId, group] of Object.entries(profilesByProvider)) {
+          if (quitting) return;
+          const runtimeProviderId = toRuntimeModelProviderId(launcherProviderId);
+          const list = Array.isArray(group?.profiles) ? group.profiles : [];
+          for (const profile of list) {
+            if (quitting) return;
+            if (profile?.authenticated !== true || !profile?.id) continue;
+            if (modelsStore.hasProfileDiscoveryCache(runtimeProviderId, profile.id)) continue;
+            try {
+              const outcome = await modelsStore.refreshModels(runtimeProviderId, profile.id);
+              if (outcome?.snapshot && !quitting && mainWindow && !mainWindow.isDestroyed()) {
+                send("launcher:models-changed", outcome.snapshot);
+              }
+            } catch (error) {
+              logger.warn("models.initial_profile_scan_skipped", {
+                providerId: runtimeProviderId,
+                profileId: profile.id,
+                message: error instanceof Error ? error.message : String(error),
+              });
+            }
+          }
+        }
+      })();
+    }, 3_000);
+    if (typeof timer.unref === "function") timer.unref();
+  };
+
   new IpcRouter({
     app,
     logger,
@@ -601,11 +692,11 @@ async function start() {
     ),
     performanceStore,
     responseParseStore: createResponseParseStore({ coreHome: CORE_HOME }),
-    modelsStore: createModelsStore(
-      path.join(CORE_HOME, "models.json"),
-      () => runtimeHost?.runtimeConfigSnapshot?.()?.config ?? null,
-    ),
+    modelsStore,
     limitsStore,
+    assistantConfigStore,
+    codexTelegramMcpStore,
+    getAssistantSupervisor: () => assistantSupervisor,
     syncFailoverSettings,
     syncAudioMute: (muted) => audioMuteController.setMuted(muted),
     launcherProfile: LAUNCHER_PROFILE,
@@ -697,6 +788,25 @@ async function start() {
     publishOperation,
     supervisor: runtimeSupervisor,
   });
+  assistantSupervisor = new AssistantSupervisor({
+    app,
+    logger,
+    sourceRoot: SOURCE_ROOT,
+    runtimeRootProvider,
+    launcherProfile: LAUNCHER_PROFILE.kind,
+    coreHome: CORE_HOME,
+    launcherUserData,
+    configStore: assistantConfigStore,
+    codexTelegramMcpStore,
+    gatewayUrlProvider: () => {
+      const cfg = runtimeHost?.runtimeConfigSnapshot?.()?.config;
+      if (cfg && Number.isInteger(cfg.port) && cfg.port > 0) {
+        return `http://${cfg.host || "127.0.0.1"}:${cfg.port}`;
+      }
+      return "http://127.0.0.1:17841";
+    },
+    onStateChanged: (assistantState) => send("launcher:assistant-state", assistantState),
+  });
   const legacyChromeTempRoot = path.join(launcherUserData, "chrome-login-tmp");
   try {
     fs.rmSync(legacyChromeTempRoot, { recursive: true, force: true });
@@ -764,6 +874,7 @@ async function start() {
             .catch(() => {});
         }
       }
+      scheduleProfileModelDiscovery(providerId, profileId);
     },
   });
   await browserHost.ready();
@@ -1037,6 +1148,19 @@ async function start() {
     send("launcher:state-changed", state);
     publishOperation({ name: "runtime-start", status: "failed", message });
   }).finally(finishRuntimeStartup);
+
+  if (!launcherSmokeTest && !IS_DEV_PROFILE) {
+    void runtimeStartup.then(() => {
+      if (quitting) return;
+      scheduleMissingProfileModelDiscoveries();
+      if (!assistantConfigStore?.shouldAutoStart?.()) return;
+      void assistantSupervisor?.start?.().catch((error) => {
+        logger.warn("assistant.autostart_failed", {
+          message: error instanceof Error ? error.message : String(error),
+        });
+      });
+    });
+  }
 
   app.on("before-quit", (event) => {
     authRefreshScheduler?.stop?.();

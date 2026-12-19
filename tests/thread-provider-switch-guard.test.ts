@@ -222,8 +222,7 @@ describe("ResponsesService cross-provider guard & same-provider switching", () =
       expect(errJson.error.type).toBe("invalid_request_error");
       expect(errJson.error.message).toContain("gemini");
       expect(errJson.error.message).toContain("chatgpt");
-      expect(errJson.error.message).toContain("gemini/4-hydrogen");
-      expect(errJson.error.message).toContain("gemini/4-neon");
+      expect(errJson.error.message).toContain("gemini/auto");
       expect(dispatched.length).toBe(countBeforeBlock);
 
       // 5. Request sinh tiêu đề nền vẫn không bị chặn
@@ -400,19 +399,36 @@ describe("CapabilityPicker fail-closed model switching across 4 adapters", () =>
     workerHelper.waitForVisibleComposer = async () => {};
     workerHelper.waitForComposerIdle = async () => {};
 
-    const noTriggerPage = {
-      url: () => "https://gemini.google.com/app/abc123",
-      locator: () => ({
-        first: () => ({ isVisible: async () => false }),
-      }),
-    } as unknown as Page;
+    const { ModelConfigStore } = await import("../src/models/model-config-store");
+    const store = ModelConfigStore.getInstance();
+    const providers = ModelRegistry.getInstance().listProviders();
+    store.applyDiscoveryResult(providers, "gemini", [
+      {
+        slug: "gemini/4-neon",
+        providerId: "gemini",
+        displayName: "Gemini Web - 4 Neon",
+        uiLabel: "4 Neon",
+        remoteModelId: "e6fa609c3fa255c0",
+      },
+    ]);
+    try {
+      const noTriggerPage = {
+        url: () => "https://gemini.google.com/app/abc123",
+        evaluate: async () => false,
+        locator: () => ({
+          first: () => ({ isVisible: async () => false }),
+        }),
+      } as unknown as Page;
 
-    await expect(
-      workerHelper.prepareProvider(noTriggerPage, {
-        modelSlug: "gemini/4-neon",
-        reasoning: "high",
-      }),
-    ).rejects.toThrow(/Không thể chuyển sang model/);
+      await expect(
+        workerHelper.prepareProvider(noTriggerPage, {
+          modelSlug: "gemini/4-neon",
+          reasoning: "high",
+        }),
+      ).rejects.toThrow(/Không thể chuyển sang model/);
+    } finally {
+      store.resetAll(providers);
+    }
   });
 
   test("ChatGptCapabilityPicker fail-closed khi yêu cầu model non-default trên tài khoản không có switcher", async () => {
@@ -445,18 +461,34 @@ describe("CapabilityPicker fail-closed model switching across 4 adapters", () =>
     helper.waitForVisibleComposer = async () => {};
     helper.waitForComposerIdle = async () => {};
 
-    await expect(
-      helper.prepareProvider(
-        {
-          url: () => "https://chatgpt.com/c/6afae1f3-e4f0-83ec-8aca-7c8649cfde1c",
-          locator: () => ({
-            first: () => ({ isVisible: async () => false }),
-            count: async () => 0,
-          }),
-        } as unknown as Page,
-        { modelSlug: "chatgpt/gpt-6", reasoning: "medium" },
-      ),
-    ).rejects.toThrow(/Không thể chuyển sang model/);
+    const { ModelConfigStore } = await import("../src/models/model-config-store");
+    const store = ModelConfigStore.getInstance();
+    const providers = ModelRegistry.getInstance().listProviders();
+    store.applyDiscoveryResult(providers, "chatgpt", [
+      {
+        slug: "chatgpt/gpt-6",
+        providerId: "chatgpt",
+        displayName: "ChatGPT - GPT-6",
+        uiLabel: "GPT-6",
+        shortUiVersion: "6",
+      },
+    ]);
+    try {
+      await expect(
+        helper.prepareProvider(
+          {
+            url: () => "https://chatgpt.com/c/6afae1f3-e4f0-83ec-8aca-7c8649cfde1c",
+            locator: () => ({
+              first: () => ({ isVisible: async () => false }),
+              count: async () => 0,
+            }),
+          } as unknown as Page,
+          { modelSlug: "chatgpt/gpt-6", reasoning: "medium" },
+        ),
+      ).rejects.toThrow(/Không thể chuyển sang model/);
+    } finally {
+      store.resetAll(providers);
+    }
   });
 
   test("AiStudioCapabilityPicker đổi model ngay trên URL /prompts/{id} đang mở và fail-closed nếu model không có", async () => {
@@ -572,11 +604,25 @@ describe("CapabilityPicker fail-closed model switching across 4 adapters", () =>
       evaluate: async () => false,
     } as unknown as Page;
 
-    await expect(
-      helper.prepareProvider(brokenPickerPage, {
-        modelSlug: "m365-copilot/gpt-5.6",
-        reasoning: "high",
-      }),
-    ).rejects.toThrow(/Không thể chuyển sang model/);
+    const { ModelConfigStore } = await import("../src/models/model-config-store");
+    const store = ModelConfigStore.getInstance();
+    const providers = ModelRegistry.getInstance().listProviders();
+    store.applyDiscoveryResult(providers, "m365-copilot", [
+      {
+        slug: "m365-copilot/gpt-5.6",
+        providerId: "m365-copilot",
+        displayName: "M365 - GPT 5.6",
+      },
+    ]);
+    try {
+      await expect(
+        helper.prepareProvider(brokenPickerPage, {
+          modelSlug: "m365-copilot/gpt-5.6",
+          reasoning: "high",
+        }),
+      ).rejects.toThrow(/Không thể chuyển sang model/);
+    } finally {
+      store.resetAll(providers);
+    }
   });
 });

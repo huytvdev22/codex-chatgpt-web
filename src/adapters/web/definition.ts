@@ -108,6 +108,7 @@ export interface WebBrowserTurnExecutionInput {
   incoming: IncomingMeta;
   /** Chế độ luồng gọi lượt browser để provider đồng bộ cài đặt hệ thống (vd Customize Responses của Duck.ai). */
   turnMode?: WebBrowserTurnMode;
+  profileId?: string;
   reasoningEffort?: string;
   conversationKey?: string;
   existingConversationId?: string;

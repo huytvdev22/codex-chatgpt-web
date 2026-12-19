@@ -1,6 +1,9 @@
 import type { Page } from "playwright-core";
 import { webHtmlToMarkdown } from "../web/protocol";
-import type { BrowserObservation } from "../web/browser";
+import type {
+  BrowserGenerationNetworkState,
+  BrowserObservation,
+} from "../web/browser";
 import { CHATGPT_SELECTORS } from "./selectors";
 
 export function normalizeCopiedChatGptSnippet(raw: string): string {
@@ -40,6 +43,8 @@ export interface ChatGptDomStatus {
   rawText: string;
   singleCodeBlockText: string | null;
   lightweightLength?: number;
+  isThinking?: boolean;
+  thoughtActivitySignature?: string;
   detectedWebError?: string;
 }
 
@@ -175,7 +180,99 @@ export class ChatGptDomObserver {
           }
         }
 
+        const hashText = (input: string): string => {
+          let hash = 0x811c9dc5;
+          for (let i = 0; i < input.length; i += 1) {
+            hash ^= input.charCodeAt(i);
+            hash = Math.imul(hash, 0x01000193);
+          }
+          return (hash >>> 0).toString(16);
+        };
+
+        const isPastThoughtSummary = (text: string): boolean =>
+          /^thought\s+for\b/i.test(text);
+
+        const isBaselineTurn = (turn: HTMLElement): boolean => {
+          if (turn.getAttribute("data-talvt-turn-state") === "complete") {
+            return true;
+          }
+          const wrappers = Array.from(
+            turn.querySelectorAll<HTMLElement>(selectors.responseBodyWrapper),
+          );
+          for (const wrapper of wrappers) {
+            const id =
+              wrapper.getAttribute("data-chatgpt-selection-message-id") ||
+              wrapper.getAttribute("data-response-body");
+            if (id && knownIds.has(id)) return true;
+          }
+          const msg = turn.querySelector<HTMLElement>(selectors.assistantMessage);
+          if (msg) {
+            const msgText = (msg.textContent || "").trim();
+            if (msgText && msgText === baselineLatestText) return true;
+          }
+          return false;
+        };
+
+        const collectThinkingMetrics = (
+          root: ParentNode,
+          excludedMessage?: HTMLElement | null,
+        ): {
+          combinedText: string;
+          hasActiveVisibleNode: boolean;
+          hasActiveText: boolean;
+        } => {
+          const seen = new Set<string>();
+          const parts: string[] = [];
+          let hasActiveVisibleNode = false;
+          let hasActiveText = false;
+          for (const node of root.querySelectorAll<HTMLElement>(
+            selectors.thinkingActivity,
+          )) {
+            if (excludedMessage && excludedMessage.contains(node)) continue;
+            const normalized = (
+              node.textContent ||
+              node.getAttribute("aria-label") ||
+              ""
+            )
+              .replace(/\s+/g, " ")
+              .trim();
+            const pastSummary = normalized ? isPastThoughtSummary(normalized) : false;
+            if (isElementVisible(node) && !pastSummary) {
+              hasActiveVisibleNode = true;
+            }
+            if (normalized && !seen.has(normalized)) {
+              seen.add(normalized);
+              parts.push(normalized);
+              if (!pastSummary) {
+                hasActiveText = true;
+              }
+            }
+          }
+          return {
+            combinedText: parts.join(" | "),
+            hasActiveVisibleNode,
+            hasActiveText,
+          };
+        };
+
         if (!latestMessage) {
+          let isThinking = false;
+          let thoughtActivitySignature = "";
+          if (isGenerating) {
+            const turns = Array.from(
+              document.querySelectorAll<HTMLElement>(selectors.turnContainer),
+            );
+            const candidateTurn = turns[turns.length - 1];
+            // Chỉ quét thinking trong turn mới (không quét turn đã thuộc baseline hoặc fallback sang cả document).
+            if (candidateTurn && !isBaselineTurn(candidateTurn)) {
+              const thinking = collectThinkingMetrics(candidateTurn);
+              thoughtActivitySignature = thinking.combinedText
+                ? `${thinking.combinedText.length}:${hashText(thinking.combinedText)}`
+                : "";
+              isThinking =
+                thinking.hasActiveVisibleNode || thinking.hasActiveText;
+            }
+          }
           return {
             isGenerating,
             hasNewResponse: false,
@@ -184,6 +281,8 @@ export class ChatGptDomObserver {
             rawText: "",
             singleCodeBlockText: null,
             lightweightLength: 0,
+            isThinking,
+            thoughtActivitySignature,
             detectedWebError,
           };
         }
@@ -208,6 +307,23 @@ export class ChatGptDomObserver {
         );
 
         const lightweightLength = (latestMessage.textContent || "").trim().length;
+        const thinking = turnWrapper
+          ? collectThinkingMetrics(turnWrapper, latestMessage)
+          : {
+              combinedText: "",
+              hasActiveVisibleNode: false,
+              hasActiveText: false,
+            };
+        const thoughtActivitySignature = thinking.combinedText
+          ? `${thinking.combinedText.length}:${hashText(thinking.combinedText)}`
+          : "";
+        // Khi đã có answer text (lightweightLength > 0), không coi header "Thought for X s" là đang thinking.
+        const isThinking = Boolean(
+          isGenerating &&
+            lightweightLength === 0 &&
+            (thinking.hasActiveVisibleNode || thinking.hasActiveText),
+        );
+
         if (isGenerating && turnState !== "complete" && !captureFullWhileGenerating) {
           return {
             isGenerating: true,
@@ -219,6 +335,8 @@ export class ChatGptDomObserver {
             rawText: "",
             singleCodeBlockText: null,
             lightweightLength,
+            isThinking,
+            thoughtActivitySignature,
             detectedWebError,
           };
         }
@@ -266,6 +384,8 @@ export class ChatGptDomObserver {
           rawText,
           singleCodeBlockText,
           lightweightLength,
+          isThinking,
+          thoughtActivitySignature,
           detectedWebError,
         };
       },
@@ -284,6 +404,7 @@ export class ChatGptDomObserver {
     baseline: ChatGptResponseBaseline,
     status: ChatGptDomStatus,
     networkInFlight = false,
+    networkState?: BrowserGenerationNetworkState,
   ): ChatGptResponseObservation {
     if (
       status.detectedWebError &&
@@ -357,16 +478,46 @@ export class ChatGptDomObserver {
       normalizedText.length > 0 &&
       baseline.stableCount >= (baseline.hasSeenGenerating ? 4 : 8);
 
+    // ChatGPT Web thường giữ kết nối POST /backend-api/f/conversation mở thêm nhiều giây
+    // sau khi DOM đã render xong, tắt nút Stop, bật nút Copy và gắn turnState="complete".
+    const completedWithTurnStateDespiteStream =
+      status.hasNewResponse &&
+      !status.isGenerating &&
+      status.turnState === "complete" &&
+      status.hasCopyControl &&
+      normalizedText.length > 0 &&
+      !hasUnclosedWebEnvelope &&
+      state.stableCycles >= 2;
+
+    const completedWithCopyDespiteStream =
+      status.hasNewResponse &&
+      !status.isGenerating &&
+      status.hasCopyControl &&
+      normalizedText.length > 0 &&
+      !hasUnclosedWebEnvelope &&
+      state.stableCycles >= 4;
+
     const observedLen = normalizedText.length || status.lightweightLength || 0;
+    const isThinking = Boolean(effectiveGenerating && status.isThinking);
+    const thoughtSignature = status.thoughtActivitySignature || "";
 
     return {
       text: normalizedText,
       isGenerating: effectiveGenerating,
+      domGenerating: status.isGenerating,
       isCompleted:
-        completedWithTurnState || completedWithCopy || completedByStability,
+        completedWithTurnState ||
+        completedWithCopy ||
+        completedByStability ||
+        completedWithTurnStateDespiteStream ||
+        completedWithCopyDespiteStream,
+      hasNewResponse: status.hasNewResponse,
+      observedTextLength: observedLen,
+      isThinking,
       responseId: status.responseId,
       hasCopyControl: status.hasCopyControl,
       networkInFlight,
+      ...(networkState !== undefined ? { networkState } : {}),
       timedOut: false,
       activityKey: [
         status.responseId ||
@@ -374,9 +525,13 @@ export class ChatGptDomObserver {
             ? "new-response-without-id"
             : "no-new-response"),
         effectiveGenerating,
+        ...(networkState && networkState !== "unknown"
+          ? [`net:${networkState}`]
+          : []),
         status.turnState || "unknown",
         status.hasCopyControl,
         observedLen,
+        ...(thoughtSignature ? [`thought:${thoughtSignature}`] : []),
       ].join(":"),
     };
   }

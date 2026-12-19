@@ -7,10 +7,13 @@ import {
   CLAUDE_SELECTORS,
   ClaudeAdapter,
   ClaudeBrowserWorker,
+  ClaudeCapabilityPicker,
   ClaudeClipboardSalvage,
   ClaudeDomObserver,
   claudeConversationKey,
   createClaudeAdapter,
+  detectClaudeSafeguardPausedError,
+  detectClaudeUsageLimitError,
   isClaudeAuthUrl,
   isClaudeGenerationRequest,
   normalizeClaudeConversationId,
@@ -20,9 +23,17 @@ import {
   parseClaudeTriggerLabel,
   selectPreferredClaudeResponse,
 } from "../src/adapters/claude";
+import { BrowserComposerBusyError } from "../src/adapters/web/browser";
 import type { WebProviderDefinition } from "../src/adapters/web/definition";
 import { WebTurnEngine } from "../src/adapters/web/engine";
 import type { CodexParsedRequest } from "../src/types";
+import {
+  adapterFailureFromMessage,
+  isInsufficientQuotaMessage,
+  isSafeguardPolicyMessage,
+} from "../src/lib/errors";
+import { classifyRuntimeDiagnosticError } from "../src/adapters/web/diagnostics/runtime-error-classifier";
+import { parseQuotaResetDelayMs } from "../src/limits/profile-cooldown-store";
 
 function makeParsedRequest(
   overrides: Partial<CodexParsedRequest> = {},
@@ -764,5 +775,757 @@ describe("ClaudeAdapter contract, URL helpers, discovery & response selection", 
       );
       expect(obs.isCompleted).toBe(false);
     }
+  });
+
+  test("ClaudeBrowserWorker hỗ trợ forceReloadConversation trong navigate và phân tầng stall chống treo 20m", async () => {
+    class InspectableClaudeWorker extends ClaudeBrowserWorker {
+      public async callNavigate(
+        page: Page,
+        options: Parameters<ClaudeBrowserWorker["navigate"]>[1],
+      ): Promise<void> {
+        return this.navigate(page, options);
+      }
+
+      public callResolveStall(
+        observation: Parameters<ClaudeBrowserWorker["resolveGeneratingStallTimeoutMs"]>[0],
+        options?: Parameters<ClaudeBrowserWorker["resolveGeneratingStallTimeoutMs"]>[1],
+      ): number | undefined {
+        return this.resolveGeneratingStallTimeoutMs(observation, options);
+      }
+    }
+
+    const worker = new InspectableClaudeWorker();
+    let reloadCalls = 0;
+    const fakePage = {
+      url: () => "https://claude.ai/chat/11111111-1111-1111-1111-111111111111",
+      reload: async () => {
+        reloadCalls += 1;
+      },
+      goto: async () => {},
+      evaluate: async () => true,
+    } as unknown as Page;
+
+    await worker.callNavigate(fakePage, {
+      prompt: "hi",
+      existingConversationId: "11111111-1111-1111-1111-111111111111",
+      forceReloadConversation: true,
+    });
+    expect(reloadCalls).toBe(1);
+
+    expect(
+      worker.callResolveStall(
+        {
+          text: "",
+          isGenerating: true,
+          isCompleted: false,
+          hasCopyControl: false,
+          networkInFlight: false,
+          networkState: "finished",
+          timedOut: false,
+        },
+        { prompt: "hi" },
+      ),
+    ).toBe(60_000);
+
+    expect(
+      worker.callResolveStall(
+        {
+          text: "",
+          isGenerating: true,
+          isCompleted: false,
+          hasCopyControl: false,
+          isThinking: true,
+          networkInFlight: true,
+          networkState: "in_flight",
+          timedOut: false,
+        },
+        { prompt: "hi", reasoning: "high" },
+      ),
+    ).toBe(360_000);
+  });
+
+  test("ClaudeBrowserWorker submitPrompt ném BrowserComposerBusyError khi Stop/streaming kẹt và chưa bấm Send", async () => {
+    class SubmitInspectableClaudeWorker extends ClaudeBrowserWorker {
+      public async callSubmit(
+        page: Page,
+        options: Parameters<ClaudeBrowserWorker["submitPrompt"]>[1],
+      ): Promise<void> {
+        return this.submitPrompt(page, options);
+      }
+    }
+
+    const worker = new SubmitInspectableClaudeWorker();
+    const realNow = Date.now;
+    let fakeNow = 2_000_000;
+    Date.now = () => fakeNow;
+    try {
+      const stopLoc = { isVisible: async () => true };
+      const fakePage = {
+        waitForTimeout: async () => {
+          fakeNow += 20_000;
+        },
+        locator: (selector: string) => {
+          if (selector === CLAUDE_SELECTORS.stopButton) {
+            return { count: async () => 1, nth: () => stopLoc };
+          }
+          return {
+            count: async () => 0,
+            first: () => ({ isVisible: async () => false }),
+          };
+        },
+      } as unknown as Page;
+
+      await expect(
+        worker.callSubmit(fakePage, { prompt: "hello" }),
+      ).rejects.toBeInstanceOf(BrowserComposerBusyError);
+    } finally {
+      Date.now = realNow;
+    }
+  });
+
+  test("detectClaudeUsageLimitError, ClaudeBrowserWorker.assertNotAtUsageLimit, phân loại 429 & parse mốc giờ until", async () => {
+    expect(
+      detectClaudeUsageLimitError("You are out of free messages until 4:00 PM"),
+    ).toBe("You are out of free messages until 4:00 PM");
+    expect(
+      detectClaudeUsageLimitError("Bạn đã hết lượt nhắn tin đến 16:00"),
+    ).toBe("Bạn đã hết lượt nhắn tin đến 16:00");
+    expect(
+      detectClaudeUsageLimitError("Upgrade to Pro", { forceUsageLimit: true }),
+    ).toBe("Upgrade to Pro (usage limit)");
+    expect(detectClaudeUsageLimitError("Normal banner text")).toBe("");
+
+    const errMsg = "[Claude Web Error] You are out of free messages until 4:00 PM";
+    expect(isInsufficientQuotaMessage(errMsg)).toBe(true);
+    const failure = adapterFailureFromMessage(errMsg);
+    expect(failure.httpStatus).toBe(429);
+    expect(failure.error.type).toBe("insufficient_quota");
+    expect(failure.error.code).toBe("insufficient_quota");
+
+    const diag = classifyRuntimeDiagnosticError(new Error(errMsg));
+    expect(diag?.category).toBe("quota");
+    expect(diag?.errorCode).toBe("INSUFFICIENT_QUOTA");
+
+    // Parse mốc giờ `until 4:00 PM` và `đến 16:00`
+    const now = new Date(2026, 11, 18, 14, 0, 0, 0).getTime(); // 14:00
+    expect(
+      parseQuotaResetDelayMs("You are out of free messages until 4:00 PM", 0, now),
+    ).toBe(2 * 60 * 60 * 1000);
+    expect(
+      parseQuotaResetDelayMs(
+        "[Claude Web Error] You are out of free messages until 4:00 PM Upgrade",
+        0,
+        now,
+      ),
+    ).toBe(2 * 60 * 60 * 1000);
+    expect(
+      parseQuotaResetDelayMs(
+        "Upgrade to keep chatting You hit your 5-hour message limit. It resets at 4:00 PM, or you can upgrade for higher limits.",
+        0,
+        now,
+      ),
+    ).toBe(2 * 60 * 60 * 1000);
+    expect(
+      detectClaudeUsageLimitError(
+        "Upgrade to keep chatting You hit your 5-hour message limit. It resets at 4:00 PM",
+      ),
+    ).toContain("5-hour message limit");
+    expect(
+      parseQuotaResetDelayMs("Bạn đã hết tin nhắn đến 16:00", 0, now),
+    ).toBe(2 * 60 * 60 * 1000);
+
+    // ClaudeBrowserWorker.assertNotAtUsageLimit chặn sớm khi thấy banner [data-composer-send-blocked]
+    // và tự động đóng popup Upgrade nếu đang mở
+    const worker = new ClaudeBrowserWorker();
+    let evaluateCalls = 0;
+    let escapePressed = false;
+    const fakePage = {
+      evaluate: async () => {
+        evaluateCalls += 1;
+        if (evaluateCalls === 1) {
+          return {
+            text: "You are out of free messages until 4:00 PM",
+            isHardLimit: true as const,
+          };
+        }
+        return { found: true, clicked: false };
+      },
+      keyboard: {
+        press: async (key: string) => {
+          if (key === "Escape") escapePressed = true;
+        },
+      },
+      waitForTimeout: async () => {},
+    } as unknown as Page;
+
+    await expect(worker.assertNotAtUsageLimit(fakePage)).rejects.toThrow(
+      /\[Claude Web Error\] You are out of free messages until 4:00 PM/,
+    );
+    expect(evaluateCalls).toBe(2);
+    expect(escapePressed).toBe(true);
+
+    // dismissBlockingDialogs click nút "Not now" khi có modal Upgrade to keep chatting
+    let dismissedByClick = false;
+    const fakeModalPage = {
+      evaluate: async () => {
+        dismissedByClick = true;
+        return { found: true, clicked: true };
+      },
+      waitForTimeout: async () => {},
+    } as unknown as Page;
+    expect(await worker.dismissBlockingDialogs(fakeModalPage)).toBe(true);
+    expect(dismissedByClick).toBe(true);
+  });
+
+  test("ClaudeBrowserWorker.resolveNextPollDelayMs rút nhịp poll về 150ms khi DOM đã xong dù stream còn in-flight", () => {
+    class PollInspectableClaudeWorker extends ClaudeBrowserWorker {
+      public callResolveNextPollDelayMs(
+        observation: Parameters<ClaudeBrowserWorker["resolveNextPollDelayMs"]>[0],
+        defaultDelayMs: number,
+        options: Parameters<ClaudeBrowserWorker["resolveNextPollDelayMs"]>[2],
+      ): number {
+        return this.resolveNextPollDelayMs(observation, defaultDelayMs, options);
+      }
+    }
+
+    const worker = new PollInspectableClaudeWorker();
+    expect(
+      worker.callResolveNextPollDelayMs(
+        {
+          text: "OK",
+          isGenerating: true,
+          domGenerating: false,
+          isCompleted: false,
+          hasNewResponse: true,
+          hasCopyControl: true,
+          networkInFlight: true,
+          timedOut: false,
+        },
+        250,
+        { prompt: "hi", onChunk: () => {} },
+      ),
+    ).toBe(150);
+
+    expect(
+      worker.callResolveNextPollDelayMs(
+        {
+          text: "",
+          isGenerating: true,
+          domGenerating: true,
+          isCompleted: false,
+          hasNewResponse: true,
+          hasCopyControl: false,
+          networkInFlight: true,
+          timedOut: false,
+        },
+        250,
+        { prompt: "hi", onChunk: () => {} },
+      ),
+    ).toBe(450);
+  });
+
+  test("detectClaudeSafeguardPausedError, ClaudeDomObserver, ClaudeBrowserWorker & error classifiers nhận diện hộp Paused [reasoning_extraction]", async () => {
+    const samplePaused =
+      "Paused Edit and retry with Sonnet 5.5 Sonnet 5.5's safeguards flagged this message. This sometimes happens with safe, normal conversations. Send feedback or learn more. Details: [reasoning_extraction]";
+
+    expect(detectClaudeSafeguardPausedError(samplePaused)).toBe(samplePaused);
+    expect(detectClaudeSafeguardPausedError("Normal assistant text")).toBe("");
+
+    // Phân loại HTTP 400 content_policy_violation + SAFEGUARD_BLOCKED, không nhầm 429/401
+    const wrappedErr = `[Claude Web Error] ${samplePaused}`;
+    expect(isSafeguardPolicyMessage(wrappedErr)).toBe(true);
+    expect(isInsufficientQuotaMessage(wrappedErr)).toBe(false);
+    const failure = adapterFailureFromMessage(wrappedErr);
+    expect(failure.httpStatus).toBe(400);
+    expect(failure.error.type).toBe("invalid_request_error");
+    expect(failure.error.code).toBe("content_policy_violation");
+
+    const diag = classifyRuntimeDiagnosticError(new Error(wrappedErr));
+    expect(diag?.category).toBe("bridge");
+    expect(diag?.errorCode).toBe("SAFEGUARD_BLOCKED");
+
+    // applyStatus phải ném lỗi ngay cả khi câu trả lời cắt cụt vẫn có nút Copy và đã ổn định
+    const observer = new ClaudeDomObserver();
+    const obsState = observer.createRuntimeState();
+    const baseline = {
+      assistantCount: 0,
+      userCount: 1,
+      initialLatestText: "",
+      previousLatestText: "",
+      hasSeenGenerating: false,
+      stableCount: 0,
+    };
+    expect(() =>
+      observer.applyStatus(obsState, baseline, {
+        url: "https://claude.ai/chat/14d0c7c7-9f04-3a39-9e50-aa69f13cac35",
+        isGenerating: false,
+        isStreamingAttr: false,
+        hasNewResponse: true,
+        turnStatusText: "",
+        hasCopyControl: true,
+        rawHtml: "<p>Board (row, col): O has G7 (6,6),</p>",
+        rawText: "Board (row, col): O has G7 (6,6),",
+        singleCodeBlockText: null,
+        lightweightLength: 32,
+        detectedWebError: samplePaused,
+        hasCloudflareChallenge: false,
+      }),
+    ).toThrow(/\[Claude Web Error\].*reasoning_extraction/);
+
+    // Kiểm tra quét DOM bằng TreeWalker (cả dạng banner alert lẫn hộp Paused thay thế composer)
+    // và đảm bảo không bắt nhầm nội dung bên trong assistant-message / user-message
+    interface FakeDomNode {
+      nodeType: number;
+      tagName?: string;
+      textContent: string;
+      innerText?: string;
+      innerHTML?: string;
+      attributes?: Record<string, string>;
+      children?: FakeDomNode[];
+      parentElement: FakeDomNode | null;
+      nextElementSibling: FakeDomNode | null;
+      getBoundingClientRect?: () => { width: number; height: number };
+      getAttribute?: (k: string) => string | null;
+      matches?: (sel: string) => boolean;
+      closest?: (sel: string) => FakeDomNode | null;
+      querySelectorAll?: (sel: string) => FakeDomNode[];
+      querySelector?: (sel: string) => FakeDomNode | null;
+      cloneNode?: (deep?: boolean) => FakeDomNode;
+      remove?: () => void;
+    }
+
+    const matchesPart = (el: FakeDomNode, part: string): boolean => {
+      if (el.nodeType !== 1) return false;
+      const attrs = el.attributes || {};
+      if (part === '[data-testid="assistant-message"]') {
+        return attrs["data-testid"] === "assistant-message";
+      }
+      if (part === '[data-testid="user-message"]') {
+        return attrs["data-testid"] === "user-message";
+      }
+      if (part === '[role="alert"]') return attrs.role === "alert";
+      if (part === '[data-cds="Banner"]') return attrs["data-cds"] === "Banner";
+      if (part === '[data-testid="hub-composer-notices"]') {
+        return attrs["data-testid"] === "hub-composer-notices";
+      }
+      if (part === '[data-testid="hub-turn-failure-announcer"]') {
+        return attrs["data-testid"] === "hub-turn-failure-announcer";
+      }
+      if (part === "nav" || part === "aside" || part === "script" || part === "style") {
+        return (el.tagName || "").toLowerCase() === part;
+      }
+      return false;
+    };
+
+    const makeNode = (
+      nodeType: number,
+      tagName: string | undefined,
+      attrs: Record<string, string>,
+      textContent: string,
+    ): FakeDomNode => {
+      const node: FakeDomNode = {
+        nodeType,
+        tagName,
+        textContent,
+        innerText: textContent,
+        innerHTML: `<p>${textContent}</p>`,
+        attributes: attrs,
+        children: [],
+        parentElement: null,
+        nextElementSibling: null,
+        getBoundingClientRect: () => ({ width: 400, height: 80 }),
+        getAttribute: (k: string) => node.attributes?.[k] ?? null,
+        matches(sel: string) {
+          return sel
+            .split(",")
+            .map((s) => s.trim())
+            .some((part) => matchesPart(node, part));
+        },
+        closest(sel: string) {
+          let cur: FakeDomNode | null = node;
+          while (cur) {
+            if (cur.matches?.(sel)) return cur;
+            cur = cur.parentElement;
+          }
+          return null;
+        },
+        querySelectorAll(sel: string) {
+          const out: FakeDomNode[] = [];
+          const walk = (cur: FakeDomNode) => {
+            for (const c of cur.children || []) {
+              if (c.nodeType === 1 && c.matches?.(sel)) out.push(c);
+              walk(c);
+            }
+          };
+          walk(node);
+          return out;
+        },
+        querySelector(sel: string) {
+          return node.querySelectorAll?.(sel)[0] ?? null;
+        },
+        cloneNode() {
+          return makeNode(node.nodeType, node.tagName, { ...(node.attributes || {}) }, node.textContent);
+        },
+        remove() {},
+      };
+      return node;
+    };
+
+    const appendChild = (parent: FakeDomNode, child: FakeDomNode) => {
+      child.parentElement = parent;
+      parent.children?.push(child);
+    };
+
+    const buildTreeWalkerDoc = (bodyEl: FakeDomNode) => ({
+      body: bodyEl,
+      title: "Claude",
+      querySelectorAll: (sel: string) => bodyEl.querySelectorAll?.(sel) ?? [],
+      querySelector: (sel: string) => bodyEl.querySelector?.(sel) ?? null,
+      createTreeWalker: (rootEl: FakeDomNode) => {
+        const textNodes: FakeDomNode[] = [];
+        const walk = (cur: FakeDomNode) => {
+          if (cur.nodeType === 3) textNodes.push(cur);
+          for (const c of cur.children || []) walk(c);
+        };
+        walk(rootEl);
+        let idx = -1;
+        return {
+          nextNode: () => {
+            idx += 1;
+            return textNodes[idx] ?? null;
+          },
+        };
+      },
+    });
+
+    const origDoc = (globalThis as Record<string, unknown>).document;
+    const origWin = (globalThis as Record<string, unknown>).window;
+    const origGetComputedStyle = (globalThis as Record<string, unknown>).getComputedStyle;
+    const origNodeFilter = (globalThis as Record<string, unknown>).NodeFilter;
+    const origLoc = (globalThis as Record<string, unknown>).location;
+
+    (globalThis as Record<string, unknown>).window = {
+      getComputedStyle: () => ({ display: "block", visibility: "visible" }),
+    };
+    (globalThis as Record<string, unknown>).getComputedStyle = () => ({
+      display: "block",
+      visibility: "visible",
+    });
+    (globalThis as Record<string, unknown>).NodeFilter = { SHOW_TEXT: 4 };
+    (globalThis as Record<string, unknown>).location = {
+      href: "https://claude.ai/chat/14d0c7c7-9f04-3a39-9e50-aa69f13cac35",
+    };
+
+    try {
+      const fakePage = {
+        evaluate: async <T, A>(fn: (arg: A) => T, arg: A) => fn(arg),
+        waitForTimeout: async () => {},
+      } as unknown as Page;
+
+      // Case A: Hộp Paused là div thay thế composer (không có role="alert")
+      const bodyA = makeNode(1, "BODY", {}, "");
+      const assistantMsg = makeNode(
+        1,
+        "DIV",
+        { "data-testid": "assistant-message" },
+        "Board (row, col): O has G7 (6,6),",
+      );
+      const pausedBox = makeNode(1, "DIV", {}, samplePaused);
+      const pausedHeading = makeNode(1, "DIV", {}, "");
+      appendChild(pausedHeading, makeNode(3, undefined, {}, "Paused"));
+      const pausedDesc = makeNode(1, "P", {}, "");
+      appendChild(
+        pausedDesc,
+        makeNode(
+          3,
+          undefined,
+          {},
+          "Sonnet 5.5's safeguards flagged this message.",
+        ),
+      );
+      const pausedDetails = makeNode(1, "DIV", {}, "");
+      appendChild(
+        pausedDetails,
+        makeNode(3, undefined, {}, "Details: [reasoning_extraction]"),
+      );
+      appendChild(pausedBox, pausedHeading);
+      appendChild(pausedBox, pausedDesc);
+      appendChild(pausedBox, pausedDetails);
+      appendChild(bodyA, assistantMsg);
+      appendChild(bodyA, pausedBox);
+      (globalThis as Record<string, unknown>).document = buildTreeWalkerDoc(bodyA);
+
+      const detectedA = await observer.detectVisibleSafeguardError(fakePage);
+      expect(detectedA).toContain("safeguards flagged");
+      expect(detectedA).toContain("reasoning_extraction");
+
+      const statusA = await observer.captureStatus(fakePage, baseline);
+      expect(statusA.detectedWebError).toContain("safeguards flagged");
+
+      const worker = new ClaudeBrowserWorker();
+      await expect(worker.assertNotSafeguardPaused(fakePage)).rejects.toThrow(
+        /\[Claude Web Error\].*reasoning_extraction/,
+      );
+
+      // Case B: Chuỗi chỉ nằm trong assistant-message / user-message -> không được bắt nhầm
+      const bodyB = makeNode(1, "BODY", {}, "");
+      const userMsgB = makeNode(1, "DIV", { "data-testid": "user-message" }, "");
+      appendChild(
+        userMsgB,
+        makeNode(3, undefined, {}, "Tại sao báo Details: [reasoning_extraction]?"),
+      );
+      const assistantMsgB = makeNode(
+        1,
+        "DIV",
+        { "data-testid": "assistant-message" },
+        "",
+      );
+      appendChild(
+        assistantMsgB,
+        makeNode(
+          3,
+          undefined,
+          {},
+          "Lỗi safeguards flagged this message thường là false positive.",
+        ),
+      );
+      appendChild(bodyB, userMsgB);
+      appendChild(bodyB, assistantMsgB);
+      (globalThis as Record<string, unknown>).document = buildTreeWalkerDoc(bodyB);
+
+      expect(await observer.detectVisibleSafeguardError(fakePage)).toBe("");
+      const statusB = await observer.captureStatus(fakePage, baseline);
+      expect(statusB.detectedWebError).toBe("");
+    } finally {
+      (globalThis as Record<string, unknown>).document = origDoc;
+      (globalThis as Record<string, unknown>).window = origWin;
+      (globalThis as Record<string, unknown>).getComputedStyle = origGetComputedStyle;
+      (globalThis as Record<string, unknown>).NodeFilter = origNodeFilter;
+      (globalThis as Record<string, unknown>).location = origLoc;
+    }
+  });
+
+  test("ClaudeCapabilityPicker chọn được Effort high khi textContent dính chữ EffortMedium và submenu mở bằng hover", async () => {
+    const picker = new ClaudeCapabilityPicker();
+    let mainMenuOpen = false;
+    let submenuOpen = false;
+    let currentEffort = "medium" as "low" | "medium" | "high" | "extra";
+
+    const effortLabel = () =>
+      currentEffort === "low"
+        ? "Low"
+        : currentEffort === "medium"
+          ? "Medium"
+          : currentEffort === "high"
+            ? "High"
+            : "Extra";
+
+    const radioDefs: Array<{ effort: "low" | "medium" | "high" | "extra"; text: string }> = [
+      { effort: "low", text: "Low" },
+      { effort: "medium", text: "Medium Recommended" },
+      { effort: "high", text: "High" },
+      { effort: "extra", text: "Extra" },
+    ];
+
+    const fakePage = {
+      waitForTimeout: async () => {},
+      keyboard: {
+        press: async () => {
+          mainMenuOpen = false;
+          submenuOpen = false;
+        },
+      },
+      locator: (selector: string) => {
+        if (selector === CLAUDE_SELECTORS.modelSelectorTrigger) {
+          return {
+            first: () => ({
+              isVisible: async () => true,
+              evaluate: async () => false,
+              getAttribute: async (attr: string) => {
+                if (attr === "aria-label") return `Model: Sonnet 5.5 ${effortLabel()}`;
+                if (attr === "aria-expanded") return mainMenuOpen ? "true" : "false";
+                return null;
+              },
+              click: async () => {
+                mainMenuOpen = true;
+              },
+            }),
+          };
+        }
+        if (selector === `${CLAUDE_SELECTORS.openMenu} [role="menuitem"][aria-haspopup="menu"]`) {
+          const items = [
+            {
+              textContent: `Effort${effortLabel()}`,
+              innerText: `Effort\n${effortLabel()}\n`,
+            },
+            {
+              textContent: "More models",
+              innerText: "More models\n",
+            },
+          ];
+          return {
+            count: async () => (mainMenuOpen ? items.length : 0),
+            nth: (idx: number) => ({
+              isVisible: async () => mainMenuOpen,
+              innerText: async () => items[idx]!.innerText,
+              textContent: async () => items[idx]!.textContent,
+              hover: async () => {
+                if (idx === 0) submenuOpen = true;
+              },
+            }),
+            // Mô phỏng Playwright .filter({ hasText }) khớp trên textContent (nếu regex sai /\beffort\b/i sẽ miss)
+            filter: ({ hasText }: { hasText: RegExp }) => ({
+              first: () => {
+                const hit = items.find((item) => hasText.test(item.textContent));
+                return {
+                  isVisible: async () => Boolean(mainMenuOpen && hit),
+                };
+              },
+            }),
+          };
+        }
+        if (selector === `${CLAUDE_SELECTORS.openMenu}[data-nested]`) {
+          return {
+            first: () => ({
+              isVisible: async () => submenuOpen,
+              locator: (inner: string) => {
+                if (inner !== '[role="menuitemradio"]') {
+                  return { count: async () => 0 };
+                }
+                return {
+                  count: async () => (submenuOpen ? radioDefs.length : 0),
+                  nth: (idx: number) => {
+                    const def = radioDefs[idx]!;
+                    return {
+                      isVisible: async () => submenuOpen,
+                      innerText: async () => def.text,
+                      getAttribute: async (attr: string) =>
+                        attr === "aria-checked"
+                          ? currentEffort === def.effort
+                            ? "true"
+                            : "false"
+                          : null,
+                      click: async () => {
+                        currentEffort = def.effort;
+                        submenuOpen = false;
+                        mainMenuOpen = false;
+                      },
+                    };
+                  },
+                };
+              },
+            }),
+          };
+        }
+        if (selector === CLAUDE_SELECTORS.openMenu) {
+          return {
+            first: () => ({
+              isVisible: async () => mainMenuOpen,
+              waitFor: async () => {},
+            }),
+            count: async () => (mainMenuOpen ? (submenuOpen ? 2 : 1) : 0),
+            nth: (idx: number) => ({
+              isVisible: async () => (idx === 0 ? mainMenuOpen : submenuOpen),
+            }),
+          };
+        }
+        return { first: () => ({ isVisible: async () => false }) };
+      },
+    } as unknown as Page;
+
+    const result = await picker.ensureCapabilityDetailed(fakePage, {
+      modelSlug: "claude/sonnet-5.5",
+      modelLabel: "Sonnet 5.5",
+      effort: "high",
+      isAccountDefault: true,
+    });
+
+    expect(result).toEqual({ modelSelected: true, effortAdjusted: true });
+    expect(currentEffort).toBe("high");
+  });
+
+  test("ClaudeCapabilityPicker không báo nhầm effortAdjusted=true và không cache khi submenu Effort không mở hoặc trigger vẫn giữ Medium", async () => {
+    const picker = new ClaudeCapabilityPicker();
+    let mainMenuOpen = false;
+    let triggerReadCount = 0;
+
+    const fakePage = {
+      waitForTimeout: async () => {},
+      keyboard: {
+        press: async () => {
+          mainMenuOpen = false;
+        },
+      },
+      context: () => ({}),
+      locator: (selector: string) => {
+        if (selector === CLAUDE_SELECTORS.modelSelectorTrigger) {
+          return {
+            first: () => ({
+              isVisible: async () => true,
+              evaluate: async () => false,
+              getAttribute: async (attr: string) => {
+                if (attr === "aria-label") {
+                  triggerReadCount += 1;
+                  return "Model: Sonnet 5.5 Medium";
+                }
+                if (attr === "aria-expanded") return mainMenuOpen ? "true" : "false";
+                return null;
+              },
+              click: async () => {
+                mainMenuOpen = true;
+              },
+            }),
+          };
+        }
+        if (selector === `${CLAUDE_SELECTORS.openMenu} [role="menuitem"][aria-haspopup="menu"]`) {
+          return {
+            count: async () => (mainMenuOpen ? 1 : 0),
+            nth: () => ({
+              isVisible: async () => mainMenuOpen,
+              innerText: async () => "Effort\nMedium\n",
+              textContent: async () => "EffortMedium",
+              hover: async () => {},
+              click: async () => {
+                const err = new Error("Timeout");
+                err.name = "TimeoutError";
+                throw err;
+              },
+            }),
+          };
+        }
+        if (selector === `${CLAUDE_SELECTORS.openMenu}[data-nested]`) {
+          return { first: () => ({ isVisible: async () => false }) };
+        }
+        if (selector === CLAUDE_SELECTORS.openMenu) {
+          return {
+            first: () => ({
+              isVisible: async () => mainMenuOpen,
+              waitFor: async () => {},
+            }),
+            count: async () => (mainMenuOpen ? 1 : 0),
+            nth: () => ({ isVisible: async () => mainMenuOpen }),
+          };
+        }
+        return { first: () => ({ isVisible: async () => false }) };
+      },
+    } as unknown as Page;
+
+    const first = await picker.ensureCapabilityDetailed(fakePage, {
+      modelSlug: "claude/sonnet-5.5",
+      modelLabel: "Sonnet 5.5",
+      effort: "high",
+      isAccountDefault: true,
+    });
+    expect(first).toEqual({ modelSelected: true, effortAdjusted: false });
+
+    const readsBeforeSecond = triggerReadCount;
+    const second = await picker.ensureCapabilityDetailed(fakePage, {
+      modelSlug: "claude/sonnet-5.5",
+      modelLabel: "Sonnet 5.5",
+      effort: "high",
+      isAccountDefault: true,
+    });
+    expect(second).toEqual({ modelSelected: true, effortAdjusted: false });
+    expect(triggerReadCount).toBeGreaterThan(readsBeforeSecond);
   });
 });

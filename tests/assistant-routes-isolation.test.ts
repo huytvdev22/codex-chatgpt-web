@@ -75,9 +75,9 @@ describe("Assistant routes isolation & incremental streaming (/clients/assistant
       expect(req.conversationKey).toMatch(/^[a-f0-9]{64}$/);
       expect(req.connectorIdentity).toBe("gemini:assistant");
       const chunks = [
-        "Xin chào bạn, ",
-        "Xin chào bạn, mình đang ",
-        "Xin chào bạn, mình đang stream trực tiếp lên Telegram!",
+        "```markdown\n<webResponse>\nXin chào bạn, ",
+        "```markdown\n<webResponse>\nXin chào bạn, mình đang ",
+        "```markdown\n<webResponse>\nXin chào bạn, mình đang stream trực tiếp lên Telegram!\n</webResponse>\n```",
       ];
       for (const snap of chunks) {
         observedSnapshots.push(snap);
@@ -226,7 +226,7 @@ describe("Assistant routes isolation & incremental streaming (/clients/assistant
 
   test("POST /clients/assistant/v1/responses/compact & /images/generations được gắn route đúng", async () => {
     const adapter = createFakeStreamingAdapter(async () => ({
-      rawResponse: "Tóm tắt ngắn gọn ngữ cảnh hội thoại.",
+      rawResponse: "```markdown\n<webResponse>\nTóm tắt ngắn gọn ngữ cảnh hội thoại.\n</webResponse>\n```",
       conversationId: "conv-compact-1",
       launcherReused: false,
     }));
@@ -259,10 +259,10 @@ describe("Assistant routes isolation & incremental streaming (/clients/assistant
     const streamedDomTable = "| STT | Đường dẫn |\n| --- | --- |\n| 1 | [~/a](<~/a>) |";
     const cleanClipboardTable = "| STT | Đường dẫn |\n| --- | --- |\n| 1 | `~/a` |";
     const adapter = createFakeStreamingAdapter(async (req) => {
-      req.onTextSnapshot?.(streamedDomTable);
+      req.onTextSnapshot?.(`\`\`\`markdown\n<webResponse>\n${streamedDomTable}`);
       await Bun.sleep(5);
       return {
-        rawResponse: cleanClipboardTable,
+        rawResponse: `\`\`\`markdown\n<webResponse>\n${cleanClipboardTable}\n</webResponse>\n\`\`\``,
         conversationId: "conv-table-dedup-1",
         launcherReused: false,
       };
@@ -365,7 +365,7 @@ describe("Assistant routes isolation & incremental streaming (/clients/assistant
       });
       return {
         rawResponse: req.retain
-          ? "OK"
+          ? "```markdown\n<webResponse>\nOK\n</webResponse>\n```"
           : '```json\n{"title":"Test","description":"Desc"}\n```',
         conversationId: `conv-${calls.length}`,
         launcherReused: false,
@@ -444,5 +444,66 @@ describe("Assistant routes isolation & incremental streaming (/clients/assistant
       isNewConversation: true,
       retain: false,
     });
+  });
+
+  test("POST /clients/assistant/v1/responses tự retry khi attempt 1 trả từ chối trần thiếu <webResponse> và không rò SSE delta rác", async () => {
+    let attemptIndex = 0;
+    const adapter = createFakeStreamingAdapter(async (req) => {
+      attemptIndex += 1;
+      if (attemptIndex === 1) {
+        const refusal = "Mình không thể truy cập trực tiếp vào bài viết trên X mà bạn đã chia sẻ.";
+        req.onTextSnapshot?.(refusal);
+        return {
+          rawResponse: refusal,
+          conversationId: "conv-retry-x-1",
+          launcherReused: false,
+        };
+      }
+      const toolCallResp = [
+        "```markdown",
+        "<webResponse>",
+        '<tool_call>{"name":"exec_command","arguments":{"cmd":"curl -sL https://api.fxtwitter.com/demo/status/1"}}</tool_call>',
+        "</webResponse>",
+        "```",
+      ].join("\n");
+      req.onTextSnapshot?.(toolCallResp);
+      return {
+        rawResponse: toolCallResp,
+        conversationId: "conv-retry-x-1",
+        launcherReused: false,
+      };
+    });
+
+    const config = { ...defaultConfig(), host: "127.0.0.1" as const, port: 0 };
+    activeServer = startServer(config, { adapterFactory: () => adapter });
+    const baseUrl = `http://127.0.0.1:${activeServer.port}`;
+
+    const res = await fetch(`${baseUrl}/clients/assistant/v1/responses`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-codex-turn-metadata": JSON.stringify({ thread_id: "tg-retry-x", turn_id: "turn-1" }),
+      },
+      body: JSON.stringify({
+        model: "gemini/4-hydrogen",
+        stream: true,
+        tools: [
+          {
+            type: "function",
+            name: "exec_command",
+            parameters: { type: "object", properties: { cmd: { type: "string" } }, required: ["cmd"] },
+          },
+        ],
+        input: [{ role: "user", content: [{ type: "input_text", text: "dịch bài viết trên X" }] }],
+      }),
+    });
+
+    expect(res.status).toBe(200);
+    const events = parseSseEvents(await res.text());
+    expect(attemptIndex).toBe(2);
+    expect(events.filter((e) => e.data.type === "response.output_text.delta")).toHaveLength(0);
+    const completed = events.find((e) => e.data.type === "response.completed");
+    const output = (completed?.data.response as { output?: Array<{ type?: string; name?: string }> })?.output ?? [];
+    expect(output.some((item) => item.type === "function_call" && item.name === "exec_command")).toBe(true);
   });
 });

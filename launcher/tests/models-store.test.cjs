@@ -148,6 +148,7 @@ test("resolveOfflineSnapshot keeps auto routes available and preserves multi-eff
     );
 
     const snapshot = resolveOfflineSnapshot(file);
+    assert.equal(snapshot.providers[0].providerId, "gemini");
     const geminiGroup = snapshot.providers.find(p => p.providerId === "gemini");
     assert.ok(geminiGroup);
     assert.equal(geminiGroup.models[0].slug, "gemini/auto");

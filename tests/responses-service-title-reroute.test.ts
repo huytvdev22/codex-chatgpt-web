@@ -92,7 +92,7 @@ describe("ResponsesService Codex thread-title rerouting", () => {
     ).toBe(false);
   });
 
-  test("định tuyến lại request sinh tiêu đề bị fallback sang m365-copilot/auto về model cấu hình trong config.toml (khi bật CODEX_WEB_GPT_REMOTE_THREAD_TITLE=1)", async () => {
+  test("định tuyến lại request sinh tiêu đề bị fallback sang gemini/auto về model cấu hình trong config.toml (khi bật CODEX_WEB_GPT_REMOTE_THREAD_TITLE=1)", async () => {
     const prevRemote = process.env.CODEX_WEB_GPT_REMOTE_THREAD_TITLE;
     process.env.CODEX_WEB_GPT_REMOTE_THREAD_TITLE = "1";
     try {
@@ -107,7 +107,7 @@ describe("ResponsesService Codex thread-title rerouting", () => {
       });
 
       const adapterRegistry = new AdapterRegistry([
-        ["m365-copilot", () => makeStubAdapter("m365-copilot")],
+        ["gemini", () => makeStubAdapter("gemini")],
         ["ai-studio", () => makeStubAdapter("ai-studio")],
       ]);
       const service = new ResponsesService(
@@ -116,12 +116,12 @@ describe("ResponsesService Codex thread-title rerouting", () => {
         () => "ai-studio/gemini-4-hydrogen",
       );
 
-      const payload = makeTitleRequestPayload("m365-copilot/auto");
+      const payload = makeTitleRequestPayload("gemini/auto");
       const res = await service.executeTurn({
         req: new Request("http://127.0.0.1:17841/v1/responses", { method: "POST" }),
         raw: payload,
-        requestedModel: "m365-copilot/auto",
-        providerId: "m365-copilot",
+        requestedModel: "gemini/auto",
+        providerId: "gemini",
         options: { rememberState: false },
       });
 
@@ -153,6 +153,7 @@ describe("ResponsesService Codex thread-title rerouting", () => {
       });
 
       const adapterRegistry = new AdapterRegistry([
+        ["gemini", () => makeStubAdapter("gemini")],
         ["m365-copilot", () => makeStubAdapter("m365-copilot")],
         ["ai-studio", () => makeStubAdapter("ai-studio")],
       ]);
@@ -173,9 +174,9 @@ describe("ResponsesService Codex thread-title rerouting", () => {
 
       await service.executeTurn({
         req: new Request("http://127.0.0.1:17841/v1/responses", { method: "POST" }),
-        raw: makeTitleRequestPayload("m365-copilot/auto"),
-        requestedModel: "m365-copilot/auto",
-        providerId: "m365-copilot",
+        raw: makeTitleRequestPayload("gemini/auto"),
+        requestedModel: "gemini/auto",
+        providerId: "gemini",
         options: { rememberState: false },
       });
 
@@ -190,9 +191,9 @@ describe("ResponsesService Codex thread-title rerouting", () => {
 
       await service.executeTurn({
         req: new Request("http://127.0.0.1:17841/v1/responses", { method: "POST" }),
-        raw: makeTitleRequestPayload("m365-copilot/auto"),
-        requestedModel: "m365-copilot/auto",
-        providerId: "m365-copilot",
+        raw: makeTitleRequestPayload("gemini/auto"),
+        requestedModel: "gemini/auto",
+        providerId: "gemini",
         options: { rememberState: false },
       });
 
@@ -247,7 +248,7 @@ describe("ResponsesService Codex thread-title rerouting", () => {
       });
 
       const adapterRegistry = new AdapterRegistry([
-        ["m365-copilot", () => makeStubAdapter("m365-copilot")],
+        ["gemini", () => makeStubAdapter("gemini")],
         ["ai-studio", () => makeStubAdapter("ai-studio")],
         ["chatgpt", () => makeStubAdapter("chatgpt")],
       ]);
@@ -285,9 +286,9 @@ describe("ResponsesService Codex thread-title rerouting", () => {
           method: "POST",
           headers: { "x-codex-conversation-key": "thread-a" },
         }),
-        raw: makeTitleRequestPayload("m365-copilot/auto"),
-        requestedModel: "m365-copilot/auto",
-        providerId: "m365-copilot",
+        raw: makeTitleRequestPayload("gemini/auto"),
+        requestedModel: "gemini/auto",
+        providerId: "gemini",
         options: { rememberState: false },
       });
 

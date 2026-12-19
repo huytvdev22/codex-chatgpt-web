@@ -12,7 +12,7 @@ const {
   upsertMcpServerInToml,
 } = require("./mcp-toml-codec.cjs");
 
-const MANAGED_SERVER_IDS = new Set(["codex_schedule"]);
+const MANAGED_SERVER_IDS = new Set(["codex_schedule", "codex_telegram"]);
 const SYSTEM_SERVER_IDS = new Set(["node_repl"]);
 const VALID_SERVER_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const SECRET_MASK = "••••••";

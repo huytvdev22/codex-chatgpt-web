@@ -571,7 +571,10 @@ describe("Profile Failover & Passive Quota Cooldown", () => {
             );
           }
           return {
-            rawResponse: req.profileId === "p3" ? "OK_FROM_P3_TG" : "OK_TURN_1_P2",
+            rawResponse:
+              req.profileId === "p3"
+                ? "````markdown\n<webResponse>\nOK_FROM_P3_TG\n</webResponse>\n````"
+                : "````markdown\n<webResponse>\nOK_TURN_1_P2\n</webResponse>\n````",
             conversationId: req.profileId === "p3" ? "prompt-p3-new" : "prompt-p2-old",
             launcherReused: false,
           };
@@ -2375,6 +2378,134 @@ describe("Profile Failover & Passive Quota Cooldown", () => {
       });
       expect(thread2Img1.profileId).toBe("p4");
       expect(thread2Img1.loadBalanced).toBe(true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("recordTurnSuccess tự xóa cooldown cũ và passive exhausted của model vừa thành công", () => {
+    const dir = mkdtempSync(join(tmpdir(), "failover-clear-cooldown-"));
+    try {
+      const settingsStore = new ProfileFailoverSettingsStore(
+        join(dir, "profile-failover-settings.json"),
+      );
+      const cooldownStore = new ProfileCooldownStore(
+        join(dir, "profile-cooldowns.json"),
+      );
+      const threadProfileStore = new ThreadProfileBindingStore({
+        filePath: join(dir, "thread-profile-bindings.json"),
+      });
+      const limitStore = new LimitStore(join(dir, "provider-limits.json"));
+      const cycleStore = new ProfileQuotaCycleStore(
+        join(dir, "profile-quota-cycles.json"),
+      );
+      const coordinator = new ProfileFailoverCoordinator(
+        settingsStore,
+        cooldownStore,
+        threadProfileStore,
+        limitStore,
+        () => ({
+          providerId: "claude",
+          activeProfileId: "default",
+          profiles: [
+            {
+              id: "default",
+              name: "huytvdev26",
+              authenticated: true,
+            },
+          ],
+        }),
+        cycleStore,
+      );
+
+      const exhaustedAtMs = Date.UTC(2026, 11, 18, 8, 24, 0);
+      coordinator.handleQuotaFailure({
+        providerId: "claude",
+        modelId: "claude/sonnet-5.5",
+        profileId: "default",
+        errorMessage: "[Claude Web Error] You are out of free messages until 4:00 PM",
+        pinnedByCaller: false,
+        attemptedProfileIds: new Set<string>(),
+        hasEmittedOutput: false,
+        nowMs: exhaustedAtMs,
+      });
+      expect(
+        cooldownStore.isCoolingDown("claude", "default", "sonnet-5.5", exhaustedAtMs + 60_000),
+      ).toBe(true);
+      expect(limitStore.readFile().entries["claude::default"]?.status).toBe(
+        "exhausted",
+      );
+
+      // Khi profile chạy thành công trở lại trước lúc cooldown hết hạn -> tự gỡ cooldown & banner exhausted
+      coordinator.recordTurnSuccess({
+        providerId: "claude",
+        modelId: "claude/sonnet-5.5",
+        profileId: "default",
+        tokensUsed: 120,
+        nowMs: exhaustedAtMs + 120_000,
+      });
+      expect(
+        cooldownStore.isCoolingDown("claude", "default", "sonnet-5.5", exhaustedAtMs + 120_000),
+      ).toBe(false);
+      expect(limitStore.readFile().entries["claude::default"]).toBeUndefined();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("ProfileFailoverCoordinator lọc bỏ profile đã quét nhưng không có model (unsupported), giữ unknown chưa quét", () => {
+    const dir = mkdtempSync(join(tmpdir(), "codex-model-support-filter-"));
+    try {
+      const settingsStore = new ProfileFailoverSettingsStore(
+        join(dir, "profile-failover-settings.json"),
+      );
+      settingsStore.save({ autoSwitchProfileOnQuotaLimit: true });
+      const cooldownStore = new ProfileCooldownStore(join(dir, "profile-cooldowns.json"));
+      const threadStore = new ThreadProfileBindingStore({
+        filePath: join(dir, "thread-profile-bindings.json"),
+        debounceMs: 0,
+      });
+      const limitStore = new LimitStore(join(dir, "provider-limits.json"));
+      const cycleStore = new ProfileQuotaCycleStore(join(dir, "profile-quota-cycles.json"));
+      const supportMap: Record<string, "supported" | "unsupported" | "unknown"> = {
+        free: "unsupported",
+        pro: "supported",
+        unscanned: "unknown",
+      };
+      const coordinator = new ProfileFailoverCoordinator(
+        settingsStore,
+        cooldownStore,
+        threadStore,
+        limitStore,
+        () => ({
+          activeProfileId: "free",
+          profiles: [
+            { id: "free", name: "Free", authenticated: true },
+            { id: "pro", name: "Pro", authenticated: true },
+            { id: "unscanned", name: "Unscanned", authenticated: true },
+          ],
+        }),
+        cycleStore,
+        (_providerId, _modelId, profileId) => supportMap[profileId] ?? "unknown",
+      );
+
+      const resolved = coordinator.resolveInitialProfile({
+        providerId: "gemini",
+        modelId: "gemini/neon",
+        threadId: "thread-neon-1",
+      });
+      expect(resolved.eligibleProfileIds).toEqual(["pro", "unscanned"]);
+      expect(resolved.profileId).toBe("pro");
+
+      // Nếu tất cả profile đều unsupported -> fallback giữ danh sách gốc để worker báo lỗi rõ ràng
+      supportMap.pro = "unsupported";
+      supportMap.unscanned = "unsupported";
+      const fallback = coordinator.resolveInitialProfile({
+        providerId: "gemini",
+        modelId: "gemini/neon",
+        threadId: "thread-neon-2",
+      });
+      expect(fallback.eligibleProfileIds).toEqual(["free", "pro", "unscanned"]);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

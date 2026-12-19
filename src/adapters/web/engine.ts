@@ -34,6 +34,10 @@ import {
   usageSettingsStore,
   type ProviderReportedTokens,
 } from "../../usage";
+import {
+  BrowserComposerBusyError,
+  BrowserIdleTimeoutError,
+} from "./browser/base-browser-worker";
 import { buildWebConversationKey } from "./conversation/conversation-key";
 import type { NormalizedImageAttachment } from "./normalization/canonical-types";
 import { compileWebPrompt } from "./compile-prompt";
@@ -515,6 +519,8 @@ export class WebTurnEngine {
       let forceNewConversation = initialProfile.switchedFromStickyOrActive;
       const attemptedProfileIds = new Set<string>();
       const refreshedProfileIds = new Set<string>();
+      let idleTimeoutRecoveryCount = 0;
+      let forceReloadAfterRecovery = false;
       if (currentProfileId) {
         attemptedProfileIds.add(currentProfileId);
       }
@@ -525,6 +531,7 @@ export class WebTurnEngine {
           currentProfileId,
           parsed.modelId,
         );
+        turnRegistration.setProfileId(currentProfileId);
         try {
         const initialUrl = this.definition.browser.resolveInitialUrl?.({
           modelId: parsed.modelId,
@@ -791,7 +798,16 @@ export class WebTurnEngine {
       let retryNextProfileId: string | undefined;
       let retryFailoverReason: "quota" | "auth" | undefined;
       let retrySameProfileAfterRefresh = false;
+      let retryAfterIdleTimeout = false;
       let isAuthFailure = false;
+      const forceReloadThisAttempt = forceReloadAfterRecovery;
+      forceReloadAfterRecovery = false;
+      const turnHeartbeat = async (): Promise<void> => {
+        if (!turnRegistration.signal.aborted) {
+          trackedEmit({ type: "heartbeat" });
+        }
+        await acquired.heartbeat?.();
+      };
       try {
         const configuredMaxRetries = this.definition.policies?.maxFormatRetries;
         const maxRetries =
@@ -842,9 +858,10 @@ export class WebTurnEngine {
               try {
                 const isFirstExternalAttempt = isInitialRound && attempt === 0;
                 const forceReloadConversation =
-                  isRetry &&
-                  previousErrorCode === "CANNED_REFUSAL" &&
-                  this.definition.policies?.reloadConversationOnCannedRefusal === true;
+                  (isFirstExternalAttempt && forceReloadThisAttempt) ||
+                  (isRetry &&
+                    previousErrorCode === "CANNED_REFUSAL" &&
+                    this.definition.policies?.reloadConversationOnCannedRefusal === true);
                 const effectiveIsNewConversation = isFirstExternalAttempt
                   ? isNewConversation
                   : false;
@@ -878,6 +895,7 @@ export class WebTurnEngine {
                   parsed,
                   incoming: turnIncoming,
                   turnMode: structuredOutputFormat ? "structured_json" : "codex",
+                  ...(currentProfileId ? { profileId: currentProfileId } : {}),
                   reasoningEffort,
                   conversationKey,
                   existingConversationId: activeConversationId,
@@ -887,7 +905,7 @@ export class WebTurnEngine {
                   retain: retainTurn,
                   attachments,
                   turnTraceId,
-                  heartbeat: acquired.heartbeat,
+                  heartbeat: turnHeartbeat,
                 });
                 originalMessageSubmitted = true;
                 rawWebResponseForTrace = result.rawResponse;
@@ -1093,7 +1111,13 @@ export class WebTurnEngine {
                 });
                 return validatedResult;
               } catch (attemptError) {
-                if (!turnRegistration.signal.aborted) {
+                const willRecover = this.isEligibleForIdleTimeoutRecovery({
+                  error: attemptError,
+                  aborted: turnRegistration.signal.aborted,
+                  hasEmittedOutput,
+                  recoveriesUsed: idleTimeoutRecoveryCount,
+                });
+                if (!turnRegistration.signal.aborted && !willRecover) {
                   const recorded = this.diagnostics.recordRuntimeError(
                     attemptError,
                     {
@@ -1467,6 +1491,7 @@ export class WebTurnEngine {
         emitWebProtocolResponse({
           result: resultToEmit,
           clientTools: parsed.context.tools || [],
+          deferredNamespaces: normalized.deferredNamespaces,
           emit: trackedEmit,
           createCallId:
             this.definition.response?.createCallId ??
@@ -1568,18 +1593,35 @@ export class WebTurnEngine {
             retryFailoverReason = failoverOutcome.reason;
           }
 
-          if (!turnRegistration.signal.aborted && !recordedAttemptRuntimeError) {
-            this.diagnostics.recordRuntimeError(error, {
-              providerId: this.definition.id,
-              ...(currentProfileId ? { profileId: currentProfileId } : {}),
+          if (!retryNextProfileId) {
+            retryAfterIdleTimeout = this.tryScheduleIdleTimeoutRecovery({
+              error,
+              aborted: turnRegistration.signal.aborted,
+              hasEmittedOutput,
+              recoveriesUsed: idleTimeoutRecoveryCount,
+              profileId: currentProfileId,
               traceId: turnTraceId,
               traceFilePath: traceSession?.getFilePath(),
               conversationId: activeConversationId,
-              source: "web",
+              attempt: failoverAttempt + 1,
             });
+            if (retryAfterIdleTimeout) {
+              idleTimeoutRecoveryCount += 1;
+              forceReloadAfterRecovery = true;
+            }
           }
 
-          if (!retryNextProfileId) {
+          if (!retryNextProfileId && !retryAfterIdleTimeout) {
+            if (!turnRegistration.signal.aborted && !recordedAttemptRuntimeError) {
+              this.diagnostics.recordRuntimeError(error, {
+                providerId: this.definition.id,
+                ...(currentProfileId ? { profileId: currentProfileId } : {}),
+                traceId: turnTraceId,
+                traceFilePath: traceSession?.getFilePath(),
+                conversationId: activeConversationId,
+                source: "web",
+              });
+            }
             if (this.definition.policies?.emitErrorEventOnFailure ?? true) {
               const prefix = this.definition.policies?.errorMessagePrefix;
               emit({
@@ -1603,7 +1645,8 @@ export class WebTurnEngine {
         const prewarmProfileId =
           finalStatus === "completed" &&
           !retrySameProfileAfterRefresh &&
-          !retryNextProfileId
+          !retryNextProfileId &&
+          !retryAfterIdleTimeout
             ? this.failoverCoordinator.peekNextPrewarmProfile({
                 providerId: this.definition.id,
                 modelId: parsed.modelId,
@@ -1621,7 +1664,9 @@ export class WebTurnEngine {
           parsed,
           hasPriorAssistantReply,
           hasToolResults,
-          ...(retrySameProfileAfterRefresh || retryNextProfileId ? { retainOverride: false } : {}),
+          ...(retrySameProfileAfterRefresh || retryNextProfileId || retryAfterIdleTimeout
+            ? { retainOverride: false }
+            : {}),
           ...(isAuthFailure ? { authenticationRequired: true } : {}),
           ...(prewarmProfileId ? { prewarmProfileId } : {}),
           abortSignal: turnRegistration.signal,
@@ -1629,7 +1674,7 @@ export class WebTurnEngine {
         });
       }
 
-      if (retrySameProfileAfterRefresh) {
+      if (retrySameProfileAfterRefresh || retryAfterIdleTimeout) {
         continue;
       }
       if (retryNextProfileId) {
@@ -1643,6 +1688,7 @@ export class WebTurnEngine {
         currentProfileId = retryNextProfileId;
         attemptedProfileIds.add(retryNextProfileId);
         forceNewConversation = true;
+        forceReloadAfterRecovery = false;
         continue;
       }
       break;
@@ -1713,6 +1759,8 @@ export class WebTurnEngine {
       let forceNewConversation = initialProfile.switchedFromStickyOrActive;
       const attemptedProfileIds = new Set<string>();
       const refreshedProfileIds = new Set<string>();
+      let idleTimeoutRecoveryCount = 0;
+      let forceReloadAfterRecovery = false;
       if (currentProfileId) {
         attemptedProfileIds.add(currentProfileId);
       }
@@ -1733,6 +1781,7 @@ export class WebTurnEngine {
           currentProfileId,
           request.modelId,
         );
+        turnRegistration.setProfileId(currentProfileId);
         try {
         const effectiveExistingId = forceNewConversation
           ? undefined
@@ -1834,8 +1883,11 @@ export class WebTurnEngine {
         let retryNextProfileId: string | undefined;
         let retryFailoverReason: "quota" | "auth" | undefined;
         let retrySameProfileAfterRefresh = false;
+        let retryAfterIdleTimeout = false;
         let isAuthFailure = false;
         let traceError: unknown;
+        const forceReloadThisAttempt = forceReloadAfterRecovery;
+        forceReloadAfterRecovery = false;
         try {
           traceSession?.recordAttemptPrompt({
             attempt: failoverAttempt + 1,
@@ -1849,10 +1901,15 @@ export class WebTurnEngine {
             parsed: syntheticParsed,
             incoming: turnIncoming,
             turnMode: "raw",
+            ...(currentProfileId ? { profileId: currentProfileId } : {}),
             reasoningEffort: request.reasoning,
             conversationKey,
             existingConversationId: activeConversationId,
-            launcherReused: forceNewConversation ? false : acquired.launcherReused,
+            launcherReused:
+              forceNewConversation || forceReloadThisAttempt
+                ? false
+                : acquired.launcherReused,
+            ...(forceReloadThisAttempt ? { forceReloadConversation: true } : {}),
             isNewConversation,
             retain: true,
             attachments,
@@ -1958,6 +2015,23 @@ export class WebTurnEngine {
               retryFailoverReason = failoverOutcome.reason;
             }
             if (!retryNextProfileId) {
+              retryAfterIdleTimeout = this.tryScheduleIdleTimeoutRecovery({
+                error,
+                aborted: turnRegistration.signal.aborted,
+                hasEmittedOutput: false,
+                recoveriesUsed: idleTimeoutRecoveryCount,
+                profileId: currentProfileId,
+                traceId: turnTraceId,
+                traceFilePath: traceSession?.getFilePath(),
+                conversationId: activeConversationId,
+                attempt: failoverAttempt + 1,
+              });
+              if (retryAfterIdleTimeout) {
+                idleTimeoutRecoveryCount += 1;
+                forceReloadAfterRecovery = true;
+              }
+            }
+            if (!retryNextProfileId && !retryAfterIdleTimeout) {
               if (!turnRegistration.signal.aborted) {
                 this.diagnostics.recordRuntimeError(error, {
                   providerId: this.definition.id,
@@ -1977,7 +2051,8 @@ export class WebTurnEngine {
           const prewarmProfileId =
             finalStatus === "completed" &&
             !retrySameProfileAfterRefresh &&
-            !retryNextProfileId
+            !retryNextProfileId &&
+            !retryAfterIdleTimeout
               ? this.failoverCoordinator.peekNextPrewarmProfile({
                   providerId: this.definition.id,
                   modelId: request.modelId,
@@ -1995,7 +2070,9 @@ export class WebTurnEngine {
             parsed: syntheticParsed,
             hasPriorAssistantReply: !isNewConversation,
             hasToolResults: false,
-            ...(retrySameProfileAfterRefresh || retryNextProfileId ? { retainOverride: false } : {}),
+            ...(retrySameProfileAfterRefresh || retryNextProfileId || retryAfterIdleTimeout
+              ? { retainOverride: false }
+              : {}),
             ...(isAuthFailure ? { authenticationRequired: true } : {}),
             ...(prewarmProfileId ? { prewarmProfileId } : {}),
             abortSignal: turnRegistration.signal,
@@ -2003,7 +2080,7 @@ export class WebTurnEngine {
           });
         }
 
-        if (retrySameProfileAfterRefresh) {
+        if (retrySameProfileAfterRefresh || retryAfterIdleTimeout) {
           continue;
         }
         if (retryNextProfileId) {
@@ -2017,6 +2094,7 @@ export class WebTurnEngine {
           currentProfileId = retryNextProfileId;
           attemptedProfileIds.add(retryNextProfileId);
           forceNewConversation = true;
+          forceReloadAfterRecovery = false;
           continue;
         }
         throw new Error(`[${this.definition.logPrefix}] Raw turn exited unexpectedly without result`);
@@ -2081,6 +2159,8 @@ export class WebTurnEngine {
       let forceNewConversation = initialProfile.switchedFromStickyOrActive;
       const attemptedProfileIds = new Set<string>();
       const refreshedProfileIds = new Set<string>();
+      let idleTimeoutRecoveryCount = 0;
+      let forceReloadAfterRecovery = false;
       if (currentProfileId) {
         attemptedProfileIds.add(currentProfileId);
       }
@@ -2091,6 +2171,7 @@ export class WebTurnEngine {
           currentProfileId,
           request.modelId,
         );
+        turnRegistration.setProfileId(currentProfileId);
         try {
         const effectiveExistingId = forceNewConversation
           ? undefined
@@ -2151,7 +2232,11 @@ export class WebTurnEngine {
         let finalStatus: WebTurnFinalStatus = "failed";
         let retryNextProfileId: string | undefined;
         let retrySameProfileAfterRefresh = false;
+        let retryAfterIdleTimeout = false;
         let isAuthFailure = false;
+        const forceReloadThisAttempt =
+          Boolean(request.forceReloadConversation) || forceReloadAfterRecovery;
+        forceReloadAfterRecovery = false;
         try {
           const result = await this.definition.browser.executeTurn({
             page: acquired.page!,
@@ -2160,14 +2245,15 @@ export class WebTurnEngine {
             parsed: syntheticParsed,
             incoming: turnIncoming,
             turnMode: "assistant",
+            ...(currentProfileId ? { profileId: currentProfileId } : {}),
             reasoningEffort: request.reasoning,
             conversationKey,
             existingConversationId: activeConversationId,
             launcherReused:
-              forceNewConversation || request.forceReloadConversation
+              forceNewConversation || forceReloadThisAttempt
                 ? false
                 : acquired.launcherReused,
-            ...(request.forceReloadConversation
+            ...(forceReloadThisAttempt
               ? { forceReloadConversation: true }
               : {}),
             isNewConversation,
@@ -2177,13 +2263,13 @@ export class WebTurnEngine {
             streamIncremental: request.streamIncremental === true,
             onChunk: request.onChunk
               ? (chunk: string) => {
-                  if (chunk) hasEmittedOutput = true;
+                  if (chunk.trim().length > 0) hasEmittedOutput = true;
                   request.onChunk?.(chunk);
                 }
               : undefined,
             onTextSnapshot: request.onTextSnapshot
               ? (snapshot: string) => {
-                  if (snapshot) hasEmittedOutput = true;
+                  if (snapshot.trim().length > 0) hasEmittedOutput = true;
                   request.onTextSnapshot?.(snapshot);
                 }
               : undefined,
@@ -2265,6 +2351,22 @@ export class WebTurnEngine {
               retryNextProfileId = failoverOutcome.retryNextProfileId;
             }
             if (!retryNextProfileId) {
+              retryAfterIdleTimeout = this.tryScheduleIdleTimeoutRecovery({
+                error,
+                aborted: turnRegistration.signal.aborted,
+                hasEmittedOutput,
+                recoveriesUsed: idleTimeoutRecoveryCount,
+                profileId: currentProfileId,
+                traceId: turnTraceId,
+                conversationId: activeConversationId,
+                attempt: failoverAttempt + 1,
+              });
+              if (retryAfterIdleTimeout) {
+                idleTimeoutRecoveryCount += 1;
+                forceReloadAfterRecovery = true;
+              }
+            }
+            if (!retryNextProfileId && !retryAfterIdleTimeout) {
               throw error;
             }
           }
@@ -2272,7 +2374,8 @@ export class WebTurnEngine {
           const prewarmProfileId =
             finalStatus === "completed" &&
             !retrySameProfileAfterRefresh &&
-            !retryNextProfileId
+            !retryNextProfileId &&
+            !retryAfterIdleTimeout
               ? this.failoverCoordinator.peekNextPrewarmProfile({
                   providerId: this.definition.id,
                   modelId: request.modelId,
@@ -2291,7 +2394,9 @@ export class WebTurnEngine {
             hasPriorAssistantReply: !isNewConversation,
             hasToolResults: false,
             retainOverride:
-              retrySameProfileAfterRefresh || retryNextProfileId
+              retrySameProfileAfterRefresh ||
+              retryNextProfileId ||
+              retryAfterIdleTimeout
                 ? false
                 : retain
                   ? undefined
@@ -2303,13 +2408,14 @@ export class WebTurnEngine {
           });
         }
 
-        if (retrySameProfileAfterRefresh) {
+        if (retrySameProfileAfterRefresh || retryAfterIdleTimeout) {
           continue;
         }
         if (retryNextProfileId) {
           currentProfileId = retryNextProfileId;
           attemptedProfileIds.add(retryNextProfileId);
           forceNewConversation = true;
+          forceReloadAfterRecovery = false;
           continue;
         }
         throw new Error(`[${this.definition.logPrefix}] Raw turn exited unexpectedly without result`);
@@ -2734,14 +2840,24 @@ export class WebTurnEngine {
       );
     }
 
-    if (
-      activeWebTurnRegistry.hasActiveTurnForProvider(this.definition.id) ||
-      inFlightDiscoveries.has(this.definition.id)
-    ) {
-      throw new ProviderBusyError(this.definition.id);
+    const requestedProfileId = resolveRequestedProfileId(incoming.headers);
+    const discoveryKey = `${this.definition.id}:${requestedProfileId || "active"}`;
+    const isBusy = requestedProfileId
+      ? activeWebTurnRegistry.hasActiveTurnForProfile(
+          this.definition.id,
+          requestedProfileId,
+        ) || inFlightDiscoveries.has(discoveryKey)
+      : activeWebTurnRegistry.hasActiveTurnForProvider(this.definition.id) ||
+        inFlightDiscoveries.has(discoveryKey);
+    if (isBusy) {
+      throw new ProviderBusyError(
+        requestedProfileId
+          ? `${this.definition.id}:${requestedProfileId}`
+          : this.definition.id,
+      );
     }
 
-    inFlightDiscoveries.add(this.definition.id);
+    inFlightDiscoveries.add(discoveryKey);
     try {
       const initialUrl = this.definition.browser.resolveInitialUrl?.({ modelId: "" });
       return await this.runEphemeralSurfaceTask(
@@ -2752,13 +2868,85 @@ export class WebTurnEngine {
         },
         {
           ...(initialUrl ? { initialUrl } : {}),
+          ...(requestedProfileId ? { profileId: requestedProfileId } : {}),
           retainOnCompleted: false,
           omitConnectorIdentity: true,
         },
       );
     } finally {
-      inFlightDiscoveries.delete(this.definition.id);
+      inFlightDiscoveries.delete(discoveryKey);
     }
+  }
+
+  /**
+   * Kiểm tra thuần túy (không side-effect) xem lỗi hiện tại có an toàn để phục hồi 1 lần không:
+   * - `BrowserComposerBusyError`: chưa hề bấm Send (nút Stop từ lượt cũ kẹt).
+   * - `BrowserIdleTimeoutError` ở pha `awaiting_start` (chưa từng có tín hiệu khởi chạy,
+   *   `networkState !== "in_flight"` và `hasNewResponse !== true`).
+   * Tuyệt đối KHÔNG retry pha `generating_stall` kể cả khi `hasNewResponse === false`,
+   * để tránh gửi đúp prompt khi model đang thinking sâu trên server.
+   */
+  private isEligibleForIdleTimeoutRecovery(params: {
+    error: unknown;
+    aborted: boolean;
+    hasEmittedOutput: boolean;
+    recoveriesUsed: number;
+  }): boolean {
+    if (params.aborted || params.hasEmittedOutput || params.recoveriesUsed >= 1) {
+      return false;
+    }
+
+    if (params.error instanceof BrowserComposerBusyError) {
+      return true;
+    }
+
+    return (
+      params.error instanceof BrowserIdleTimeoutError &&
+      params.error.context?.phase === "awaiting_start" &&
+      params.error.context?.networkState !== "in_flight" &&
+      params.error.context?.hasNewResponse !== true
+    );
+  }
+
+  /**
+   * Phục hồi 1 lần an toàn (Phương án A) khi thỏa `isEligibleForIdleTimeoutRecovery`.
+   */
+  private tryScheduleIdleTimeoutRecovery(params: {
+    error: unknown;
+    aborted: boolean;
+    hasEmittedOutput: boolean;
+    recoveriesUsed: number;
+    profileId?: string;
+    traceId: string;
+    traceFilePath?: string;
+    conversationId?: string;
+    attempt: number;
+  }): boolean {
+    if (!this.isEligibleForIdleTimeoutRecovery(params)) {
+      return false;
+    }
+
+    const rawMsg =
+      params.error instanceof Error
+        ? params.error.message
+        : String(params.error);
+    console.warn(
+      `[${this.definition.logPrefix}] Tự phục hồi 1 lần (hủy tab cũ và tải sạch lại) sau lỗi an toàn chưa có phản hồi mới: ${rawMsg}`,
+    );
+    this.diagnostics.recordRuntimeEvent({
+      providerId: this.definition.id,
+      ...(params.profileId ? { profileId: params.profileId } : {}),
+      category: "browser",
+      severity: "warn",
+      errorCode: "BROWSER_IDLE_TIMEOUT_RECOVERY",
+      errorMessage: rawMsg,
+      traceId: params.traceId,
+      traceFilePath: params.traceFilePath,
+      conversationId: params.conversationId,
+      attempt: params.attempt,
+      source: "web",
+    });
+    return true;
   }
 
   /**

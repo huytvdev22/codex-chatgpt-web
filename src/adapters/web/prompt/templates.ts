@@ -221,9 +221,9 @@ export const SHORT_OUTPUT_FORMAT_PLAN_ANCHOR = buildShortOutputFormatPlanAnchor(
 export const IMPLEMENT_PLAN_CONTINUATION_PROMPT = `Kết quả bước vừa rồi đã đính kèm bên dưới (mã thoát \`0\` hoặc output trống = thành công). Bạn cập nhật ngắn \`<step_note>\` (Mục tiêu / Tiến độ / Bước trước / Bước này) rồi tiếp tục bước kế tiếp của kế hoạch (mỗi lượt tối đa 1 file qua \`apply_patch\`, hoặc chạy check bằng \`exec_command\`), xong hết thì tổng kết kèm link [tên_file](đường_dẫn).`;
 
 /**
- * Lời báo khi công cụ hoặc câu lệnh kiểm thử trên máy bị lỗi
+ * Lời báo khi công cụ hoặc câu lệnh kiểm thử trên máy bị lỗi (giữ giọng mình – bạn chủ động đi tiếp).
  */
-export const TOOL_ERROR_FEEDBACK_PROMPT = `Bạn ơi, lệnh hoặc công cụ vừa rồi trên máy mình chạy bị báo lỗi như bên dưới nhé. xem giúp mình nha!`;
+export const TOOL_ERROR_FEEDBACK_PROMPT = `Kết quả chạy trên máy mình ở bên dưới có lệnh báo lỗi hoặc trả mã thoát khác 0 nhé. Bạn kiểm tra chi tiết (phân biệt lỗi thật với trường hợp lệnh tìm kiếm không có kết quả khớp), rồi chủ động gọi \`<tool_call>\` xử lý hoặc đi tiếp bước kế tiếp luôn nha!`;
 
 /**
  * Hướng dẫn phục hồi chuyên biệt khi apply_patch không khớp dòng ngữ cảnh trên đĩa (tự khớp shell OS).

@@ -84,7 +84,6 @@ describe("Google AI Studio Web Adapter (Playwright CDP)", () => {
     expect(modelProvider.id).toBe("ai-studio");
     expect(modelProvider.routes.map((route) => route.slug)).toEqual([
       "ai-studio/auto",
-      "ai-studio/gemini-4-hydrogen",
     ]);
     expect(AI_STUDIO_DEFAULT_MODEL_SLUG).toBe("ai-studio/auto");
     expect(modelProvider.matchModelSlug("ai-studio")).toBe(true);
@@ -1255,7 +1254,7 @@ describe("Google AI Studio Web Adapter (Playwright CDP)", () => {
   });
 
   test("AiStudioModelProvider cấu hình 1M contextWindow và staleNetworkSettled thoát kẹt networkInFlight sau 20 nhịp ổn định", async () => {
-    const route = AiStudioModelProvider.getInstance().requireRoute("ai-studio/gemini-4-hydrogen");
+    const route = AiStudioModelProvider.getInstance().requireRoute("ai-studio/auto");
     expect(route.contextWindow).toBe(1_000_000);
     expect(route.autoCompactTokenLimit).toBe(900_000);
     expect(route.effectiveContextWindowPercent).toBe(90);

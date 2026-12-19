@@ -29,6 +29,12 @@ function resolveLauncherProfile({
     const userData = env.CODEX_WEB_GPT_LAUNCHER_DATA_DIR?.trim()
       ? resolveUserPath(env.CODEX_WEB_GPT_LAUNCHER_DATA_DIR.trim(), homeDir)
       : path.join(appData, "Codex M365 Copilot");
+    const assistantDataDir = env.CODEX_ASSISTANT_DATA_DIR?.trim()
+      ? resolveUserPath(env.CODEX_ASSISTANT_DATA_DIR.trim(), homeDir)
+      : path.join(homeDir, ".codex-assistant");
+    const assistantWorkspaceDir = env.CODEX_ASSISTANT_WORKSPACE_DIR?.trim()
+      ? resolveUserPath(env.CODEX_ASSISTANT_WORKSPACE_DIR.trim(), homeDir)
+      : path.join(homeDir, "CodexAssistant");
     return {
       kind: PRODUCTION_PROFILE,
       displayName: "Codex Hub",
@@ -38,6 +44,8 @@ function resolveLauncherProfile({
         : path.join(homeDir, ".codex"),
       userData,
       browserPartition: "persist:codex-web-m365",
+      assistantDataDir,
+      assistantWorkspaceDir,
     };
   }
 
@@ -57,6 +65,8 @@ function resolveLauncherProfile({
     codexHome: path.join(coreHome, "codex-home"),
     userData: path.join(coreHome, "launcher"),
     browserPartition: "persist:codex-web-gpt-dev-chatgpt",
+    assistantDataDir: path.join(coreHome, "assistant-data"),
+    assistantWorkspaceDir: path.join(coreHome, "assistant-workspace"),
   };
 }
 

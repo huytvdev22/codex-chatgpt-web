@@ -43,6 +43,7 @@ import {
   clampDuckAiPromptLength,
   DUCK_AI_COMPOSER_SAFE_MAX_CHARS,
   DuckAiBrowserWorker,
+  isDuckAiGenerationRequest,
   type DuckAiBrowserRunOptions,
   type DuckAiTurnResult,
 } from "./duck-ai-browser-worker";
@@ -83,6 +84,7 @@ export {
   clampDuckAiPromptLength,
   DUCK_AI_COMPOSER_SAFE_MAX_CHARS,
   DuckAiBrowserWorker,
+  isDuckAiGenerationRequest,
   type DuckAiBrowserRunOptions,
   type DuckAiTurnResult,
 };
@@ -310,6 +312,7 @@ export class DuckAiAdapter extends WebProviderAdapter {
           conversationKey,
           existingConversationId,
           launcherReused,
+          forceReloadConversation,
           isNewConversation,
           retain,
           attachments,
@@ -345,6 +348,7 @@ export class DuckAiAdapter extends WebProviderAdapter {
             conversationKey,
             existingConversationId,
             launcherReused,
+            ...(forceReloadConversation ? { forceReloadConversation } : {}),
             isNewConversation: attempt === 0 ? isNewConversation : false,
             retain,
             heartbeat,

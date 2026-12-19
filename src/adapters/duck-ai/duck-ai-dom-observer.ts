@@ -1,5 +1,8 @@
 import type { Page } from "playwright-core";
-import type { BrowserObservation } from "../web/browser";
+import type {
+  BrowserGenerationNetworkState,
+  BrowserObservation,
+} from "../web/browser";
 import { webHtmlToMarkdown } from "../web/protocol";
 import { DUCK_AI_SELECTORS } from "./selectors";
 
@@ -579,6 +582,10 @@ export class DuckAiDomObserver {
     state: DuckAiObserverRuntimeState,
     baseline: DuckAiResponseBaseline,
     status: DuckAiDomStatus,
+    network?: {
+      inFlight: boolean;
+      state: BrowserGenerationNetworkState;
+    },
   ): DuckAiResponseObservation {
     if (
       status.detectedWebError &&
@@ -587,7 +594,11 @@ export class DuckAiDomObserver {
       throw new Error(`[Duck.ai Web Error] ${status.detectedWebError}`);
     }
 
-    if (status.isGenerating) {
+    const networkInFlight = network?.inFlight === true;
+    const networkState = network?.state;
+    const effectiveGenerating = status.isGenerating || networkInFlight;
+
+    if (effectiveGenerating) {
       baseline.hasSeenGenerating = true;
     }
 
@@ -630,7 +641,7 @@ export class DuckAiDomObserver {
 
     const completedWithCopy =
       status.hasNewResponse &&
-      !status.isGenerating &&
+      !effectiveGenerating &&
       status.hasCopyControl &&
       normalizedText.length > 0 &&
       !hasUnclosedWebEnvelope &&
@@ -638,21 +649,43 @@ export class DuckAiDomObserver {
 
     const completedByStability =
       status.hasNewResponse &&
-      !status.isGenerating &&
+      !effectiveGenerating &&
       normalizedText.length > 0 &&
       baseline.stableCount >= (baseline.hasSeenGenerating ? 4 : 8);
+
+    const completedWithCopyDespiteStream =
+      status.hasNewResponse &&
+      !status.isGenerating &&
+      status.hasCopyControl &&
+      normalizedText.length > 0 &&
+      !hasUnclosedWebEnvelope &&
+      (status.responseCompleteAnnouncement
+        ? state.stableCycles >= 2
+        : state.stableCycles >= 4);
 
     const observedLen = normalizedText.length || status.lightweightLength || 0;
 
     return {
       text: normalizedText,
-      isGenerating: status.isGenerating,
-      isCompleted: completedWithCopy || completedByStability,
+      isGenerating: effectiveGenerating,
+      domGenerating: status.isGenerating,
+      isCompleted:
+        completedWithCopy ||
+        completedByStability ||
+        completedWithCopyDespiteStream,
+      hasNewResponse: status.hasNewResponse,
+      observedTextLength: observedLen,
+      ...(network !== undefined
+        ? { networkInFlight, networkState }
+        : {}),
       hasCopyControl: status.hasCopyControl,
       timedOut: false,
       activityKey: [
         status.hasNewResponse ? "new-response" : "no-new-response",
-        status.isGenerating,
+        effectiveGenerating,
+        ...(networkState && networkState !== "unknown"
+          ? [`net:${networkState}`]
+          : []),
         status.hasCopyControl,
         status.responseCompleteAnnouncement,
         observedLen,

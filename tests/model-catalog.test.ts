@@ -33,17 +33,13 @@ describe("model catalog chỉ xuất các model từ adapter qua BaseModelProvid
     const models = catalog.buildCatalog(nativeConfig).models;
 
     expect(models).toHaveLength(registry.listRoutes().length);
-    const m365Gpt56 = models.find(model => model.slug === "m365-copilot/gpt-5.6");
-    expect(m365Gpt56).toMatchObject({
-      slug: "m365-copilot/gpt-5.6",
-      display_name: "M365 - GPT 5.6",
+    const m365Auto = models.find(model => model.slug === "m365-copilot/auto");
+    expect(m365Auto).toMatchObject({
+      slug: "m365-copilot/auto",
+      display_name: "M365 Copilot - Auto",
       visibility: "list",
       supported_in_api: true,
-      default_reasoning_level: "low",
-      supported_reasoning_levels: [
-        { effort: "low", description: "Quick" },
-        { effort: "high", description: "Deeper" },
-      ],
+      default_reasoning_level: "medium",
       input_modalities: ["text", "image"],
       context_window: 1_000_000,
       max_context_window: 1_000_000,
@@ -180,7 +176,7 @@ describe("model catalog chỉ xuất các model từ adapter qua BaseModelProvid
       const catalogPath = join(dir, "catalog.json");
       const oldCatalog = catalog.buildCatalog(nativeConfig);
       for (const model of oldCatalog.models) {
-        if (model.slug === "ai-studio/gemini-4-hydrogen") {
+        if (model.slug === "ai-studio/auto") {
           model.context_window = 100_000;
           model.max_context_window = 100_000;
           model.auto_compact_token_limit = 90_000;
@@ -193,7 +189,7 @@ describe("model catalog chỉ xuất các model từ adapter qua BaseModelProvid
         models: JsonObject[];
       };
       const aiStudioModel = refreshed.models.find(
-        model => model.slug === "ai-studio/gemini-4-hydrogen",
+        model => model.slug === "ai-studio/auto",
       );
       expect(aiStudioModel?.context_window).toBe(1_000_000);
       expect(aiStudioModel?.max_context_window).toBe(1_000_000);
@@ -201,6 +197,33 @@ describe("model catalog chỉ xuất các model từ adapter qua BaseModelProvid
         CODEX_AUTO_COMPACT_DISABLED_LIMIT,
       );
       expect(aiStudioModel?.effective_context_window_percent).toBe(90);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("gemini/auto đứng đầu catalog với priority=0 và ensureManagedCatalogFile tự đồng bộ lại catalog cũ bị lệch thứ tự/priority", () => {
+    const built = catalog.buildCatalog(nativeConfig);
+    expect(built.models[0]?.slug).toBe("gemini/auto");
+    expect(built.models[0]?.priority).toBe(0);
+    expect(built.models[1]?.priority).toBe(10);
+
+    const dir = mkdtempSync(join(tmpdir(), "catalog-priority-sync-"));
+    try {
+      const catalogPath = join(dir, "catalog.json");
+      const stale = structuredClone(built);
+      // Đảo thứ tự và đặt priority cũ (=10) giống catalog trước khi gemini/auto làm mặc định
+      const geminiAuto = stale.models.shift()!;
+      geminiAuto.priority = 10;
+      stale.models.push(geminiAuto);
+      writeFileSync(catalogPath, JSON.stringify(stale));
+
+      catalog.ensureManagedCatalogFile(nativeConfig, catalogPath, false);
+      const refreshed = JSON.parse(readFileSync(catalogPath, "utf8")) as {
+        models: JsonObject[];
+      };
+      expect(refreshed.models[0]?.slug).toBe("gemini/auto");
+      expect(refreshed.models[0]?.priority).toBe(0);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

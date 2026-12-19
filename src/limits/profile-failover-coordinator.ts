@@ -6,6 +6,7 @@ import {
   readLauncherBrowserHostDescriptor,
   type LauncherDescriptorProviderProfiles,
 } from "../launcher-browser-host";
+import { ModelConfigStore } from "../models/model-config-store";
 import { LimitStore } from "./limit-store";
 import {
   buildProfileCooldownKey,
@@ -117,7 +118,30 @@ export class ProfileFailoverCoordinator {
       explicitDescriptorPath?: string,
     ) => ResolvedDescriptorProfiles | null = defaultResolveDescriptorProfiles,
     private readonly cycleStore: ProfileQuotaCycleStore = ProfileQuotaCycleStore.getInstance(),
+    private readonly modelSupportChecker: (
+      providerId: string,
+      modelId: string,
+      profileId: string,
+    ) => "supported" | "unsupported" | "unknown" = (providerId, modelId, profileId) =>
+      ModelConfigStore.getInstance().getProfileSupportForModel(
+        providerId,
+        modelId,
+        profileId,
+      ),
   ) {}
+
+  private filterProfilesSupportingModel(
+    providerId: string,
+    modelId: string,
+    profileIds: string[],
+  ): string[] {
+    if (profileIds.length === 0) return profileIds;
+    const supported = profileIds.filter(
+      (profileId) =>
+        this.modelSupportChecker(providerId, modelId, profileId) !== "unsupported",
+    );
+    return supported.length > 0 ? supported : profileIds;
+  }
 
   public static getInstance(): ProfileFailoverCoordinator {
     return ProfileFailoverCoordinator.defaultInstance;
@@ -226,7 +250,12 @@ export class ProfileFailoverCoordinator {
     const authenticatedProfiles = group.profiles.filter(
       (entry) => entry.authenticated === true,
     );
-    const eligibleProfileIds = authenticatedProfiles.map((entry) => entry.id);
+    const authenticatedProfileIds = authenticatedProfiles.map((entry) => entry.id);
+    const eligibleProfileIds = this.filterProfilesSupportingModel(
+      params.providerId,
+      params.modelId,
+      authenticatedProfileIds,
+    );
     if (eligibleProfileIds.length === 0) {
       return {
         profileId: group.activeProfileId || undefined,
@@ -244,7 +273,10 @@ export class ProfileFailoverCoordinator {
       sticky && eligibleProfileIds.includes(sticky.profileId)
         ? sticky.profileId
         : undefined;
-    const activeIsAuthenticated = eligibleProfileIds.includes(
+    const activeIsAuthenticated = authenticatedProfileIds.includes(
+      group.activeProfileId,
+    );
+    const activeSupportsModel = eligibleProfileIds.includes(
       group.activeProfileId,
     );
 
@@ -257,7 +289,7 @@ export class ProfileFailoverCoordinator {
       };
     }
 
-    const activeValid = activeIsAuthenticated
+    const activeValid = activeSupportsModel
       ? group.activeProfileId
       : eligibleProfileIds[0];
     const candidateProfileId = stickyValid ?? activeValid;
@@ -432,9 +464,13 @@ export class ProfileFailoverCoordinator {
     for (const item of group?.profiles ?? []) {
       profileAuthById.set(item.id, item.authenticated === true);
     }
-    const eligibleProfileIds = (group?.profiles ?? [])
-      .filter((item) => item.authenticated === true)
-      .map((item) => item.id);
+    const eligibleProfileIds = this.filterProfilesSupportingModel(
+      params.providerId,
+      params.modelId,
+      (group?.profiles ?? [])
+        .filter((item) => item.authenticated === true)
+        .map((item) => item.id),
+    );
     const attempted = new Set(params.attemptedProfileIds);
     attempted.add(failedProfileId);
 
@@ -526,9 +562,13 @@ export class ProfileFailoverCoordinator {
     for (const item of group?.profiles ?? []) {
       profileAuthById.set(item.id, item.authenticated === true);
     }
-    const eligibleProfileIds = (group?.profiles ?? [])
-      .filter((item) => item.authenticated === true)
-      .map((item) => item.id);
+    const eligibleProfileIds = this.filterProfilesSupportingModel(
+      params.providerId,
+      params.modelId,
+      (group?.profiles ?? [])
+        .filter((item) => item.authenticated === true)
+        .map((item) => item.id),
+    );
     const attempted = new Set(params.attemptedProfileIds);
     attempted.add(failedProfileId);
 
@@ -588,9 +628,13 @@ export class ProfileFailoverCoordinator {
     for (const entry of group.profiles) {
       profileAuthById.set(entry.id, entry.authenticated === true);
     }
-    const eligibleProfileIds = group.profiles
-      .filter((entry) => entry.authenticated === true)
-      .map((entry) => entry.id);
+    const eligibleProfileIds = this.filterProfilesSupportingModel(
+      params.providerId,
+      params.modelId,
+      group.profiles
+        .filter((entry) => entry.authenticated === true)
+        .map((entry) => entry.id),
+    );
     if (eligibleProfileIds.length <= 1) {
       return cleanCurrent ?? eligibleProfileIds[0];
     }
@@ -656,6 +700,11 @@ export class ProfileFailoverCoordinator {
         nowMs,
       });
     }
+    this.cooldownStore.clearModelCooldown(
+      params.providerId,
+      cleanProfile,
+      modelSlug,
+    );
     const activeCooldowns = this.cooldownStore.listActiveCooldownsForProfile(
       params.providerId,
       cleanProfile,

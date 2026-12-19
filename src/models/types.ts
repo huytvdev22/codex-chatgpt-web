@@ -60,6 +60,9 @@ export interface ModelRouteDefinition<TMode extends string = string> {
   readonly uiLabel?: string;
   readonly shortUiVersion?: string;
   readonly isAccountDefault?: boolean;
+  readonly hasThinkingSubmenu?: boolean;
+  readonly isAutoOption?: boolean;
+  readonly alwaysAvailable?: boolean;
   readonly skipCapabilitySelection?: boolean;
   readonly capabilityMeta?: M365DiscoveredCapabilityMeta;
 }
@@ -86,6 +89,8 @@ export interface DiscoveredModelEntry {
   readonly uiLabel?: string;
   readonly shortUiVersion?: string;
   readonly isAccountDefault?: boolean;
+  readonly hasThinkingSubmenu?: boolean;
+  readonly isAutoOption?: boolean;
   readonly capabilityMeta?: M365DiscoveredCapabilityMeta;
   readonly contextWindow?: number;
   readonly inputModalities?: readonly ModelInputModality[];
@@ -112,10 +117,17 @@ export interface ModelUserOverride {
   capabilityMeta?: M365DiscoveredCapabilityMeta;
 }
 
+export interface ProfileDiscoveryCache {
+  lastRefreshedAt: string | null;
+  lastError: string | null;
+  models: DiscoveredModelEntry[];
+}
+
 export interface ProviderDiscoveryCache {
   lastRefreshedAt: string | null;
   lastError: string | null;
   models: DiscoveredModelEntry[];
+  profiles?: Record<string, ProfileDiscoveryCache>;
 }
 
 export interface ModelStoreFile {
@@ -154,6 +166,13 @@ export interface ManagedModelView {
   readonly supportedReasoningLevels: readonly ModelReasoningEffort[];
   readonly defaults: ManagedModelDefaults;
   readonly route: ModelRouteDefinition;
+  readonly availableProfileIds?: readonly string[];
+}
+
+export interface ManagedProviderProfileDiscoverySummary {
+  readonly lastRefreshedAt: string | null;
+  readonly lastError: string | null;
+  readonly modelCount: number;
 }
 
 export interface ManagedProviderGroupView {
@@ -164,6 +183,7 @@ export interface ManagedProviderGroupView {
   readonly availableCount: number;
   readonly totalCount: number;
   readonly models: readonly ManagedModelView[];
+  readonly profiles?: Readonly<Record<string, ManagedProviderProfileDiscoverySummary>>;
 }
 
 export interface ManagedModelsSnapshot {
@@ -174,8 +194,16 @@ export interface ManagedModelsSnapshot {
   readonly providers: readonly ManagedProviderGroupView[];
 }
 
+export interface ProviderProfileRefreshResult {
+  readonly profileId: string;
+  readonly status: "ok" | "busy" | "error";
+  readonly discoveredCount: number;
+  readonly message?: string;
+}
+
 export interface ProviderRefreshResult {
   readonly providerId: ModelProviderId;
+  readonly profileId?: string;
   readonly status: "ok" | "busy" | "error";
   readonly addedCount: number;
   readonly updatedCount: number;
@@ -183,6 +211,7 @@ export interface ProviderRefreshResult {
   readonly discoveredCount: number;
   readonly autoEnabledSlug?: string;
   readonly message?: string;
+  readonly profileResults?: readonly ProviderProfileRefreshResult[];
 }
 
 export interface ModelResolutionStatus {

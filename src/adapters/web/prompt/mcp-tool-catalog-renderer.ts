@@ -31,6 +31,7 @@ export interface McpToolDeltaOptions {
 
 const MAX_PARAM_DESC_CHARS = 120;
 const MAX_DEFERRED_NS_SUMMARY_CHARS = 48;
+const MAX_DELTA_DESCRIPTION_CHARS = 360;
 
 function compactDeferredNamespaceEntry(raw: string): string {
   const parsed = WebToolRegistry.parseDeferredNamespaceEntry(raw);
@@ -166,7 +167,11 @@ function compactInputSchema(rawParameters: Record<string, unknown>): Record<stri
 
 function buildCompactCoreSpec(tool: NormalizedTool): Record<string, unknown> {
   const wireName = tool.identity.qualifiedName || tool.identity.name;
-  const description = WebToolRegistry.getCuratedDescription(tool, true);
+  const description = WebToolRegistry.getCuratedDescription(
+    tool,
+    true,
+    MAX_DELTA_DESCRIPTION_CHARS,
+  );
 
   if (tool.kind === "custom") {
     return {
@@ -180,12 +185,20 @@ function buildCompactCoreSpec(tool: NormalizedTool): Record<string, unknown> {
     };
   }
 
+  const schema = compactInputSchema(tool.rawParameters || {});
+  const props =
+    schema.properties && typeof schema.properties === "object"
+      ? Object.keys(schema.properties as Record<string, unknown>)
+      : [];
+  const required = Array.isArray(schema.required) ? schema.required : [];
+  const hasSchemaFields = props.length > 0 || required.length > 0;
+
   return {
     name: wireName,
     kind: "function",
     ...(tool.identity.namespace ? { namespace: tool.identity.namespace } : {}),
     description,
-    inputSchema: compactInputSchema(tool.rawParameters || {}),
+    ...(hasSchemaFields ? { inputSchema: schema } : {}),
   };
 }
 
@@ -304,7 +317,7 @@ export class McpToolCatalogRenderer {
     }
 
     const lines: string[] = [
-      `Các lệnh cầu nối hỗ trợ (cần liệt kê mô tả/tham số nhóm mở rộng thì gọi \`${INTERNAL_TOOL_DESCRIBE_NAME}\` với \`{"list":1}\`, \`{"server":"..."}\`, \`{"query":"..."}\`, \`{"names":["..."]}\` hoặc \`{"full":1}\`):`,
+      `Các lệnh cầu nối hỗ trợ (cần tra mô tả/tham số nhóm mở rộng thì gọi riêng \`${INTERNAL_TOOL_DESCRIBE_NAME}\` trong 1 lượt — không gộp cùng lệnh thực thi — với \`{"list":1}\`, \`{"server":"..."}\`, \`{"query":"..."}\`, \`{"names":["..."]}\` hoặc \`{"full":1}\`):`,
     ];
 
     for (const tool of coreTools) {

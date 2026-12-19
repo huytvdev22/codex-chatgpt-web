@@ -105,14 +105,33 @@ export class ModelCatalog {
       const raw: unknown = JSON.parse(readFileSync(catalogPath, "utf8"));
       if (!ModelCatalog.isJsonObject(raw) || !Array.isArray(raw.models)) return false;
 
+      const expectedOrderedSlugs: string[] = [];
+      const seenExpected = new Set<string>();
+      for (const provider of this.registry.listProviders()) {
+        for (const route of this.registry.listEnabledRoutes(provider.id)) {
+          if (seenExpected.has(route.slug)) continue;
+          seenExpected.add(route.slug);
+          expectedOrderedSlugs.push(route.slug);
+        }
+      }
+
       const groupedByProvider = new Map<string, JsonObject[]>();
+      const storedOrderedSlugs: string[] = [];
       for (const model of raw.models) {
         if (!ModelCatalog.isJsonObject(model) || typeof model.slug !== "string") return false;
         const provider = this.registry.findProvider(model.slug);
         if (!provider) return false;
+        storedOrderedSlugs.push(model.slug);
         const entries = groupedByProvider.get(provider.id) ?? [];
         entries.push(model);
         groupedByProvider.set(provider.id, entries);
+      }
+
+      if (
+        storedOrderedSlugs.length !== expectedOrderedSlugs.length
+        || storedOrderedSlugs.some((slug, index) => slug !== expectedOrderedSlugs[index])
+      ) {
+        return false;
       }
 
       return this.registry.listProviders().every(provider =>

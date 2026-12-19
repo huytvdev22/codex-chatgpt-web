@@ -120,6 +120,9 @@ export function startServer(
     if (req.method === "GET" && (url.pathname === "/docs" || url.pathname === "/swagger")) {
       return adminController.handleDocs();
     }
+    if (req.method === "GET" && (url.pathname === "/openapi.json" || url.pathname === "/swagger.json")) {
+      return adminController.handleOpenApiSpec(req);
+    }
     if (req.method === "GET" && url.pathname === "/healthz") {
       return adminController.handleHealthz();
     }

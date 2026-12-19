@@ -32,6 +32,7 @@ import {
 } from "./conversation-url";
 import {
   GeminiBrowserWorker,
+  isGeminiGenerationRequest,
   type GeminiBrowserRunOptions,
   type GeminiTurnResult,
 } from "./gemini-browser-worker";
@@ -73,6 +74,7 @@ import {
 
 export {
   GeminiBrowserWorker,
+  isGeminiGenerationRequest,
   type GeminiBrowserRunOptions,
   type GeminiTurnResult,
 };
@@ -269,6 +271,7 @@ export class GeminiAdapter extends WebProviderAdapter {
           attempt,
           parsed,
           incoming,
+          profileId,
           conversationKey,
           existingConversationId,
           launcherReused,
@@ -292,6 +295,8 @@ export class GeminiAdapter extends WebProviderAdapter {
             onTextSnapshot,
             streamIncremental: streamIncremental === true,
             signal: incoming.abortSignal,
+            ...(profileId ? { profileId } : {}),
+            attempt,
             conversationKey,
             existingConversationId,
             launcherReused,
@@ -366,10 +371,11 @@ export class GeminiAdapter extends WebProviderAdapter {
     const allowImageLoadBalance = !profileId && !requiresExistingConversation;
     return await this.engine.runEphemeralSurfaceTask(
       incoming,
-      async ({ page, signal, heartbeat, failoverAttempt }) => {
+      async ({ page, signal, heartbeat, failoverAttempt, profileId: activeProfileId }) => {
         const useExistingConversation = failoverAttempt === 0;
         return await this.imageWorker.executeImageTurn(page, {
           modelSlug: request.modelId,
+          ...(activeProfileId ? { profileId: activeProfileId } : {}),
           reasoning: request.reasoning,
           prompt: request.prompt,
           aspectRatio: request.aspectRatio,

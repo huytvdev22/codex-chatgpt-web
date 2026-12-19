@@ -295,3 +295,38 @@ export async function releaseOsClipboardSuppression(page: Page): Promise<void> {
     })
     .catch(() => {});
 }
+
+/**
+ * Đọc giá trị đã được hook clipboard in-page ghi lại: thử đọc ngay lập tức
+ * sau khi click (vì phần lớn UI ghi đồng bộ trong click handler) rồi mới poll
+ * ngắn `pollMs` cho tới `timeoutMs`.
+ */
+export async function readInPageClipboardValue(
+  page: Page,
+  resultKey: string,
+  timeoutMs = 2_200,
+  pollMs = 40,
+): Promise<string | null> {
+  const deadline = Date.now() + timeoutMs;
+  while (true) {
+    const copied = await page
+      .evaluate(({ clipboardKey }) => {
+        const win = window as unknown as Record<string, unknown>;
+        const raw = win[clipboardKey];
+        return typeof raw === "string" && raw.trim().length > 0
+          ? raw.trim()
+          : null;
+      }, { clipboardKey: resultKey })
+      .catch(() => null);
+    if (copied) return copied;
+
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) return null;
+    const sleepMs = Math.min(pollMs, remaining);
+    if (typeof page.waitForTimeout === "function") {
+      await page.waitForTimeout(sleepMs);
+    } else {
+      await new Promise<void>((resolve) => setTimeout(resolve, sleepMs));
+    }
+  }
+}

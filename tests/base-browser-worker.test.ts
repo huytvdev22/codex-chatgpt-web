@@ -2,8 +2,10 @@ import { describe, expect, test } from "bun:test";
 import type { Page } from "playwright-core";
 import {
   BaseWebBrowserWorker,
+  BrowserComposerBusyError,
   BrowserHardTimeoutError,
   BrowserIdleTimeoutError,
+  GenerationNetworkTracker,
   type BaseBrowserRunOptions,
   type BaseBrowserTurnResult,
   type BrowserCompletionContext,
@@ -421,5 +423,391 @@ describe("BaseWebBrowserWorker", () => {
     });
 
     expect(recordedDelays).toEqual([15]);
+  });
+
+  test("fail-fast ở pha awaiting_start khi defaultNoStartTimeoutMs nhỏ hơn idleTimeoutMs và đính kèm telemetry context", async () => {
+    class NoStartWorker extends TestBrowserWorker {
+      protected override readonly defaultNoStartTimeoutMs = 30;
+    }
+    const worker = new NoStartWorker();
+    let caught: unknown;
+    try {
+      await worker.executeTurn(createFakePage(), {
+        prompt: "Silent submit",
+        pollingIntervalMs: 5,
+        observations: [
+          {
+            text: "",
+            isGenerating: false,
+            isCompleted: false,
+            hasNewResponse: false,
+            observedTextLength: 0,
+            activityKey: "no-new-response:false",
+          },
+        ],
+      });
+    } catch (err) {
+      caught = err;
+    }
+
+    expect(caught).toBeInstanceOf(BrowserIdleTimeoutError);
+    const err = caught as BrowserIdleTimeoutError;
+    expect(err.timeoutMs).toBe(30);
+    expect(err.context?.phase).toBe("awaiting_start");
+    expect(err.context?.hasNewResponse).toBe(false);
+    expect(err.message).toContain("phase=awaiting_start");
+    expect(err.message).toContain("hasNewResponse=false");
+  });
+
+  test("captureFinalObservationOnTimeout cứu nội dung fast-path non-streaming trước khi ném timeout", async () => {
+    class SalvageWorker extends TestBrowserWorker {
+      captureCalls = 0;
+
+      protected override shouldEnforceIdleTimeout(
+        observation: BrowserObservation,
+      ): boolean {
+        return !observation.isGenerating;
+      }
+
+      protected override resolveGeneratingStallTimeoutMs(): number {
+        return 25;
+      }
+
+      protected override async captureFinalObservationOnTimeout(): Promise<
+        BrowserObservation | undefined
+      > {
+        this.captureCalls += 1;
+        return {
+          text: "<webResponse>Cứu được nội dung từ DOM cuối</webResponse>",
+          isGenerating: false,
+          isCompleted: false,
+          hasNewResponse: true,
+          observedTextLength: 55,
+          activityKey: "final-salvage",
+        };
+      }
+
+      protected override onWaitTimeout(
+        _error: BrowserHardTimeoutError | BrowserIdleTimeoutError,
+        lastObservation: BrowserObservation | undefined,
+      ): BrowserObservation | undefined {
+        if (lastObservation?.text.trim()) {
+          return lastObservation;
+        }
+        return undefined;
+      }
+    }
+
+    const worker = new SalvageWorker();
+    const result = await worker.executeTurn(createFakePage(), {
+      prompt: "Non-stream stall",
+      pollingIntervalMs: 5,
+      observations: [
+        {
+          text: "",
+          isGenerating: true,
+          isCompleted: false,
+          hasNewResponse: true,
+          observedTextLength: 55,
+          activityKey: "resp-1:true:55",
+        },
+      ],
+    });
+
+    expect(worker.captureCalls).toBe(1);
+    expect(worker.stopCalls).toBe(1);
+    expect(result.rawResponse).toBe(
+      "<webResponse>Cứu được nội dung từ DOM cuối</webResponse>",
+    );
+  });
+
+  test("ensureComposerIdle chủ động bấm Stop khi kẹt và ném BrowserComposerBusyError nếu không tắt được", async () => {
+    let busy = true;
+    class IdleClearWorker extends TestBrowserWorker {
+      public async runEnsure(
+        page: Page,
+        isBusyFn: () => Promise<boolean>,
+      ): Promise<void> {
+        return this.ensureComposerIdle(page, {
+          isBusy: isBusyFn,
+          graceWaitMs: 10,
+          stopAttempts: 2,
+          afterStopWaitMs: 10,
+          pollIntervalMs: 5,
+          providerLabel: "TestProvider",
+        });
+      }
+
+      protected override async stopGeneration(): Promise<boolean> {
+        this.stopCalls += 1;
+        if (this.stopCalls === 1 && busy) {
+          busy = false;
+        }
+        return true;
+      }
+    }
+
+    const worker = new IdleClearWorker();
+    await worker.runEnsure(createFakePage(), async () => busy);
+    expect(worker.stopCalls).toBe(1);
+
+    // Nếu nút Stop kẹt cứng không tắt được → ném BrowserComposerBusyError
+    await expect(
+      worker.runEnsure(createFakePage(), async () => true),
+    ).rejects.toBeInstanceOf(BrowserComposerBusyError);
+  });
+
+  test("GenerationNetworkTracker theo dõi chính xác vòng đời unknown -> in_flight -> finished -> reset", () => {
+    const listeners = new Map<string, Set<(req: any) => void>>();
+    const fakePage = {
+      on(event: string, fn: (req: any) => void) {
+        if (!listeners.has(event)) listeners.set(event, new Set());
+        listeners.get(event)!.add(fn);
+      },
+      off(event: string, fn: (req: any) => void) {
+        listeners.get(event)?.delete(fn);
+      },
+    } as unknown as Page;
+    const emitEvent = (event: string, req: any) => {
+      for (const fn of listeners.get(event) ?? []) fn(req);
+    };
+
+    const tracker = new GenerationNetworkTracker(
+      (url, method) => method === "POST" && url.includes("/StreamGenerate"),
+    );
+    tracker.attach(fakePage);
+    expect(tracker.getNetworkState(fakePage)).toBe("unknown");
+
+    const req = { url: () => "https://gemini.google.com/StreamGenerate", method: () => "POST" };
+    emitEvent("request", req);
+    expect(tracker.hasInFlight(fakePage)).toBe(true);
+    expect(tracker.getNetworkState(fakePage)).toBe("in_flight");
+
+    emitEvent("requestfinished", req);
+    expect(tracker.hasInFlight(fakePage)).toBe(false);
+    expect(tracker.hasSeenRequest(fakePage)).toBe(true);
+    expect(tracker.getNetworkState(fakePage)).toBe("finished");
+
+    tracker.reset(fakePage);
+    expect(tracker.getNetworkState(fakePage)).toBe("unknown");
+
+    tracker.cleanup(fakePage);
+    expect(listeners.get("request")?.size ?? 0).toBe(0);
+  });
+
+  test("resolveIdleTimeoutMs cắt sớm bằng defaultFinishedNetworkIdleTimeoutMs khi HTTP rớt rỗng sau khi đã in_flight", async () => {
+    class FinishedNetIdleWorker extends TestBrowserWorker {
+      protected override readonly defaultIdleTimeoutMs = 10_000;
+      protected override readonly defaultNoStartTimeoutMs = 40;
+      protected override readonly defaultFinishedNetworkIdleTimeoutMs = 30;
+    }
+
+    const worker = new FinishedNetIdleWorker();
+    let caught: unknown;
+    try {
+      await worker.executeTurn(createFakePage(), {
+        prompt: "Dropped stream",
+        pollingIntervalMs: 5,
+        observations: [
+          {
+            text: "",
+            isGenerating: true,
+            isCompleted: false,
+            hasNewResponse: false,
+            networkInFlight: true,
+            networkState: "in_flight",
+            observedTextLength: 0,
+            activityKey: "net:in_flight",
+          },
+          {
+            text: "",
+            isGenerating: false,
+            isCompleted: false,
+            hasNewResponse: false,
+            networkInFlight: false,
+            networkState: "finished",
+            observedTextLength: 0,
+            activityKey: "net:finished",
+          },
+        ],
+      });
+    } catch (err) {
+      caught = err;
+    }
+
+    expect(caught).toBeInstanceOf(BrowserIdleTimeoutError);
+    const err = caught as BrowserIdleTimeoutError;
+    expect(err.timeoutMs).toBe(30);
+    expect(err.context?.phase).toBe("idle");
+    expect(err.context?.networkState).toBe("finished");
+    expect(err.context?.hasNewResponse).toBe(false);
+  });
+
+  test("timeoutContext giữ nguyên trạng thái thực lúc chạm timeout thay vì bị ghi đè sau stopGeneration()", async () => {
+    class SnapshotPreservingWorker extends TestBrowserWorker {
+      protected override shouldEnforceIdleTimeout(
+        observation: BrowserObservation,
+      ): boolean {
+        return !observation.isGenerating;
+      }
+
+      protected override resolveGeneratingStallTimeoutMs(): number {
+        return 25;
+      }
+
+      protected override async captureFinalObservationOnTimeout(): Promise<
+        BrowserObservation | undefined
+      > {
+        // Sau khi stopGeneration() chạy, DOM tắt Stop và network chuyển finished, vẫn không có text
+        return {
+          text: "",
+          isGenerating: false,
+          isCompleted: false,
+          hasNewResponse: false,
+          networkInFlight: false,
+          networkState: "finished",
+          isThinking: false,
+          observedTextLength: 0,
+          activityKey: "after-stop",
+        };
+      }
+    }
+
+    const worker = new SnapshotPreservingWorker();
+    let caught: unknown;
+    try {
+      await worker.executeTurn(createFakePage(), {
+        prompt: "Stall while thinking",
+        pollingIntervalMs: 5,
+        observations: [
+          {
+            text: "",
+            isGenerating: true,
+            isCompleted: false,
+            hasNewResponse: false,
+            networkInFlight: true,
+            networkState: "in_flight",
+            isThinking: true,
+            observedTextLength: 0,
+            activityKey: "thinking:static",
+          },
+        ],
+      });
+    } catch (err) {
+      caught = err;
+    }
+
+    expect(caught).toBeInstanceOf(BrowserIdleTimeoutError);
+    const err = caught as BrowserIdleTimeoutError;
+    expect(err.context?.phase).toBe("generating_stall");
+    expect(err.context?.isGenerating).toBe(true);
+    expect(err.context?.networkInFlight).toBe(true);
+    expect(err.context?.networkState).toBe("in_flight");
+    expect(err.context?.isThinking).toBe(true);
+    expect(err.context?.activityKey).toBe("thinking:static");
+  });
+
+  test("chụp DOM salvage TRƯỚC stopGeneration() và tuyệt đối không salvage chuỗi 'You stopped this response'", async () => {
+    const order: string[] = [];
+
+    class StoppedPlaceholderWorker extends TestBrowserWorker {
+      protected override shouldEnforceIdleTimeout(
+        observation: BrowserObservation,
+      ): boolean {
+        return !observation.isGenerating;
+      }
+
+      protected override resolveGeneratingStallTimeoutMs(): number {
+        return 25;
+      }
+
+      protected override async captureFinalObservationOnTimeout(): Promise<
+        BrowserObservation | undefined
+      > {
+        order.push("capture");
+        return {
+          text: "You stopped this response",
+          isGenerating: false,
+          isCompleted: false,
+          hasNewResponse: true,
+          observedTextLength: 25,
+          activityKey: "stopped-placeholder",
+        };
+      }
+
+      protected override async stopGeneration(): Promise<boolean> {
+        order.push("stop");
+        return true;
+      }
+
+      protected override onWaitTimeout(
+        _error: BrowserHardTimeoutError | BrowserIdleTimeoutError,
+        lastObservation: BrowserObservation | undefined,
+      ): BrowserObservation | undefined {
+        if (lastObservation?.text.trim()) {
+          return lastObservation;
+        }
+        return undefined;
+      }
+    }
+
+    const worker = new StoppedPlaceholderWorker();
+    let caught: unknown;
+    try {
+      await worker.executeTurn(createFakePage(), {
+        prompt: "Test stopped placeholder",
+        pollingIntervalMs: 5,
+        observations: [
+          {
+            text: "",
+            isGenerating: true,
+            isCompleted: false,
+            hasNewResponse: false,
+            networkInFlight: true,
+            networkState: "in_flight",
+            observedTextLength: 0,
+            activityKey: "thinking:static",
+          },
+        ],
+      });
+    } catch (err) {
+      caught = err;
+    }
+
+    expect(order).toEqual(["capture", "stop"]);
+    expect(caught).toBeInstanceOf(BrowserIdleTimeoutError);
+    const err = caught as BrowserIdleTimeoutError;
+    expect(err.context?.observedTextLength).toBe(0);
+    expect(err.context?.hasNewResponse).toBe(false);
+  });
+
+  test("bật heartbeat trước acquirePageFocusEmulation và thoát sạch khi abort trong lúc newCDPSession treo", async () => {
+    const worker = new TestBrowserWorker();
+    const controller = new AbortController();
+    let heartbeatCalls = 0;
+
+    const stalledPage = {
+      context: () => ({
+        newCDPSession: async () => await new Promise<never>(() => {}),
+      }),
+    } as unknown as Page;
+
+    setTimeout(() => controller.abort(), 60);
+    const startedAt = Date.now();
+    await expect(
+      worker.executeTurn(stalledPage, {
+        prompt: "Abort during focus emulation",
+        signal: controller.signal,
+        heartbeatIntervalMs: 10,
+        heartbeat: async () => {
+          heartbeatCalls += 1;
+        },
+        observations: [],
+      }),
+    ).rejects.toMatchObject({ name: "AbortError" });
+
+    expect(Date.now() - startedAt).toBeLessThan(500);
+    expect(heartbeatCalls).toBeGreaterThanOrEqual(1);
+    expect(worker.calls).toEqual(["initializeTurnState", "cleanupTurnState"]);
   });
 });

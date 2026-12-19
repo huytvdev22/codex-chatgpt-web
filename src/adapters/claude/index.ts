@@ -19,6 +19,8 @@ import {
 } from "./claude-clipboard-salvage";
 import {
   ClaudeDomObserver,
+  detectClaudeSafeguardPausedError,
+  detectClaudeUsageLimitError,
   type ClaudeDomStatus,
   type ClaudeObserverRuntimeState,
   type ClaudeResponseBaseline,
@@ -76,6 +78,8 @@ export {
 };
 export {
   ClaudeDomObserver,
+  detectClaudeSafeguardPausedError,
+  detectClaudeUsageLimitError,
   type ClaudeDomStatus,
   type ClaudeObserverRuntimeState,
   type ClaudeResponseBaseline,
@@ -284,6 +288,7 @@ export class ClaudeAdapter extends WebProviderAdapter {
           conversationKey,
           existingConversationId,
           launcherReused,
+          forceReloadConversation,
           isNewConversation,
           retain,
           attachments,
@@ -306,6 +311,7 @@ export class ClaudeAdapter extends WebProviderAdapter {
             conversationKey,
             existingConversationId,
             launcherReused,
+            ...(forceReloadConversation ? { forceReloadConversation } : {}),
             isNewConversation,
             retain,
             heartbeat,

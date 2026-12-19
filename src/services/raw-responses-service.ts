@@ -41,14 +41,14 @@ function normalizeOptionalIdentifier(value: unknown, fieldName: string): string 
 function normalizeReasoning(value: unknown): string | undefined {
   if (value === undefined || value === null) return undefined;
   if (typeof value === "string") {
-    const trimmed = value.trim();
+    const trimmed = value.trim().toLowerCase();
     return trimmed || undefined;
   }
   if (typeof value === "object" && !Array.isArray(value)) {
     const effort = (value as { effort?: unknown }).effort;
     if (effort === undefined || effort === null) return undefined;
     if (typeof effort === "string") {
-      const trimmed = effort.trim();
+      const trimmed = effort.trim().toLowerCase();
       return trimmed || undefined;
     }
   }

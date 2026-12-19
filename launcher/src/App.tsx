@@ -18,6 +18,7 @@ import { PersonalizationSurface } from "./components/PersonalizationSurface";
 import { ModelsSurface } from "./components/ModelsSurface";
 import { SkillsSurface } from "./components/SkillsSurface";
 import { McpServersSurface } from "./components/McpServersSurface";
+import { AssistantSurface } from "./components/assistant/AssistantSurface";
 import { UsageSurface } from "./components/UsageSurface";
 import { PerformanceSurface } from "./components/PerformanceSurface";
 import { ResponseParseSurface } from "./components/ResponseParseSurface";
@@ -341,6 +342,7 @@ function LauncherShell({
   const [compactSidebar, setCompactSidebar] = useState(compactAtMount);
   const [browserSlot, setBrowserSlot] = useState<HTMLDivElement | null>(null);
   const [limitsSnapshot, setLimitsSnapshot] = useState<ProviderLimitsSnapshot | null>(null);
+  const [assistantStatus, setAssistantStatus] = useState<"stopped" | "starting" | "running" | "stopping" | "error">("stopped");
   const browserSlotRef = useCallback((node: HTMLDivElement | null) => setBrowserSlot(node), []);
   useEffect(() => {
     if (!api) return;
@@ -348,12 +350,19 @@ function LauncherShell({
     void api.getLimits().then((next) => {
       if (!cancelled) setLimitsSnapshot(next);
     }).catch(() => {});
+    void api.getAssistantState?.().then((next) => {
+      if (!cancelled && next) setAssistantStatus(next.status);
+    }).catch(() => {});
+    const unsubscribeAssistant = api.onAssistantStateChanged?.((next) => {
+      setAssistantStatus(next.status);
+    }) ?? (() => {});
     const unsubscribeLimits = api.onLimitsChanged((next) => {
       setLimitsSnapshot(next);
     });
     return () => {
       cancelled = true;
       unsubscribeLimits();
+      unsubscribeAssistant();
     };
   }, []);
 
@@ -578,6 +587,19 @@ function LauncherShell({
                   label={copy.mcpServersNav}
                   onClick={() => navigateSurface("mcp")}
                 />
+                <SidebarItem
+                  active={surface === "assistant"}
+                  badge={
+                    assistantStatus === "running"
+                      ? <ActionDot tone="success" />
+                      : assistantStatus === "error"
+                        ? <ActionDot tone="error" />
+                        : null
+                  }
+                  icon="assistant"
+                  label={copy.assistantNav}
+                  onClick={() => navigateSurface("assistant")}
+                />
               </SidebarGroup>
               <SidebarGroup label={copy.monitoring}>
                 <SidebarItem
@@ -681,6 +703,13 @@ function LauncherShell({
             ) : null}
             {surface === "mcp" ? (
               <McpServersSurface
+                api={api!}
+                copy={copy}
+                setError={setError}
+              />
+            ) : null}
+            {surface === "assistant" ? (
+              <AssistantSurface
                 api={api!}
                 copy={copy}
                 setError={setError}

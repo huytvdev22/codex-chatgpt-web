@@ -234,6 +234,47 @@ describe("AssistantPromptCompiler & AssistantToolCatalogRenderer", () => {
     expect(compiled.scenario).toBe("TOOL_RESULT_CONTINUATION");
     expect(compiled.finalPrompt).toContain("không giới hạn số bước");
     expect(compiled.finalPrompt).toContain("telegram_send_photo");
+    expect(compiled.finalPrompt).toContain("<webResponse>...</webResponse>");
+  });
+
+  test("AssistantPromptCompiler bơm SANDBOX_ESCALATION_HINT khi curl gặp lỗi DNS/mạng ở chế độ escalate_user và đồng bộ catalog theo permissionContext", () => {
+    const compiler = new AssistantPromptCompiler();
+    const base = createSampleNormalizedRequest();
+
+    const curlFailed = compiler.compile({
+      normalized: {
+        ...base,
+        permissionContext: {
+          sandboxMode: "workspace-write",
+          approvalMechanism: "escalate_user",
+        },
+        trailingToolResults: [
+          {
+            callId: "call_curl_6",
+            toolName: "exec_command",
+            output: "Process exited with code 6\ncurl: (6) Could not resolve host: api.fxtwitter.com",
+          },
+        ],
+      },
+      assistantName: "Gemini",
+      isNewConversation: false,
+    });
+    expect(curlFailed.scenario).toBe("TOOL_ERROR_FEEDBACK");
+    expect(curlFailed.finalPrompt).toContain('sandbox_permissions": "require_escalated');
+
+    const neverTurn1 = compiler.compile({
+      normalized: {
+        ...base,
+        permissionContext: {
+          sandboxMode: "danger-full-access",
+          approvalMechanism: "never",
+        },
+      },
+      assistantName: "Gemini",
+      isNewConversation: true,
+    });
+    expect(neverTurn1.finalPrompt).not.toContain("sandbox_permissions?:");
+    expect(neverTurn1.finalPrompt).not.toContain("justification?:");
   });
 
   test("theo dõi deferredNamespaces delta ở Turn 2+ khi nạp thêm hoặc gỡ MCP mới", () => {
@@ -310,19 +351,39 @@ describe("AssistantPromptCompiler & AssistantToolCatalogRenderer", () => {
 describe("AssistantResponseParser", () => {
   const parser = new AssistantResponseParser();
 
-  test("chấp nhận thẳng câu trả lời Natural-First không cần 4-backtick hay <webResponse>", () => {
-    const res = parser.parse("Hà Nội hôm nay nắng nhẹ, khoảng 26°C.");
-    expect(res.kind).toBe("final_answer");
-    if (res.kind === "final_answer") {
-      expect(res.content).toBe("Hà Nội hôm nay nắng nhẹ, khoảng 26°C.");
+  test("từ chối phản hồi văn bản trần thiếu <webResponse> (kể cả câu từ chối link X) với MISSING_RESPONSE_ENVELOPE", () => {
+    const plainRes = parser.parse("Hà Nội hôm nay nắng nhẹ, khoảng 26°C.");
+    expect(plainRes.kind).toBe("protocol_error");
+    if (plainRes.kind === "protocol_error") {
+      expect(plainRes.code).toBe("MISSING_RESPONSE_ENVELOPE");
+    }
+
+    const xRefusalRes = parser.parse(
+      "Mình không thể truy cập trực tiếp vào bài viết trên X (Twitter) mà bạn đã chia sẻ.",
+    );
+    expect(xRefusalRes.kind).toBe("protocol_error");
+    if (xRefusalRes.kind === "protocol_error") {
+      expect(xRefusalRes.code).toBe("MISSING_RESPONSE_ENVELOPE");
+    }
+
+    const fencedNoEnvelope = parser.parse("````markdown\nHà Nội hôm nay nắng nhẹ.\n````");
+    expect(fencedNoEnvelope.kind).toBe("protocol_error");
+    if (fencedNoEnvelope.kind === "protocol_error") {
+      expect(fencedNoEnvelope.code).toBe("MISSING_RESPONSE_ENVELOPE");
     }
   });
 
-  test("gỡ wrapper 4-backtick + <webResponse> nếu AI tự bọc", () => {
-    const res = parser.parse("````markdown\n<webResponse>\nĐã xử lý xong.\n</webResponse>\n````");
-    expect(res.kind).toBe("final_answer");
-    if (res.kind === "final_answer") {
-      expect(res.content).toBe("Đã xử lý xong.");
+  test("chấp nhận Final Answer Markdown bọc trong 3 hoặc 4 backtick + <webResponse> và gỡ wrapper sạch", () => {
+    const quadRes = parser.parse("````markdown\n<webResponse>\nĐã xử lý xong.\n</webResponse>\n````");
+    expect(quadRes.kind).toBe("final_answer");
+    if (quadRes.kind === "final_answer") {
+      expect(quadRes.content).toBe("Đã xử lý xong.");
+    }
+
+    const tripleRes = parser.parse("```markdown\n<webResponse>\nHà Nội hôm nay nắng nhẹ, khoảng 26°C.\n</webResponse>\n```");
+    expect(tripleRes.kind).toBe("final_answer");
+    if (tripleRes.kind === "final_answer") {
+      expect(tripleRes.content).toBe("Hà Nội hôm nay nắng nhẹ, khoảng 26°C.");
     }
   });
 
@@ -428,10 +489,14 @@ describe("AssistantResponseParser", () => {
     }
   });
 
-  test("không nhận nhầm <tool_call> bên trong code fence hướng dẫn thường", () => {
-    const sample = 'Hướng dẫn:\n```xml\n<tool_call>\n{"name":"demo"}\n</tool_call>\n```';
+  test("không nhận nhầm <tool_call> bên trong code fence minh họa khi đã bọc trong <webResponse>", () => {
+    const sample =
+      '````markdown\n<webResponse>\nHướng dẫn:\n```xml\n<tool_call>\n{"name":"demo"}\n</tool_call>\n```\n</webResponse>\n````';
     const res = parser.parse(sample);
     expect(res.kind).toBe("final_answer");
+    if (res.kind === "final_answer") {
+      expect(res.content).toContain('<tool_call>');
+    }
   });
 
   test("parse đúng <webResponse> + <tool\\_call> khi bị Turndown DOM fallback escape dấu gạch dưới", () => {
@@ -519,12 +584,21 @@ describe("AssistantResponseParser", () => {
       expect(String(patchRes.calls[0]?.arguments?.input || "")).toContain("+  const y = 2;");
     }
 
-    // Code block 3-backtick không mở đầu bằng <webResponse> vẫn phải giữ nguyên làm final_answer.
+    // Code block 3-backtick thường đặt bên trong <webResponse> giữ nguyên nguyên văn làm final_answer;
+    // còn code block trần ngoài <webResponse> bị từ chối với MISSING_RESPONSE_ENVELOPE.
+    const wrappedNormalCode =
+      "````markdown\n<webResponse>\n```markdown\n# Hướng dẫn nhanh\n- Mục 1\n```\n</webResponse>\n````";
+    const wrappedRes = parser.parse(wrappedNormalCode);
+    expect(wrappedRes.kind).toBe("final_answer");
+    if (wrappedRes.kind === "final_answer") {
+      expect(wrappedRes.content).toBe("```markdown\n# Hướng dẫn nhanh\n- Mục 1\n```");
+    }
+
     const normalMarkdownFence = "```markdown\n# Hướng dẫn nhanh\n- Mục 1\n```";
     const normalRes = parser.parse(normalMarkdownFence);
-    expect(normalRes.kind).toBe("final_answer");
-    if (normalRes.kind === "final_answer") {
-      expect(normalRes.content).toBe(normalMarkdownFence);
+    expect(normalRes.kind).toBe("protocol_error");
+    if (normalRes.kind === "protocol_error") {
+      expect(normalRes.code).toBe("MISSING_RESPONSE_ENVELOPE");
     }
 
     const twoSeparatedFences = [
@@ -541,10 +615,7 @@ describe("AssistantResponseParser", () => {
       "```",
     ].join("\n");
     const separatedRes = parser.parse(twoSeparatedFences);
-    expect(separatedRes.kind).toBe("final_answer");
-    if (separatedRes.kind === "final_answer") {
-      expect(separatedRes.content).toBe(twoSeparatedFences);
-    }
+    expect(separatedRes.kind).toBe("protocol_error");
   });
 
   test("xử lý chuẩn khối <webResponse> + <tool_call> bị dính nhãn thừa ở dòng đóng fence (vd. ```` Grok) và không bao giờ lọt thành final_answer", () => {
@@ -657,10 +728,13 @@ describe("AssistantResponseParser", () => {
     ].join("\n");
     expect(parser.parse(insideUnclosedFence).kind).toBe("protocol_error");
 
-    // Code block thường không chứa <webResponse> vẫn là final_answer.
+    // Code block thường thiếu <webResponse> phải báo MISSING_RESPONSE_ENVELOPE.
     const normalGluedCode = "Xem mẫu sau.```ts\nconst ok = true;\n```";
     const normalRes = parser.parse(normalGluedCode);
-    expect(normalRes.kind).toBe("final_answer");
+    expect(normalRes.kind).toBe("protocol_error");
+    if (normalRes.kind === "protocol_error") {
+      expect(normalRes.code).toBe("MISSING_RESPONSE_ENVELOPE");
+    }
   });
 
   test("chấp nhận khối ```webResponse chứa <tool_call> trực tiếp trên AssistantResponseParser", () => {

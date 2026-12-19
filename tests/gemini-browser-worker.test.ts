@@ -7,15 +7,20 @@ import {
   GeminiClipboardSalvage,
   GeminiDomObserver,
   detectGeminiLimitReachedError,
+  isGeminiGenerationRequest,
   normalizeCopiedGeminiSnippet,
   selectPreferredGeminiResponse,
   type GeminiResponseBaseline,
 } from "../src/adapters/gemini";
 import { BaseWebBrowserWorker } from "../src/adapters/web/browser";
-import { BrowserIdleTimeoutError } from "../src/adapters/web/browser/base-browser-worker";
+import {
+  BrowserComposerBusyError,
+  BrowserIdleTimeoutError,
+} from "../src/adapters/web/browser/base-browser-worker";
 import {
   dismissGeminiDiscoveryDialogIfVisible,
   focusGeminiComposer,
+  submitGeminiPrompt,
 } from "../src/adapters/gemini/composer-input";
 
 class TestableGeminiWorker extends GeminiBrowserWorker {
@@ -653,9 +658,14 @@ describe("GeminiBrowserWorker, DomObserver & ClipboardSalvage", () => {
   test("GeminiCapabilityPicker không lưu cache nếu thinkingSelected thất bại", async () => {
     const picker = new GeminiCapabilityPicker();
     let triggerClicks = 0;
+    let menuOpen = false;
     const fakePage = {
       waitForTimeout: async () => {},
-      keyboard: { press: async () => {} },
+      keyboard: {
+        press: async () => {
+          menuOpen = false;
+        },
+      },
       locator: (selector: string) => {
         if (selector.includes("bard-mode-menu-button")) {
           return {
@@ -663,6 +673,7 @@ describe("GeminiBrowserWorker, DomObserver & ClipboardSalvage", () => {
               isVisible: async () => true,
               click: async () => {
                 triggerClicks += 1;
+                menuOpen = true;
               },
             }),
           };
@@ -670,7 +681,7 @@ describe("GeminiBrowserWorker, DomObserver & ClipboardSalvage", () => {
         if (selector.includes("gem-mode-menu")) {
           return {
             first: () => ({
-              isVisible: async () => true,
+              isVisible: async () => menuOpen,
               waitFor: async () => {},
               locator: (inner: string) => {
                 if (inner.includes("thinking_level")) {
@@ -1145,7 +1156,7 @@ describe("GeminiBrowserWorker, DomObserver & ClipboardSalvage", () => {
                 const itemLoc = {
                   isVisible: async () => true,
                   isDisabled: async () => false,
-                  innerText: async () => "4 Hydrogen",
+                  innerText: async () => "Auto\nAdapts to your needs",
                   getAttribute: async (attr: string) => (attr === "aria-checked" ? "true" : "false"),
                 };
                 return {
@@ -1363,6 +1374,97 @@ describe("GeminiBrowserWorker, DomObserver & ClipboardSalvage", () => {
 
     expect(result).toEqual({ modelSelected: true, thinkingSelected: true });
     expect(touchedDom).toBe(false);
+  });
+
+  test("GeminiCapabilityPicker click đúng mục Tự động (VI) cho gemini/auto và bỏ qua Thinking Level khi skipThinkingSelection=true", async () => {
+    const picker = new GeminiCapabilityPicker();
+    let clickedAuto = false;
+    let triggerClicks = 0;
+    let menuVisible = false;
+    let thinkingTouched = false;
+
+    const fakePage = {
+      waitForTimeout: async () => {},
+      keyboard: { press: async () => { menuVisible = false; } },
+      locator: (selector: string) => {
+        if (selector.includes("bard-mode-menu-button")) {
+          const triggerLoc = {
+            isVisible: async () => true,
+            isDisabled: async () => false,
+            getAttribute: async () => null,
+            click: async () => {
+              triggerClicks += 1;
+              menuVisible = true;
+            },
+          };
+          return {
+            first: () => triggerLoc,
+            count: async () => 1,
+          };
+        }
+        if (selector.includes("gem-mode-menu")) {
+          return {
+            first: () => ({
+              isVisible: async () => menuVisible,
+              waitFor: async () => {},
+              locator: (inner: string) => {
+                if (inner.includes("thinking_level")) {
+                  return {
+                    first: () => ({
+                      isVisible: async () => true,
+                      hover: async () => {
+                        thinkingTouched = true;
+                      },
+                      click: async () => {
+                        thinkingTouched = true;
+                      },
+                    }),
+                  };
+                }
+                return {
+                  count: async () => 2,
+                  nth: (idx: number) => ({
+                    isVisible: async () => true,
+                    isDisabled: async () => false,
+                    innerText: async () =>
+                      idx === 0
+                        ? "Tự động\nThích ứng với nhu cầu của bạn"
+                        : "Trợ giúp hằng ngày\n4 Hydrogen",
+                    getAttribute: async (attr: string) => {
+                      if (attr === "aria-checked") {
+                        return idx === 0 ? (clickedAuto ? "true" : "false") : (clickedAuto ? "false" : "true");
+                      }
+                      if (attr === "aria-disabled") return "false";
+                      return null;
+                    },
+                    click: async () => {
+                      if (idx === 0) {
+                        clickedAuto = true;
+                        menuVisible = false;
+                      }
+                    },
+                  }),
+                };
+              },
+            }),
+          };
+        }
+        return { first: () => ({ isVisible: async () => false }) };
+      },
+    } as unknown as Page;
+
+    const result = await picker.ensureCapabilityDetailed(fakePage, {
+      modelSlug: "gemini/auto",
+      modelLabel: "Auto",
+      isAccountDefault: true,
+      skipThinkingSelection: true,
+      thinkingEffort: "medium",
+    });
+
+    expect(clickedAuto).toBe(true);
+    expect(triggerClicks).toBe(1);
+    expect(thinkingTouched).toBe(false);
+    expect(result).toEqual({ modelSelected: true, thinkingSelected: true });
   });
 
   test("dismissGeminiDiscoveryDialogIfVisible trả về false ngay khi không có discovery-card-dialog", async () => {
@@ -1794,6 +1896,252 @@ describe("GeminiBrowserWorker, DomObserver & ClipboardSalvage", () => {
     expect(selectedEffort).toBe("high");
   });
 
+  test("GeminiCapabilityPicker không làm đóng hover submenu Base UI khi chuột di chuyển tới Thinking item", async () => {
+    const picker = new GeminiCapabilityPicker();
+    let mainMenuOpen = false;
+    let submenuOpen = false;
+    let selectedEffort = "low" as "low" | "medium" | "high";
+    const triggerBox = { x: 896, y: 701, width: 154, height: 36 };
+    const thinkingTriggerBox = { x: 783, y: 584, width: 224, height: 50 };
+    const submenuBox = { x: 571, y: 584, width: 205, height: 50 };
+
+    const timeoutErr = () => {
+      const err = new Error("locator.click: Timeout 2000ms exceeded");
+      err.name = "TimeoutError";
+      return err;
+    };
+
+    const inBox = (x: number, y: number, b: { x: number; y: number; width: number; height: number }) =>
+      x >= b.x && x <= b.x + b.width && y >= b.y && y <= b.y + b.height;
+
+    const makeSubItem = (effort: "low" | "medium" | "high", label: string) => ({
+      isVisible: async () => submenuOpen,
+      boundingBox: async () => (submenuOpen ? submenuBox : null),
+      innerText: async () => (selectedEffort === effort ? `check_small\n${label}` : label),
+      getAttribute: async (attr: string) =>
+        attr === "aria-checked" ? (selectedEffort === effort ? "true" : "false") : null,
+      click: async () => {
+        if (!submenuOpen) throw timeoutErr();
+        selectedEffort = effort;
+        submenuOpen = false;
+        mainMenuOpen = false;
+      },
+    });
+
+    const subItems = [
+      makeSubItem("low", "Low\nFast and efficient"),
+      makeSubItem("medium", "Medium\nBalanced depth"),
+      makeSubItem("high", "High\nExtra thorough"),
+    ];
+
+    const fakePage = {
+      waitForTimeout: async () => {},
+      keyboard: {
+        press: async () => {
+          mainMenuOpen = false;
+          submenuOpen = false;
+        },
+      },
+      mouse: {
+        move: async (x: number, y: number) => {
+          // Base UI tự đóng hover submenu ngay nếu chuột di chuyển qua vùng ngoài trigger/submenu
+          if (submenuOpen && !inBox(x, y, thinkingTriggerBox) && !inBox(x, y, submenuBox)) {
+            submenuOpen = false;
+          }
+        },
+      },
+      locator: (selector: string) => {
+        if (selector === GEMINI_SELECTORS.modePickerTrigger) {
+          return {
+            first: () => ({
+              isVisible: async () => true,
+              isDisabled: async () => false,
+              boundingBox: async () => triggerBox,
+              getAttribute: async (attr: string) => {
+                if (attr === "aria-controls") return mainMenuOpen ? "_r_54_" : null;
+                if (attr === "aria-expanded") return mainMenuOpen ? "true" : "false";
+                return null;
+              },
+              click: async () => {
+                mainMenuOpen = true;
+              },
+            }),
+            count: async () => 1,
+          };
+        }
+        if (selector === "#_r_54_" || selector === GEMINI_SELECTORS.modeMenu) {
+          return {
+            first: () => ({
+              isVisible: async () => mainMenuOpen,
+              waitFor: async () => {},
+              locator: (inner: string) => {
+                if (inner === GEMINI_SELECTORS.thinkingLevelTrigger) {
+                  return {
+                    first: () => ({
+                      isVisible: async () => mainMenuOpen,
+                      boundingBox: async () => (mainMenuOpen ? thinkingTriggerBox : null),
+                      getAttribute: async (attr: string) =>
+                        attr === "aria-controls" ? (submenuOpen ? "_r_gr_" : null) : null,
+                      hover: async () => {
+                        submenuOpen = true;
+                      },
+                      click: async () => {
+                        submenuOpen = true;
+                      },
+                    }),
+                  };
+                }
+                if (inner.includes("bard-mode-option-56fdd199312815e2")) {
+                  return {
+                    first: () => ({
+                      isVisible: async () => mainMenuOpen,
+                      getAttribute: async (attr: string) =>
+                        attr === "aria-checked" ? "true" : null,
+                    }),
+                  };
+                }
+                return { count: async () => 1, nth: () => ({ isVisible: async () => false }) };
+              },
+            }),
+          };
+        }
+        if (selector === "#_r_gr_") {
+          return {
+            isVisible: async () => submenuOpen,
+            waitFor: async () => {},
+            locator: () => ({
+              count: async () => subItems.length,
+              nth: (i: number) => subItems[i]!,
+            }),
+          };
+        }
+        return { first: () => ({ isVisible: async () => false }) };
+      },
+    } as unknown as Page;
+
+    const result = await picker.ensureCapabilityDetailed(fakePage, {
+      modelSlug: "gemini/4-hydrogen",
+      modelLabel: "4 Hydrogen",
+      remoteModelId: "56fdd199312815e2",
+      thinkingEffort: "high",
+      isAccountDefault: true,
+    });
+
+    expect(result).toEqual({ modelSelected: true, thinkingSelected: true });
+    expect(selectedEffort).toBe("high");
+  });
+
+  test("GeminiCapabilityPicker không báo nhầm thinkingSelected=true khi submenu đóng sớm nhưng menu chính vẫn mở", async () => {
+    const picker = new GeminiCapabilityPicker();
+    let mainMenuOpen = false;
+    let submenuOpen = false;
+    let clickAttempts = 0;
+
+    const timeoutErr = () => {
+      const err = new Error("locator.click: Timeout 2000ms exceeded");
+      err.name = "TimeoutError";
+      return err;
+    };
+
+    const fakePage = {
+      waitForTimeout: async () => {},
+      keyboard: {
+        press: async () => {
+          mainMenuOpen = false;
+          submenuOpen = false;
+        },
+      },
+      context: () => ({}),
+      locator: (selector: string) => {
+        if (selector === GEMINI_SELECTORS.modePickerTrigger) {
+          return {
+            first: () => ({
+              isVisible: async () => true,
+              isDisabled: async () => false,
+              getAttribute: async (attr: string) => {
+                if (attr === "aria-controls") return mainMenuOpen ? "_r_54_" : null;
+                if (attr === "aria-expanded") return mainMenuOpen ? "true" : "false";
+                return null;
+              },
+              click: async () => {
+                mainMenuOpen = true;
+              },
+            }),
+            count: async () => 1,
+          };
+        }
+        if (selector === "#_r_54_" || selector === GEMINI_SELECTORS.modeMenu) {
+          return {
+            first: () => ({
+              isVisible: async () => mainMenuOpen,
+              waitFor: async () => {},
+              locator: (inner: string) => {
+                if (inner === GEMINI_SELECTORS.thinkingLevelTrigger) {
+                  return {
+                    first: () => ({
+                      isVisible: async () => mainMenuOpen,
+                      getAttribute: async (attr: string) =>
+                        attr === "aria-controls" ? (submenuOpen ? "_r_gr_" : null) : null,
+                      hover: async () => {
+                        submenuOpen = true;
+                      },
+                      click: async () => {
+                        submenuOpen = true;
+                      },
+                    }),
+                  };
+                }
+                if (inner.includes("bard-mode-option-56fdd199312815e2")) {
+                  return {
+                    first: () => ({
+                      isVisible: async () => mainMenuOpen,
+                      getAttribute: async (attr: string) =>
+                        attr === "aria-checked" ? "true" : null,
+                    }),
+                  };
+                }
+                return { count: async () => 1, nth: () => ({ isVisible: async () => false }) };
+              },
+            }),
+          };
+        }
+        if (selector === "#_r_gr_") {
+          return {
+            isVisible: async () => submenuOpen,
+            waitFor: async () => {},
+            locator: () => ({
+              count: async () => 1,
+              nth: () => ({
+                isVisible: async () => submenuOpen,
+                innerText: async () => "High\nExtra thorough",
+                getAttribute: async (attr: string) => (attr === "aria-checked" ? "false" : null),
+                evaluate: async () => "unsafe" as const,
+                click: async () => {
+                  clickAttempts += 1;
+                  // Giả lập submenu tự đóng trong khi menu chính vẫn mở
+                  submenuOpen = false;
+                  throw timeoutErr();
+                },
+              }),
+            }),
+          };
+        }
+        return { first: () => ({ isVisible: async () => false }) };
+      },
+    } as unknown as Page;
+
+    const result = await picker.ensureCapabilityDetailed(fakePage, {
+      modelSlug: "gemini/4-hydrogen",
+      modelLabel: "4 Hydrogen",
+      remoteModelId: "56fdd199312815e2",
+      thinkingEffort: "high",
+      isAccountDefault: true,
+    });
+
+    expect(clickAttempts).toBe(2);
+    expect(result).toEqual({ modelSelected: true, thinkingSelected: false });
+  });
+
   test("insertGeminiPrompt dùng .fill() thay vì replaceChildren cho Lexical editor [data-test-id='prompt-input'] khi prompt > 1500 ký tự", async () => {
     const worker = new TestableGeminiWorker();
     const calls: string[] = [];
@@ -2129,5 +2477,325 @@ describe("GeminiBrowserWorker, DomObserver & ClipboardSalvage", () => {
       g.getComputedStyle = prevStyle;
       g.navigator = prevNav;
     }
+  });
+
+  test("submitGeminiPrompt không thoát sớm khi stopVisible=true nhưng chưa click Send (ngăn chuỗi 134.8s)", async () => {
+    let sendClicks = 0;
+    let stopVisible = true;
+    let composerText = "Prompt cần gửi";
+
+    const fakePage = {
+      locator: (selector: string) => {
+        if (selector === GEMINI_SELECTORS.stopButton) {
+          return {
+            count: async () => 1,
+            nth: () => ({
+              isVisible: async () => stopVisible,
+            }),
+          };
+        }
+        if (selector === GEMINI_SELECTORS.composer) {
+          return {
+            count: async () => 1,
+            nth: () => ({
+              isVisible: async () => true,
+              textContent: async () => composerText,
+            }),
+          };
+        }
+        return {
+          count: async () => 0,
+          nth: () => ({
+            isVisible: async () => false,
+            isEnabled: async () => false,
+            click: async () => {
+              sendClicks += 1;
+            },
+          }),
+        };
+      },
+      waitForTimeout: async (ms: number) => {
+        await new Promise((resolve) => setTimeout(resolve, Math.min(ms, 10)));
+      },
+    } as unknown as Page;
+
+    await expect(
+      submitGeminiPrompt(fakePage, {
+        logPrefix: "gemini-worker",
+        timeoutMs: 60,
+      }),
+    ).rejects.toBeInstanceOf(BrowserComposerBusyError);
+    expect(sendClicks).toBe(0);
+    expect(stopVisible).toBe(true);
+    expect(composerText.length).toBeGreaterThan(0);
+  });
+
+  test("GeminiBrowserWorker phân tầng stall theo GenerationNetworkTracker (45s khi finished, 360s khi in_flight deep thinking)", () => {
+    expect(
+      isGeminiGenerationRequest(
+        "https://gemini.google.com/_/BardChatUi/data/assistant.lamda.BardFrontendService/StreamGenerate?bl=1",
+        "POST",
+      ),
+    ).toBe(true);
+    expect(
+      isGeminiGenerationRequest(
+        "https://gemini.google.com/_/BardChatUi/data/batchexecute",
+        "POST",
+      ),
+    ).toBe(false);
+
+    const worker = new TestableGeminiWorker();
+    expect(
+      worker.callResolveGeneratingStallTimeoutMs(
+        {
+          isGenerating: true,
+          isCompleted: false,
+          text: "",
+          networkState: "finished",
+          hasCopyControl: false,
+          timedOut: false,
+        },
+        { prompt: "short", onChunk: () => {} },
+      ),
+    ).toBe(45_000);
+
+    expect(
+      worker.callResolveGeneratingStallTimeoutMs(
+        {
+          isGenerating: true,
+          isCompleted: false,
+          text: "",
+          isThinking: true,
+          networkInFlight: true,
+          networkState: "in_flight",
+          hasCopyControl: false,
+          timedOut: false,
+        },
+        { prompt: "short", reasoning: "high", onChunk: () => {} },
+      ),
+    ).toBe(360_000);
+
+    expect(
+      worker.callResolveGeneratingStallTimeoutMs(
+        {
+          isGenerating: true,
+          isCompleted: false,
+          text: "",
+          isThinking: true,
+          networkInFlight: true,
+          networkState: "in_flight",
+          hasCopyControl: false,
+          timedOut: false,
+        },
+        { prompt: "short", reasoning: "medium", onChunk: () => {} },
+      ),
+    ).toBe(300_000);
+  });
+
+  test("GeminiDomObserver thoát khi DOM đã xong dù stream giữ kết nối và resolveNextPollDelayMs rút về 150ms", () => {
+    const observer = new GeminiDomObserver();
+    const state = observer.createRuntimeState();
+    const baseline: GeminiResponseBaseline = {
+      responseIds: [],
+      responseCount: 0,
+      initialLatestText: "",
+      previousLatestText: "",
+      hasSeenGenerating: true,
+      stableCount: 0,
+    };
+
+    const status = {
+      isGenerating: false,
+      isBusy: false,
+      hasNewResponse: true,
+      responseId: "gem-1",
+      hasCopyControl: true,
+      rawHtml: "<p>OK</p>",
+      rawText: "OK",
+      singleCodeBlockText: null,
+    };
+
+    for (let i = 0; i < 4; i += 1) {
+      expect(
+        observer.applyStatus(state, baseline, status, {
+          inFlight: true,
+          state: "in_flight",
+        }).isCompleted,
+      ).toBe(false);
+    }
+    const done = observer.applyStatus(state, baseline, status, {
+      inFlight: true,
+      state: "in_flight",
+    });
+    expect(done.isCompleted).toBe(true);
+    expect(done.domGenerating).toBe(false);
+
+    class PollInspectableGeminiWorker extends GeminiBrowserWorker {
+      public callResolveNextPollDelayMs(
+        observation: Parameters<GeminiBrowserWorker["resolveNextPollDelayMs"]>[0],
+        defaultDelayMs: number,
+        options: Parameters<GeminiBrowserWorker["resolveNextPollDelayMs"]>[2],
+      ): number {
+        return this.resolveNextPollDelayMs(observation, defaultDelayMs, options);
+      }
+    }
+
+    const worker = new PollInspectableGeminiWorker();
+    expect(
+      worker.callResolveNextPollDelayMs(done, 250, {
+        prompt: "hi",
+        onChunk: () => {},
+      }),
+    ).toBe(150);
+  });
+
+  test("GeminiCapabilityPicker fast-path 0-click ở Turn 1 cho Auto và Angular UI đủ primaryText + secondaryText", async () => {
+    const picker = new GeminiCapabilityPicker();
+    let triggerClicks = 0;
+
+    // 1. Auto/Tự động trên React Base UI: trigger đang hiện "Tự động" -> 0 click
+    const autoPage = {
+      evaluate: async () => ({
+        visible: true,
+        disabled: false,
+        expanded: false,
+        primaryText: "",
+        secondaryText: "",
+        ariaLabel: "Mô hình đã chọn: Tự động",
+        rawText: "Tự động keyboard_arrow_down",
+      }),
+      waitForTimeout: async () => {},
+      keyboard: { press: async () => {} },
+      locator: () => ({
+        first: () => ({
+          isVisible: async () => true,
+          isDisabled: async () => false,
+          getAttribute: async () => null,
+          click: async () => {
+            triggerClicks += 1;
+          },
+        }),
+      }),
+    } as unknown as Page;
+    const autoRes = await picker.ensureCapabilityDetailed(autoPage, {
+      modelSlug: "gemini/auto",
+      modelLabel: "Auto",
+      isAutoOption: true,
+      skipThinkingSelection: true,
+      thinkingEffort: "medium",
+    });
+    expect(autoRes).toEqual({ modelSelected: true, thinkingSelected: true });
+    expect(triggerClicks).toBe(0);
+
+    // 2. Angular UI cũ hiển thị đủ cả model ("Heli") và mức thinking ("Trung bình") -> 0 click ngay cả Turn 1
+    const angularPage = {
+      evaluate: async () => ({
+        visible: true,
+        disabled: false,
+        expanded: false,
+        primaryText: "Heli",
+        secondaryText: "Trung bình",
+        ariaLabel: "Mở công cụ chọn chế độ, hiện tại là Heli Trung bình",
+        rawText: "Heli Trung bình",
+      }),
+      waitForTimeout: async () => {},
+      keyboard: { press: async () => {} },
+      locator: () => ({
+        first: () => ({
+          isVisible: async () => true,
+          isDisabled: async () => false,
+          getAttribute: async () => null,
+          click: async () => {
+            triggerClicks += 1;
+          },
+        }),
+      }),
+    } as unknown as Page;
+    const angularRes = await picker.ensureCapabilityDetailed(angularPage, {
+      modelSlug: "gemini/helium",
+      modelLabel: "Heli",
+      remoteModelId: "56fdd199312815e2",
+      thinkingEffort: "medium",
+    });
+    expect(angularRes).toEqual({ modelSelected: true, thinkingSelected: true });
+    expect(triggerClicks).toBe(0);
+  });
+
+  test("GeminiCapabilityPicker đọc thẳng mức thinking trên dòng thinkingLevelTrigger (không hover submenu nếu đã khớp) và xử lý ngữ nghĩa kép cho Auto", async () => {
+    const picker = new GeminiCapabilityPicker();
+    let hovered = false;
+    let menuOpen = false;
+    const baseUiPage = {
+      waitForTimeout: async () => {},
+      keyboard: {
+        press: async () => {
+          menuOpen = false;
+        },
+      },
+      locator: (selector: string) => {
+        if (selector.includes("bard-mode-menu-button")) {
+          return {
+            first: () => ({
+              isVisible: async () => true,
+              isDisabled: async () => false,
+              getAttribute: async () => null,
+              innerText: async () => "Neon keyboard_arrow_down",
+              click: async () => {
+                menuOpen = true;
+              },
+            }),
+          };
+        }
+        if (selector.includes("gem-mode-menu")) {
+          return {
+            first: () => ({
+              isVisible: async () => menuOpen,
+              waitFor: async () => {},
+              locator: (inner: string) => {
+                if (inner.includes("thinking_level")) {
+                  return {
+                    count: async () => 1,
+                    first: () => ({
+                      isVisible: async () => true,
+                      innerText: async () => "Cấp độ tư duy Cao keyboard_arrow_right",
+                      hover: async () => {
+                        hovered = true;
+                      },
+                    }),
+                  };
+                }
+                return {
+                  count: async () => 1,
+                  nth: () => ({
+                    isVisible: async () => true,
+                    innerText: async () => "check_small Phân tích sâu hơn Neon",
+                    getAttribute: async (name: string) => (name === "aria-checked" ? "true" : null),
+                  }),
+                };
+              },
+            }),
+          };
+        }
+        return { first: () => ({ isVisible: async () => false }) };
+      },
+    } as unknown as Page;
+
+    const thinkingRes = await picker.ensureCapabilityDetailed(baseUiPage, {
+      modelSlug: "gemini/neon",
+      modelLabel: "Neon",
+      thinkingEffort: "high",
+    });
+    expect(thinkingRes).toEqual({ modelSelected: true, thinkingSelected: true });
+    expect(hovered).toBe(false);
+
+    // Ngữ nghĩa kép cho Auto: mở menu không thấy mục Auto/Tự động -> giữ nguyên mặc định, không fail
+    const noAutoRes = await picker.ensureCapabilityDetailed(baseUiPage, {
+      modelSlug: "gemini/auto",
+      modelLabel: "Auto",
+      isAutoOption: true,
+      skipThinkingSelection: true,
+      thinkingEffort: "medium",
+    });
+    expect(noAutoRes).toEqual({ modelSelected: true, thinkingSelected: true });
   });
 });

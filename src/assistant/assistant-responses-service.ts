@@ -8,7 +8,12 @@ import {
   isApplyPatchVerificationError,
   isStructuredJsonOutputTurn,
   isToolResultError,
+  type PromptCompileResult,
 } from "../adapters/web/prompt/compiler";
+import {
+  TurnTraceRecorder,
+  type TurnTraceSession,
+} from "../adapters/web/execution/turn-trace-recorder";
 import type { StrictWebToolCall } from "../adapters/web/protocol/strict-response-parser";
 import { validateWebProtocolResponse } from "../adapters/web/protocol/validate-response";
 import {
@@ -40,7 +45,10 @@ import {
   buildAssistantFormatRetryPrompt,
   buildAssistantRepeatedFailedToolPrompt,
 } from "./assistant-prompt-templates";
-import { responseParseDiagnostics } from "../adapters/web/diagnostics";
+import {
+  responseParseDiagnostics,
+  type ResponseParseDiagnostics,
+} from "../adapters/web/diagnostics";
 import { AssistantResponseParser } from "./assistant-response-parser";
 import { AssistantStreamGate } from "./assistant-stream-gate";
 import { assistantToolCatalogRenderer } from "./assistant-tool-catalog-renderer";
@@ -121,11 +129,15 @@ export class AssistantResponsesService {
       filePath: join(getConfigDir(), "assistant-thread-bindings.json"),
     }),
     private readonly promptCompiler: AssistantPromptCompiler = new AssistantPromptCompiler(),
-    private readonly responseParser: AssistantResponseParser = new AssistantResponseParser(
-      responseParseDiagnostics,
-    ),
+    responseParser?: AssistantResponseParser,
     private readonly failoverCoordinator: ProfileFailoverCoordinator = ProfileFailoverCoordinator.getInstance(),
-  ) { }
+    private readonly traceRecorder: TurnTraceRecorder = new TurnTraceRecorder(),
+    private readonly diagnostics: ResponseParseDiagnostics = responseParseDiagnostics,
+  ) {
+    this.responseParser = responseParser ?? new AssistantResponseParser(this.diagnostics);
+  }
+
+  private readonly responseParser: AssistantResponseParser;
 
   public resolveProvider(requestedModel: unknown): AssistantProviderResolution {
     const access = this.modelRegistry.resolveProviderAccess(requestedModel);
@@ -521,6 +533,55 @@ export class AssistantResponsesService {
     };
 
     const compileResult = compileTurnPrompt(effectiveIsNewConversation);
+    const assistantDisplayName = PROVIDER_ASSISTANT_NAMES[effectiveProviderId] || "trợ lý";
+    const traceCompileSummary: PromptCompileResult = {
+      finalPrompt: compileResult.finalPrompt,
+      scenario: compileResult.scenario as unknown as PromptCompileResult["scenario"],
+      collaborationMode: normalized.collaborationMode,
+      isPlanMode: false,
+      isImplementingPlan: false,
+      metrics: {
+        toolDeclaration: 0,
+        developerInstructions: 0,
+        history: 0,
+        toolResults: 0,
+        environment: 0,
+        userRequest: normalized.latestUserInstruction?.length ?? 0,
+        finalPrompt: compileResult.finalPrompt.length,
+        largestSection: "finalPrompt",
+      },
+      audit: {
+        threadId: persistentThreadId,
+        turnId: normalized.turnId,
+        toolsCount: normalized.activeCodingTools.length,
+        developerRulesCount: normalized.developerInstructions?.length ?? 0,
+        historyTurns: normalized.priorHistory.length,
+        toolResultsCount: normalized.trailingToolResults.length,
+        toolPromptChars: 0,
+        historyChars: 0,
+        developerChars: 0,
+        environmentChars: 0,
+        finalPromptChars: compileResult.finalPrompt.length,
+      },
+    };
+    const traceSession: TurnTraceSession | null = this.traceRecorder.beginTurn({
+      providerId: effectiveProviderId,
+      ...(currentProfileId ? { profileId: currentProfileId } : {}),
+      assistantName: assistantDisplayName,
+      modelId: effectiveModel,
+      ...(persistentThreadId ? { threadId: persistentThreadId } : {}),
+      ...(normalized.turnId ? { turnId: normalized.turnId } : {}),
+      turnTraceId: requestId,
+      conversationKey,
+      ...(existingConversationId ? { existingConversationId } : {}),
+      launcherReused: false,
+      isNewConversation: effectiveIsNewConversation,
+      usedCustomCompilePrompt: true,
+      parsed,
+      normalized,
+      compileResult: traceCompileSummary,
+    });
+    const traceFilePath = traceSession?.getFilePath();
 
     const allowLiveStreaming =
       parsed.stream === true &&
@@ -561,6 +622,11 @@ export class AssistantResponsesService {
         const forceReloadThisAttempt = forceReloadNextAttempt;
         forceReloadNextAttempt = false;
         attemptPrompts.push(attemptPrompt);
+        traceSession?.recordAttemptPrompt({
+          attempt: attemptPrompts.length,
+          isRetry: attemptPrompts.length > 1,
+          prompt: attemptPrompt,
+        });
         let turnResult!: Awaited<ReturnType<NonNullable<typeof adapter.runManagedTurn>>>;
         const releaseInFlight = this.failoverCoordinator.acquireInFlight(
           effectiveProviderId,
@@ -594,6 +660,7 @@ export class AssistantResponsesService {
             { headers: reqHeaders, abortSignal },
           );
         } catch (error) {
+          traceSession?.recordAttemptOutcome({ error });
           const rawMsg = error instanceof Error ? error.message : String(error);
           const classified = adapterFailureFromMessage(rawMsg);
           const isQuotaFail =
@@ -632,6 +699,19 @@ export class AssistantResponsesService {
               console.warn(
                 `[assistant/${effectiveProviderId}] Profile '${currentProfileId || "default"}' ${reasonLabel}; tự động chuyển sang profile '${failover.nextProfileId}' và biên dịch lại ngữ cảnh đầy đủ.`,
               );
+              this.diagnostics.recordRuntimeEvent({
+                providerId: effectiveProviderId,
+                ...(currentProfileId ? { profileId: currentProfileId } : {}),
+                category: isQuotaFail ? "quota" : "browser",
+                severity: "warn",
+                errorCode: isQuotaFail ? "QUOTA_PROFILE_FAILOVER" : "AUTH_PROFILE_FAILOVER",
+                errorMessage: `Profile '${currentProfileId || "default"}' ${reasonLabel}; tự động chuyển sang profile '${failover.nextProfileId}'.`,
+                traceId: requestId,
+                ...(traceFilePath ? { traceFilePath } : {}),
+                conversationId: activeConversationId,
+                attempt: attemptPrompts.length,
+                source: "assistant",
+              });
               currentProfileId = failover.nextProfileId;
               attemptedProfileIds.add(failover.nextProfileId);
               if (!isEphemeral) {
@@ -647,6 +727,22 @@ export class AssistantResponsesService {
               break;
             }
           }
+          if (!abortSignal.aborted) {
+            this.diagnostics.recordRuntimeError(error, {
+              providerId: effectiveProviderId,
+              ...(currentProfileId ? { profileId: currentProfileId } : {}),
+              traceId: requestId,
+              ...(traceFilePath ? { traceFilePath } : {}),
+              conversationId: activeConversationId,
+              attempt: attemptPrompts.length,
+              source: "assistant",
+            });
+          }
+          traceSession?.finalize(
+            abortSignal.aborted ? "aborted" : "failed",
+            activeConversationId,
+            error,
+          );
           throw error;
         } finally {
           releaseInFlight();
@@ -667,20 +763,25 @@ export class AssistantResponsesService {
         attemptOutputs.push(turnResult.rawResponse);
 
         if (structuredFormat) {
-          const jsonRes = responseParseDiagnostics.parseJsonSchema(
+          const jsonRes = this.diagnostics.parseJsonSchema(
             turnResult.rawResponse,
             structuredFormat,
             {
               providerId: effectiveProviderId,
               ...(currentProfileId ? { profileId: currentProfileId } : {}),
               traceId: requestId,
+              ...(traceFilePath ? { traceFilePath } : {}),
               conversationId: activeConversationId,
-              attempt: formatRetryCount + 1,
+              attempt: attemptPrompts.length,
               source: "assistant",
               extractedResponse: turnResult.rawResponse,
               normalizedResponse: turnResult.rawResponse,
             },
           );
+          traceSession?.recordAttemptOutcome({
+            rawWebResponse: turnResult.rawResponse,
+            parsedProtocolResult: jsonRes,
+          });
           if (jsonRes.kind === "protocol_error") {
             if (formatRetryCount < MAX_FORMAT_RETRIES) {
               formatRetryCount += 1;
@@ -693,7 +794,9 @@ export class AssistantResponsesService {
                   setTimeout(resolve, 1_500 + Math.floor(Math.random() * 1_001)),
                 );
                 if (abortSignal.aborted) {
-                  throw new DOMException("Assistant turn aborted", "AbortError");
+                  const abortErr = new DOMException("Assistant turn aborted", "AbortError");
+                  traceSession?.finalize("aborted", activeConversationId, abortErr);
+                  throw abortErr;
                 }
                 attemptPrompt = roundPrompt;
               } else {
@@ -706,7 +809,9 @@ export class AssistantResponsesService {
               }
               continue;
             }
-            throw new Error(`Assistant structured output error: ${jsonRes.message}`);
+            const schemaErr = new Error(`Assistant structured output error: ${jsonRes.message}`);
+            traceSession?.finalize("protocol_error", activeConversationId, schemaErr);
+            throw schemaErr;
           }
           finalParsed = {
             kind: "final_answer",
@@ -720,8 +825,9 @@ export class AssistantResponsesService {
           providerId: effectiveProviderId,
           ...(currentProfileId ? { profileId: currentProfileId } : {}),
           traceId: requestId,
+          ...(traceFilePath ? { traceFilePath } : {}),
           conversationId: activeConversationId,
-          attempt: formatRetryCount + 1,
+          attempt: attemptPrompts.length,
           source: "assistant",
         });
         if (parsedResp.kind === "tool_calls") {
@@ -729,6 +835,10 @@ export class AssistantResponsesService {
             WebToolRegistry.isInternalDescribeTool(call.name),
           );
           if (describeCalls.length > 0 && describeRoundsUsed < MAX_TOOL_DESCRIBE_ROUNDS) {
+            traceSession?.recordAttemptOutcome({
+              rawWebResponse: turnResult.rawResponse,
+              parsedProtocolResult: parsedResp,
+            });
             pendingDescribeCalls = describeCalls;
             finalParsed = parsedResp;
             break;
@@ -738,14 +848,19 @@ export class AssistantResponsesService {
             { kind: "tool_calls", calls: parsedResp.calls, rawResponse: parsedResp.rawResponse },
             parsed.context.tools || [],
           );
+          traceSession?.recordAttemptOutcome({
+            rawWebResponse: turnResult.rawResponse,
+            parsedProtocolResult: validated.kind === "protocol_error" ? validated : parsedResp,
+          });
           if (validated.kind === "protocol_error") {
-            responseParseDiagnostics.record(
+            this.diagnostics.record(
               {
                 providerId: effectiveProviderId,
                 ...(currentProfileId ? { profileId: currentProfileId } : {}),
                 traceId: requestId,
+                ...(traceFilePath ? { traceFilePath } : {}),
                 conversationId: activeConversationId,
-                attempt: formatRetryCount + 1,
+                attempt: attemptPrompts.length,
                 source: "assistant",
                 extractedResponse: turnResult.rawResponse,
                 normalizedResponse: turnResult.rawResponse,
@@ -790,6 +905,10 @@ export class AssistantResponsesService {
           break;
         }
 
+        traceSession?.recordAttemptOutcome({
+          rawWebResponse: turnResult.rawResponse,
+          parsedProtocolResult: parsedResp,
+        });
         if (parsedResp.kind === "protocol_error") {
           if (!streamGate?.hasStreamedText() && formatRetryCount < MAX_FORMAT_RETRIES) {
             formatRetryCount += 1;
@@ -802,7 +921,9 @@ export class AssistantResponsesService {
                 setTimeout(resolve, 1_500 + Math.floor(Math.random() * 1_001)),
               );
               if (abortSignal.aborted) {
-                throw new DOMException("Assistant turn aborted", "AbortError");
+                const abortErr = new DOMException("Assistant turn aborted", "AbortError");
+                traceSession?.finalize("aborted", activeConversationId, abortErr);
+                throw abortErr;
               }
               attemptPrompt = roundPrompt;
             } else {
@@ -814,7 +935,9 @@ export class AssistantResponsesService {
             }
             continue;
           }
-          throw new Error(`Assistant protocol error (${parsedResp.code}): ${parsedResp.message}`);
+          const protocolErr = new Error(`Assistant protocol error (${parsedResp.code}): ${parsedResp.message}`);
+          traceSession?.finalize("protocol_error", activeConversationId, protocolErr);
+          throw protocolErr;
         }
 
         finalParsed = parsedResp;
@@ -873,6 +996,7 @@ export class AssistantResponsesService {
       rawOutputs: attemptOutputs,
       modelId: effectiveModel,
     }).usage;
+    traceSession?.finalize(finalParsed.kind, activeConversationId);
 
     if (finalParsed.kind === "final_answer") {
       this.lastToolCallSignatureByKey.delete(conversationKey);

@@ -1,9 +1,11 @@
-import type { Locator, Page, Request } from "playwright-core";
+import type { Locator, Page } from "playwright-core";
 import { PerformanceTurnContext } from "../web/execution/performance-turn-context";
 import {
   BaseWebBrowserWorker,
+  BrowserComposerBusyError,
   BrowserHardTimeoutError,
   BrowserIdleTimeoutError,
+  GenerationNetworkTracker,
   clickWithVerifiedCdpFallback,
   type BaseBrowserRunOptions,
   type BaseBrowserTurnResult,
@@ -42,6 +44,7 @@ export interface ClaudeBrowserRunOptions extends BaseBrowserRunOptions {
   conversationKey?: string;
   existingConversationId?: string;
   launcherReused?: boolean;
+  forceReloadConversation?: boolean;
   modelSlug?: string;
   reasoning?: string;
   images?: NormalizedImageAttachment[];
@@ -52,11 +55,12 @@ export interface ClaudeTurnResult extends BaseBrowserTurnResult {
   conversationId?: string;
 }
 
-interface NetworkTracker {
-  inFlight: Set<Request>;
-  seenGenerationRequest: boolean;
-  cleanup: () => void;
-}
+const CLAUDE_STALL_FINISHED_NETWORK_MS = 60_000;
+const CLAUDE_STALL_NO_ACTIVITY_MS = 120_000;
+const CLAUDE_STALL_ACTIVE_MS = 180_000;
+const CLAUDE_STALL_DEEP_THINKING_MS = 300_000;
+const CLAUDE_STALL_IN_FLIGHT_DEEP_THINKING_MS = 360_000;
+const CLAUDE_LONG_PROMPT_THRESHOLD_CHARS = 8_000;
 
 export function isClaudeGenerationRequest(
   url: string,
@@ -83,6 +87,8 @@ export class ClaudeBrowserWorker extends BaseWebBrowserWorker<
   protected readonly logPrefix = "claude-worker";
   protected readonly defaultHardTimeoutMs = 20 * 60_000;
   protected readonly defaultIdleTimeoutMs = 180_000;
+  protected readonly defaultNoStartTimeoutMs = 45_000;
+  protected readonly defaultFinishedNetworkIdleTimeoutMs = 60_000;
   protected readonly defaultPollingIntervalMs = 250;
   protected readonly defaultHeartbeatIntervalMs = 10_000;
 
@@ -90,12 +96,14 @@ export class ClaudeBrowserWorker extends BaseWebBrowserWorker<
   private readonly clipboardSalvage = new ClaudeClipboardSalvage();
   private readonly capabilityPicker = new ClaudeCapabilityPicker();
   private readonly attachments = new ClaudeAttachments();
+  private readonly networkTracker = new GenerationNetworkTracker(
+    isClaudeGenerationRequest,
+  );
   private readonly runtimeStates = new WeakMap<
     Page,
     ClaudeObserverRuntimeState
   >();
   private readonly retainedConversationIds = new WeakMap<Page, string>();
-  private readonly networkTrackers = new WeakMap<Page, NetworkTracker>();
   private readonly extractionSources = new WeakMap<Page, "clipboard" | "dom">();
 
   protected override async initializeTurnState(
@@ -104,15 +112,14 @@ export class ClaudeBrowserWorker extends BaseWebBrowserWorker<
   ): Promise<void> {
     this.extractionSources.delete(page);
     this.runtimeStates.set(page, this.domObserver.createRuntimeState());
-    this.attachNetworkTracker(page);
+    this.networkTracker.attach(page);
   }
 
   protected override async cleanupTurnState(
     page: Page,
     _options: ClaudeBrowserRunOptions,
   ): Promise<void> {
-    this.networkTrackers.get(page)?.cleanup();
-    this.networkTrackers.delete(page);
+    this.networkTracker.cleanup(page);
     this.runtimeStates.delete(page);
     this.extractionSources.delete(page);
   }
@@ -125,39 +132,8 @@ export class ClaudeBrowserWorker extends BaseWebBrowserWorker<
     await this.capabilityPicker.invalidateDocumentCache(page);
   }
 
-  private attachNetworkTracker(page: Page): void {
-    this.networkTrackers.get(page)?.cleanup();
-    const inFlight = new Set<Request>();
-    const tracker: NetworkTracker = {
-      inFlight,
-      seenGenerationRequest: false,
-      cleanup: () => {},
-    };
-
-    const onRequest = (req: Request) => {
-      if (!isClaudeGenerationRequest(req.url(), req.method())) return;
-      inFlight.add(req);
-      tracker.seenGenerationRequest = true;
-    };
-    const onDone = (req: Request) => {
-      inFlight.delete(req);
-    };
-
-    page.on("request", onRequest);
-    page.on("requestfinished", onDone);
-    page.on("requestfailed", onDone);
-    tracker.cleanup = () => {
-      page.off("request", onRequest);
-      page.off("requestfinished", onDone);
-      page.off("requestfailed", onDone);
-      inFlight.clear();
-    };
-    this.networkTrackers.set(page, tracker);
-  }
-
   private hasInFlightGeneration(page: Page): boolean {
-    const tracker = this.networkTrackers.get(page);
-    return Boolean(tracker && tracker.inFlight.size > 0);
+    return this.networkTracker.hasInFlight(page);
   }
 
   private async findVisibleLocator(
@@ -183,6 +159,122 @@ export class ClaudeBrowserWorker extends BaseWebBrowserWorker<
     }
   }
 
+  /**
+   * Phát hiện sớm banner dính hạn mức trên Claude.ai (ví dụ `[data-cds="Banner"]` chứa
+   * `[data-composer-send-blocked]` / `You are out of free messages until ...`) để ném
+   * `[Claude Web Error]` ngay lập tức và kích hoạt cooldown/failover.
+   */
+  public async assertNotAtUsageLimit(page: Page): Promise<void> {
+    const limitError = await this.domObserver
+      .detectVisibleLimitError(page)
+      .catch(() => "");
+    if (!limitError) return;
+    await this.dismissBlockingDialogs(page).catch(() => false);
+    throw new Error(`[Claude Web Error] ${limitError}`);
+  }
+
+  /**
+   * Phát hiện sớm hộp `Paused` / `safeguards flagged` / `[reasoning_extraction]`
+   * thay thế ô nhập liệu trên Claude.ai để fail-fast thay vì chờ timeout composer.
+   */
+  public async assertNotSafeguardPaused(page: Page): Promise<void> {
+    const safeguardError = await this.domObserver
+      .detectVisibleSafeguardError(page)
+      .catch(() => "");
+    if (!safeguardError) return;
+    throw new Error(`[Claude Web Error] ${safeguardError}`);
+  }
+
+  /**
+   * Đóng các popup/dialog chặn màn hình trên Claude.ai (ví dụ modal
+   * `Upgrade to keep chatting` với nút `Not now` hoặc nút `Close` / phím `Escape`).
+   */
+  public async dismissBlockingDialogs(
+    page: Page,
+    signal?: AbortSignal,
+  ): Promise<boolean> {
+    if (signal?.aborted || typeof page.evaluate !== "function") {
+      return false;
+    }
+    const result = await page
+      .evaluate((selectors) => {
+        const isVisible = (el: Element): boolean => {
+          const rect = el.getBoundingClientRect();
+          if (rect.width <= 0 || rect.height <= 0) return false;
+          const style = getComputedStyle(el);
+          return style.display !== "none" && style.visibility !== "hidden";
+        };
+        const DISMISS_TEXT_RE =
+          /^(?:not now|dismiss|close|maybe later|no thanks|skip|got it|để sau|không phải bây giờ|đóng|bỏ qua)$/i;
+
+        const findDismissButton = (root: ParentNode): HTMLElement | null => {
+          for (const btn of root.querySelectorAll<HTMLElement>(
+            selectors.blockingDialogDismissButton,
+          )) {
+            if (isVisible(btn)) return btn;
+          }
+          for (const btn of root.querySelectorAll<HTMLElement>("button")) {
+            if (!isVisible(btn)) continue;
+            const label = (
+              btn.innerText ||
+              btn.textContent ||
+              btn.getAttribute("aria-label") ||
+              ""
+            )
+              .replace(/\s+/g, " ")
+              .trim();
+            if (DISMISS_TEXT_RE.test(label)) {
+              return btn;
+            }
+          }
+          return null;
+        };
+
+        const dialogs = Array.from(
+          document.querySelectorAll<HTMLElement>(selectors.blockingDialog),
+        ).filter(isVisible);
+
+        if (dialogs.length > 0) {
+          for (const dialog of dialogs) {
+            const dismissBtn = findDismissButton(dialog);
+            if (dismissBtn) {
+              dismissBtn.click();
+              return { found: true, clicked: true };
+            }
+          }
+          return { found: true, clicked: false };
+        }
+
+        // Fallback cho modal Base UI (`Upgrade to keep chatting` / `#rate-limit-risk-reversal`)
+        // nếu không gắn role="dialog" trên container cha.
+        const riskReversal = document.getElementById("rate-limit-risk-reversal");
+        const fallbackContainer =
+          riskReversal?.closest<HTMLElement>("div.p-6, div[class*='overflow-y-auto']") ??
+          riskReversal?.parentElement?.parentElement ??
+          null;
+        if (fallbackContainer && isVisible(fallbackContainer)) {
+          const dismissBtn = findDismissButton(fallbackContainer);
+          if (dismissBtn) {
+            dismissBtn.click();
+            return { found: true, clicked: true };
+          }
+          return { found: true, clicked: false };
+        }
+
+        return { found: false, clicked: false };
+      }, CLAUDE_SELECTORS)
+      .catch(() => ({ found: false, clicked: false }));
+
+    if (!result.found) return false;
+    if (!result.clicked && typeof page.keyboard?.press === "function") {
+      await page.keyboard.press("Escape").catch(() => {});
+    }
+    if (typeof page.waitForTimeout === "function") {
+      await page.waitForTimeout(150).catch(() => {});
+    }
+    return true;
+  }
+
   protected override async navigate(
     page: Page,
     options: ClaudeBrowserRunOptions,
@@ -190,6 +282,24 @@ export class ClaudeBrowserWorker extends BaseWebBrowserWorker<
     const initialUrl = page.url();
     this.assertNotAuthRedirect(initialUrl);
     const currentConversationId = parseClaudeConversationId(initialUrl);
+
+    if (options.forceReloadConversation === true) {
+      const convId =
+        options.existingConversationId ||
+        this.retainedConversationIds.get(page) ||
+        currentConversationId;
+      const targetUrl = convId
+        ? buildClaudeConversationUrl(convId)
+        : CLAUDE_HOME_URL;
+      this.capabilityPicker.clearCache(page);
+      await this.capabilityPicker.invalidateDocumentCache(page).catch(() => {});
+      await this.reloadOrGotoUrl(page, targetUrl, 30_000);
+      this.assertNotAuthRedirect(page.url());
+      if (convId) {
+        this.retainedConversationIds.set(page, convId);
+      }
+      return;
+    }
 
     if (options.existingConversationId) {
       if (
@@ -259,6 +369,9 @@ export class ClaudeBrowserWorker extends BaseWebBrowserWorker<
     const measure = <T>(field: string, operation: () => Promise<T>): Promise<T> =>
       metrics ? metrics.measure(field, operation) : operation();
     this.assertNotAuthRedirect(page.url());
+    await this.assertNotAtUsageLimit(page);
+    await this.assertNotSafeguardPaused(page);
+    await this.dismissBlockingDialogs(page, options.signal).catch(() => false);
     await measure("composerReadyMs", () =>
       this.waitForVisibleComposer(page, 20_000, options.signal),
     );
@@ -298,6 +411,7 @@ export class ClaudeBrowserWorker extends BaseWebBrowserWorker<
           `[claude-worker] Không thể đồng bộ Effort '${target.effort}' cho model '${target.modelLabel}' (giữ best-effort).`,
         );
       }
+      await this.assertNotAtUsageLimit(page);
     }
   }
 
@@ -449,16 +563,29 @@ export class ClaudeBrowserWorker extends BaseWebBrowserWorker<
           const dismissBtn = dialog.querySelector<HTMLElement>(
             selectors.blockingDialogDismissButton,
           );
-          if (dismissBtn) {
-            const btnRect = dismissBtn.getBoundingClientRect();
-            const btnStyle = getComputedStyle(dismissBtn);
+          const fallbackTextBtn =
+            dismissBtn ??
+            Array.from(dialog.querySelectorAll<HTMLElement>("button")).find(
+              (btn) => {
+                const text = (btn.innerText || btn.textContent || "")
+                  .replace(/\s+/g, " ")
+                  .trim();
+                return /^(?:not now|dismiss|close|maybe later|no thanks|để sau|không phải bây giờ|đóng)$/i.test(
+                  text,
+                );
+              },
+            ) ??
+            null;
+          if (fallbackTextBtn) {
+            const btnRect = fallbackTextBtn.getBoundingClientRect();
+            const btnStyle = getComputedStyle(fallbackTextBtn);
             if (
               btnRect.width > 0 &&
               btnRect.height > 0 &&
               btnStyle.display !== "none" &&
               btnStyle.visibility !== "hidden"
             ) {
-              dismissBtn.click();
+              fallbackTextBtn.click();
               return { obstructed: true, clickedDismiss: true };
             }
           }
@@ -484,11 +611,7 @@ export class ClaudeBrowserWorker extends BaseWebBrowserWorker<
     page: Page,
     options: ClaudeBrowserRunOptions,
   ): Promise<void> {
-    const tracker = this.networkTrackers.get(page);
-    if (tracker) {
-      tracker.inFlight.clear();
-      tracker.seenGenerationRequest = false;
-    }
+    this.networkTracker.reset(page);
 
     const submitDeadline = Date.now() + 15_000;
     const expectedPrompt = options.prompt.replace(/\s/g, "");
@@ -498,6 +621,7 @@ export class ClaudeBrowserWorker extends BaseWebBrowserWorker<
       return await userLocator.count().catch(() => fallback);
     };
     const initialUserCount = await readUserMessageCount(0);
+    await this.assertNotAtUsageLimit(page);
     let clickAttempted = false;
     let firstClickAt: number | undefined;
     let enterFallbackTried = false;
@@ -545,7 +669,7 @@ export class ClaudeBrowserWorker extends BaseWebBrowserWorker<
         Boolean(stopVisible) ||
         Boolean(streamingEl) ||
         this.hasInFlightGeneration(page) ||
-        Boolean(tracker?.seenGenerationRequest)
+        this.networkTracker.hasSeenRequest(page)
       ) {
         return true;
       }
@@ -591,7 +715,7 @@ export class ClaudeBrowserWorker extends BaseWebBrowserWorker<
       const hasSubmissionSignal =
         domBusy ||
         this.hasInFlightGeneration(page) ||
-        Boolean(tracker?.seenGenerationRequest);
+        this.networkTracker.hasSeenRequest(page);
 
       if (clickAttempted && hasSubmissionSignal) {
         return;
@@ -657,10 +781,7 @@ export class ClaudeBrowserWorker extends BaseWebBrowserWorker<
           options.signal?.throwIfAborted();
           if (Date.now() >= submitDeadline) break;
 
-          if (tracker) {
-            tracker.inFlight.clear();
-            tracker.seenGenerationRequest = false;
-          }
+          this.networkTracker.reset(page);
           clickAttempted = true;
           firstClickAt = Date.now();
           try {
@@ -693,10 +814,7 @@ export class ClaudeBrowserWorker extends BaseWebBrowserWorker<
           };
 
           try {
-            if (tracker) {
-              tracker.inFlight.clear();
-              tracker.seenGenerationRequest = false;
-            }
+            this.networkTracker.reset(page);
             const cdpOutcome = await clickWithVerifiedCdpFallback(
               page,
               sendLocator,
@@ -733,9 +851,13 @@ export class ClaudeBrowserWorker extends BaseWebBrowserWorker<
       await page.waitForTimeout(150);
     }
 
-    throw new Error(
-      `[claude-worker] Không thể xác nhận prompt đã được gửi trong 15 giây (clickAttempted=${clickAttempted}, clickOutcome=${clickOutcome}, trialFailures=${trialFailures}, composerLength=${lastComposerLength ?? "unreadable"}, domBusy=${lastDomBusy}, inFlight=${this.hasInFlightGeneration(page)}${lastErrorDetail ? `, detail=${lastErrorDetail}` : ""}).`,
-    );
+    await this.assertNotAtUsageLimit(page);
+    await this.assertNotSafeguardPaused(page);
+    const errorMessage = `[claude-worker] Không thể xác nhận prompt đã được gửi trong 15 giây (clickAttempted=${clickAttempted}, clickOutcome=${clickOutcome}, trialFailures=${trialFailures}, composerLength=${lastComposerLength ?? "unreadable"}, domBusy=${lastDomBusy}, inFlight=${this.hasInFlightGeneration(page)}${lastErrorDetail ? `, detail=${lastErrorDetail}` : ""}).`;
+    if (!clickAttempted && lastDomBusy) {
+      throw new BrowserComposerBusyError(errorMessage);
+    }
+    throw new Error(errorMessage);
   }
 
   protected override shouldDelayFirstObservation(): boolean {
@@ -754,16 +876,65 @@ export class ClaudeBrowserWorker extends BaseWebBrowserWorker<
     defaultDelayMs: number,
     options: ClaudeBrowserRunOptions,
   ): number {
-    if (options.pollingIntervalMs === undefined && observation.isGenerating) {
-      return Math.max(defaultDelayMs, 450);
-    }
-    return defaultDelayMs;
+    return this.computeAdaptivePollDelayMs(
+      observation,
+      defaultDelayMs,
+      options,
+      Boolean(
+        observation.hasNewResponse &&
+          observation.hasCopyControl &&
+          observation.text.length > 0,
+      ),
+    );
   }
 
   protected override shouldEnforceIdleTimeout(
     observation: ClaudeResponseObservation,
   ): boolean {
     return !observation.isGenerating && !observation.networkInFlight;
+  }
+
+  protected override resolveGeneratingStallTimeoutMs(
+    observation: ClaudeResponseObservation,
+    options?: ClaudeBrowserRunOptions,
+  ): number | undefined {
+    return this.computeTieredGeneratingStallTimeoutMs(observation, options, {
+      finishedNetworkMs: CLAUDE_STALL_FINISHED_NETWORK_MS,
+      noActivityMs: CLAUDE_STALL_NO_ACTIVITY_MS,
+      activeMs: CLAUDE_STALL_ACTIVE_MS,
+      deepThinkingMs: CLAUDE_STALL_DEEP_THINKING_MS,
+      inFlightDeepThinkingMs: CLAUDE_STALL_IN_FLIGHT_DEEP_THINKING_MS,
+      longPromptThresholdChars: CLAUDE_LONG_PROMPT_THRESHOLD_CHARS,
+      reasoning: options?.reasoning,
+    });
+  }
+
+  protected override async captureFinalObservationOnTimeout(
+    page: Page,
+    baseline: ClaudeResponseBaseline,
+    lastObservation: ClaudeResponseObservation | undefined,
+  ): Promise<ClaudeResponseObservation | undefined> {
+    if (lastObservation?.text.trim()) return undefined;
+    const hasPotentialContent =
+      !lastObservation ||
+      (lastObservation.observedTextLength ?? 0) > 0 ||
+      lastObservation.hasNewResponse === true;
+    if (!hasPotentialContent) return undefined;
+    if (typeof (page as { evaluate?: unknown }).evaluate !== "function") {
+      return undefined;
+    }
+    const status = await this.domObserver.captureStatus(page, baseline, {
+      captureFullWhileGenerating: true,
+    });
+    const state = this.getRuntimeState(page);
+    const snapshot = this.networkTracker.getSnapshot(page);
+    return this.domObserver.applyStatus(
+      state,
+      baseline,
+      status,
+      snapshot.inFlight,
+      snapshot.state,
+    );
   }
 
   protected override onWaitTimeout(
@@ -806,11 +977,13 @@ export class ClaudeBrowserWorker extends BaseWebBrowserWorker<
       throw new Error("Claude observeResponse missing captured status");
     }
     state.pendingStatus = null;
+    const snapshot = this.networkTracker.getSnapshot(page);
     return this.domObserver.applyStatus(
       state,
       baseline,
       pending,
-      this.hasInFlightGeneration(page),
+      snapshot.inFlight,
+      snapshot.state,
     );
   }
 
@@ -943,6 +1116,7 @@ export class ClaudeBrowserWorker extends BaseWebBrowserWorker<
     signal?: AbortSignal,
   ): Promise<void> {
     const deadline = Date.now() + timeoutMs;
+    let pollCount = 0;
     while (Date.now() < deadline) {
       if (signal?.aborted) {
         throw new DOMException("Claude turn aborted", "AbortError");
@@ -952,8 +1126,13 @@ export class ClaudeBrowserWorker extends BaseWebBrowserWorker<
         CLAUDE_SELECTORS.composer,
       );
       if (visible) return;
+      pollCount += 1;
+      if (pollCount % 5 === 0) {
+        await this.assertNotSafeguardPaused(page);
+      }
       await page.waitForTimeout(100);
     }
+    await this.assertNotSafeguardPaused(page);
     throw new Error(
       `[claude-worker] Không tìm thấy ô nhập liệu Claude hiển thị sau ${timeoutMs}ms.`,
     );
@@ -963,21 +1142,21 @@ export class ClaudeBrowserWorker extends BaseWebBrowserWorker<
     page: Page,
     signal?: AbortSignal,
   ): Promise<void> {
-    const deadline = Date.now() + 10_000;
-    while (Date.now() < deadline) {
-      if (signal?.aborted) {
-        throw new DOMException("Claude turn aborted", "AbortError");
-      }
-      const stopBtn = await this.findVisibleLocator(
-        page,
-        CLAUDE_SELECTORS.stopButton,
-      );
-      const streamingEl = await this.findVisibleLocator(
-        page,
-        CLAUDE_SELECTORS.assistantStreaming,
-      );
-      if (!stopBtn && !streamingEl) return;
-      await page.waitForTimeout(250);
-    }
+    await this.ensureComposerIdle(page, {
+      isBusy: async () => {
+        const stopBtn = await this.findVisibleLocator(
+          page,
+          CLAUDE_SELECTORS.stopButton,
+        );
+        if (stopBtn) return true;
+        const streamingEl = await this.findVisibleLocator(
+          page,
+          CLAUDE_SELECTORS.assistantStreaming,
+        );
+        return Boolean(streamingEl);
+      },
+      signal,
+      providerLabel: "Claude",
+    });
   }
 }

@@ -10,6 +10,7 @@ import {
   APPLY_PATCH_ERROR_RECOVERY_HINT,
   OUTPUT_FORMAT_HINTS,
   PLAN_SURVEY_CONTINUATION_PROMPT,
+  TOOL_ERROR_FEEDBACK_PROMPT,
   TOOL_REMINDER_PROMPT,
   TOOL_RESULT_HINTS,
   buildFormatRetryPrompt,
@@ -17,7 +18,13 @@ import {
   buildShortOutputFormatAnchor,
   buildUnifiedToolProtocol,
 } from "../src/adapters/web/prompt/templates";
-import { WebPromptCompiler } from "../src/adapters/web/prompt/compiler";
+import {
+  WebPromptCompiler,
+  isSilentExitCodeOneOutput,
+  isToolResultError,
+} from "../src/adapters/web/prompt/compiler";
+import { CodexPayloadNormalizer } from "../src/adapters/web/normalization/codex-normalizer";
+import { CodexRawPayload } from "../src/adapters/web/normalization/codex-raw-payload";
 import type { NormalizedCodexRequest } from "../src/adapters/web/normalization/canonical-types";
 import { AssistantPromptCompiler } from "../src/assistant/assistant-prompt-compiler";
 import { buildAssistantFormatRetryPrompt } from "../src/assistant/assistant-prompt-templates";
@@ -207,6 +214,7 @@ describe("Canned Refusal Detection & Neutral Recovery", () => {
     expect(assistantRetry0).not.toContain("bộ lọc");
     expect(assistantRetry0).not.toContain("hiểu nhầm");
     expect(assistantRetry0).toContain("Markdown");
+    expect(assistantRetry0).toContain("<webResponse>...</webResponse>");
 
     const assistantRetry1 = buildAssistantFormatRetryPrompt({
       code: "CANNED_REFUSAL",
@@ -215,6 +223,7 @@ describe("Canned Refusal Detection & Neutral Recovery", () => {
     });
     expect(assistantRetry1).not.toContain("bộ lọc");
     expect(assistantRetry1).not.toContain("từ chối");
+    expect(assistantRetry1).toContain("<webResponse>...</webResponse>");
   });
 
   test("runWebProtocolRetry truyền đúng attempt cho buildFormatRetryPrompt qua từng lần thử", async () => {
@@ -612,5 +621,89 @@ describe("Compact TOOL_RESULT_CONTINUATION formatting", () => {
     expect(compiled.finalPrompt).toContain("Kết quả #1 (exec_command):");
     expect(compiled.finalPrompt).toContain("Kết quả #2 (read_file):");
     expect(compiled.finalPrompt).not.toContain("kết quả chạy lệnh của bạn:");
+  });
+
+  test("CodexNormalizer trích callSummary cho batch tool_call và formatTrailingToolResultsSection gắn lên nhãn", () => {
+    const raw = CodexRawPayload.from({
+      model: "gemini/4-hydrogen",
+      input: [
+        { type: "message", role: "user", content: "kiểm tra thư mục" },
+        {
+          type: "function_call",
+          call_id: "call_1",
+          name: "exec_command",
+          arguments: JSON.stringify({ cmd: "ls -la outputs work" }),
+        },
+        {
+          type: "function_call",
+          call_id: "call_2",
+          name: "exec_command",
+          arguments: JSON.stringify({ cmd: "rg -n 'needle' src/" }),
+        },
+        {
+          type: "custom_tool_call",
+          call_id: "call_3",
+          name: "apply_patch",
+          input: "*** Begin Patch\n*** Update File: src/app.ts\n*** End Patch",
+        },
+        {
+          type: "function_call_output",
+          call_id: "call_1",
+          output: "Chunk ID: a1\nWall time: 0.01s\nProcess exited with code 0\nOutput:\ntotal 0",
+        },
+        {
+          type: "function_call_output",
+          call_id: "call_2",
+          output: "Chunk ID: b2\nWall time: 6.9s\nProcess exited with code 1\nOriginal token count: 0\nOutput:\n",
+        },
+        {
+          type: "custom_tool_call_output",
+          call_id: "call_3",
+          output: "Success. Updated 1 file.",
+        },
+      ],
+    });
+
+    const results = CodexPayloadNormalizer.extractTrailingToolResults(raw);
+    expect(results).toHaveLength(3);
+    expect(results[0]?.callSummary).toBe("ls -la outputs work");
+    expect(results[1]?.callSummary).toBe("rg -n 'needle' src/");
+    expect(results[2]?.callSummary).toBe("src/app.ts");
+
+    const compiler = new WebPromptCompiler();
+    const compiled = compiler.compile({
+      normalized: createMinimalNormalizedRequest({
+        trailingToolResults: results,
+      }),
+      isNewConversation: false,
+    });
+
+    // exit code 1 + Output: trống (mẫu grep/rg không có match) không kích hoạt TOOL_ERROR_FEEDBACK oan
+    expect(compiled.scenario).toBe("TOOL_RESULT_CONTINUATION");
+    expect(compiled.finalPrompt).toContain(
+      "Kết quả #1 (exec_command — `ls -la outputs work`):",
+    );
+    expect(compiled.finalPrompt).toContain(
+      "Kết quả #2 (exec_command — `rg -n 'needle' src/`):",
+    );
+    expect(compiled.finalPrompt).toContain(
+      "Kết quả #3 (apply_patch — `src/app.ts`):",
+    );
+  });
+
+  test("isToolResultError phân biệt silent exit code 1 (Output trống) với lỗi thật và TOOL_ERROR_FEEDBACK_PROMPT định hướng chủ động", () => {
+    const silentExit1 =
+      "Chunk ID: 3fbc23\nWall time: 6.9198 seconds\nProcess exited with code 1\nOriginal token count: 0\nOutput:\n\n";
+    const exit1WithErrorOutput =
+      "Chunk ID: 3fbc23\nWall time: 0.2s\nProcess exited with code 1\nOutput:\nPermission denied";
+    const exit2EmptyOutput =
+      "Chunk ID: 999\nWall time: 0.1s\nProcess exited with code 2\nOutput:\n";
+
+    expect(isSilentExitCodeOneOutput(silentExit1)).toBe(true);
+    expect(isToolResultError({ toolName: "exec_command", output: silentExit1 })).toBe(false);
+    expect(isToolResultError({ toolName: "exec_command", output: exit1WithErrorOutput })).toBe(true);
+    expect(isToolResultError({ toolName: "exec_command", output: exit2EmptyOutput })).toBe(true);
+    expect(TOOL_ERROR_FEEDBACK_PROMPT).toContain("<tool_call>");
+    expect(TOOL_ERROR_FEEDBACK_PROMPT).not.toContain("xem giúp mình nha!");
   });
 });

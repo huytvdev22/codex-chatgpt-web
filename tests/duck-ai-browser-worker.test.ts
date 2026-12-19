@@ -1446,4 +1446,102 @@ describe("DuckAiBrowserWorker & DuckAiDomObserver", () => {
     expect(result).toEqual({ modelSelected: true, reasoningSelected: true });
     expect(touchedDom).toBe(false);
   });
+
+  test("DuckAiBrowserWorker dùng observedTextLength và networkState để tránh dead code 60s trên non-streaming", () => {
+    class InspectableDuckAiWorker extends DuckAiBrowserWorker {
+      public callResolveStall(
+        observation: Parameters<DuckAiBrowserWorker["resolveGeneratingStallTimeoutMs"]>[0],
+        options?: Parameters<DuckAiBrowserWorker["resolveGeneratingStallTimeoutMs"]>[1],
+      ): number | undefined {
+        return this.resolveGeneratingStallTimeoutMs(observation, options);
+      }
+    }
+
+    const worker = new InspectableDuckAiWorker();
+    // Non-stream fast-path: text rỗng nhưng đã có observedTextLength > 0 → 180_000 (không còn bị ép 60s)
+    expect(
+      worker.callResolveStall(
+        {
+          text: "",
+          observedTextLength: 240,
+          isGenerating: true,
+          isCompleted: false,
+          hasCopyControl: false,
+          timedOut: false,
+        },
+        { prompt: "short" },
+      ),
+    ).toBe(180_000);
+
+    // HTTP stream kết thúc nhưng UI kẹt Stop → cắt sớm 45s
+    expect(
+      worker.callResolveStall(
+        {
+          text: "",
+          isGenerating: true,
+          isCompleted: false,
+          hasCopyControl: false,
+          networkState: "finished",
+          timedOut: false,
+        },
+        { prompt: "short" },
+      ),
+    ).toBe(45_000);
+
+    // Chưa có text, network unknown → 120s
+    expect(
+      worker.callResolveStall(
+        {
+          text: "",
+          observedTextLength: 0,
+          isGenerating: true,
+          isCompleted: false,
+          hasCopyControl: false,
+          timedOut: false,
+        },
+        { prompt: "short" },
+      ),
+    ).toBe(120_000);
+  });
+
+  test("DuckAiDomObserver hoàn tất despiteStream khi đã có Copy control và responseCompleteAnnouncement", () => {
+    const observer = new DuckAiDomObserver();
+    const state = observer.createRuntimeState();
+    const baseline: DuckAiResponseBaseline = {
+      responseCount: 0,
+      initialLatestText: "",
+      previousLatestText: "",
+      hasSeenGenerating: true,
+      stableCount: 0,
+    };
+
+    const status = {
+      isGenerating: false,
+      hasNewResponse: true,
+      hasCopyControl: true,
+      responseCompleteAnnouncement: true,
+      rawHtml: "<p>OK</p>",
+      rawText: "OK",
+      singleCodeBlockText: null,
+    };
+
+    expect(
+      observer.applyStatus(state, baseline, status, {
+        inFlight: true,
+        state: "in_flight",
+      }).isCompleted,
+    ).toBe(false);
+    expect(
+      observer.applyStatus(state, baseline, status, {
+        inFlight: true,
+        state: "in_flight",
+      }).isCompleted,
+    ).toBe(false);
+    const done = observer.applyStatus(state, baseline, status, {
+      inFlight: true,
+      state: "in_flight",
+    });
+    expect(done.isCompleted).toBe(true);
+    expect(done.domGenerating).toBe(false);
+  });
 });

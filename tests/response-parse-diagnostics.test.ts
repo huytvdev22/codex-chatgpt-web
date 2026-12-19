@@ -31,6 +31,8 @@ import {
   type WebRuntimeLifecycleOps,
 } from "../src/adapters/web";
 import { AssistantResponseParser } from "../src/assistant/assistant-response-parser";
+import { AssistantResponsesService } from "../src/assistant/assistant-responses-service";
+import { ThreadProviderBindingStore } from "../src/services/thread-provider-binding-store";
 import type { StrictWebResponseResult } from "../src/adapters/web/protocol/strict-response-parser";
 
 const tempDirs: string[] = [];
@@ -229,7 +231,7 @@ describe("ResponseParseDiagnostics & ResponseParseLogStore", () => {
     const diagnostics = new ResponseParseDiagnostics(store);
 
     const pureParser = new AssistantResponseParser();
-    const pureRes = pureParser.parse("Natural answer");
+    const pureRes = pureParser.parse("```markdown\n<webResponse>\nNatural answer\n</webResponse>\n```");
     expect(pureRes.kind).toBe("final_answer");
     expect(existsSync(filePath)).toBe(false);
 
@@ -768,5 +770,118 @@ describe("Diagnostics & Turn Trace cho /v2/responses, /v1/images/* và TTS Speec
 
     const snapshot = store.snapshot(10);
     expect(snapshot.records.map((r) => r.profileId)).toEqual(["p6", "p2", "p5"]);
+  });
+
+  test("AssistantResponsesService ghi TurnTrace đầy đủ (prompt, attempts) và runtime_error có traceFilePath + source=assistant", async () => {
+    const dir = makeTempDir();
+    const traceDir = join(dir, "turn-traces");
+    const logPath = join(dir, "response-parse.jsonl");
+    const logStore = new ResponseParseLogStore({ filePath: logPath });
+    const diagnostics = new ResponseParseDiagnostics(logStore);
+    const traceRecorder = new TurnTraceRecorder({ enabled: true, outputDir: traceDir });
+    const bindings = new ThreadProviderBindingStore({
+      filePath: join(dir, "assistant-thread-bindings.json"),
+    });
+
+    const service = new AssistantResponsesService(
+      undefined,
+      undefined,
+      bindings,
+      undefined,
+      new AssistantResponseParser(diagnostics),
+      undefined,
+      traceRecorder,
+      diagnostics,
+    );
+
+    let mode: "ok" | "timeout" = "ok";
+    const okRes = await service.executeTurn({
+      req: new Request("http://127.0.0.1/clients/assistant/v1/responses", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-codex-turn-metadata": JSON.stringify({ thread_id: "tg-diag-thread", turn_id: "turn-1" }),
+        },
+      }),
+      raw: {
+        id: "asst_diag_ok_1",
+        model: "gemini/4-hydrogen",
+        stream: false,
+        input: [{ role: "user", content: [{ type: "input_text", text: "Chào bạn" }] }],
+      },
+      requestedModel: "gemini/4-hydrogen",
+      providerId: "gemini",
+      options: { rememberState: false },
+      adapterFactory: () => ({
+        name: "gemini",
+        async runTurn() {
+          throw new Error("unused");
+        },
+        async runManagedTurn() {
+          if (mode === "timeout") {
+            throw new BrowserIdleTimeoutError(60000);
+          }
+          return {
+            rawResponse: "````markdown\n<webResponse>\nXin chào từ Assistant!\n</webResponse>\n````",
+            conversationId: "conv-diag-1",
+            launcherReused: false,
+          };
+        },
+      }),
+    });
+    expect(okRes.status).toBe(200);
+
+    mode = "timeout";
+    const errRes = await service.executeTurn({
+      req: new Request("http://127.0.0.1/clients/assistant/v1/responses", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-codex-turn-metadata": JSON.stringify({ thread_id: "tg-diag-thread", turn_id: "turn-2" }),
+        },
+      }),
+      raw: {
+        id: "asst_diag_err_2",
+        model: "gemini/4-hydrogen",
+        stream: false,
+        input: [{ role: "user", content: [{ type: "input_text", text: "Kiểm tra timeout" }] }],
+      },
+      requestedModel: "gemini/4-hydrogen",
+      providerId: "gemini",
+      options: { rememberState: false },
+      adapterFactory: () => ({
+        name: "gemini",
+        async runTurn() {
+          throw new Error("unused");
+        },
+        async runManagedTurn() {
+          throw new BrowserIdleTimeoutError(60000);
+        },
+      }),
+    });
+    expect(errRes.status).toBe(200);
+
+    const records = logStore.snapshot(10).records;
+    expect(records.length).toBe(2);
+    expect(records[0].source).toBe("assistant");
+    expect(records[0].resultKind).toBe("runtime_error");
+    expect(records[0].errorCode).toBe("BROWSER_IDLE_TIMEOUT");
+    expect(records[0].traceFilePath).toBeTruthy();
+    expect(records[1].source).toBe("assistant");
+    expect(records[1].resultKind).toBe("final_answer");
+    expect(records[1].traceFilePath).toBeTruthy();
+
+    const traceFiles = collectJsonFiles(traceDir);
+    expect(traceFiles.length).toBe(2);
+    const okTrace = JSON.parse(readFileSync(records[1].traceFilePath!, "utf8"));
+    expect(okTrace.meta.turnTraceId).toBe("asst_diag_ok_1");
+    expect(okTrace.meta.finalStatus).toBe("final_answer");
+    expect(okTrace.cookedPromptsByAttempt[0].prompt).toContain("Chào bạn");
+    expect(okTrace.cookedPromptsByAttempt[0].rawWebResponse).toContain("Xin chào từ Assistant!");
+
+    const errTrace = JSON.parse(readFileSync(records[0].traceFilePath!, "utf8"));
+    expect(errTrace.meta.turnTraceId).toBe("asst_diag_err_2");
+    expect(errTrace.meta.finalStatus).toBe("failed");
+    expect(errTrace.cookedPromptsByAttempt[0].error).toContain("60000ms");
   });
 });

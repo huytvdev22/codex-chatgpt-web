@@ -161,11 +161,17 @@ describe("Adapter Model Discovery Parsers", () => {
       "gemini/4-hydrogen",
       "gemini/4-neon",
     ]);
+    expect(newUiModels[0]).toMatchObject({
+      slug: "gemini/auto",
+      uiLabel: "Auto",
+      remoteModelId: "8c46e95b1a07cecc",
+      isAccountDefault: true,
+    });
     expect(newUiModels[1]).toMatchObject({
       slug: "gemini/4-hydrogen",
       uiLabel: "4 Hydrogen",
       remoteModelId: "56fdd199312815e2",
-      isAccountDefault: true,
+      isAccountDefault: false,
     });
     expect(newUiModels[2]).toMatchObject({
       slug: "gemini/4-neon",
@@ -182,13 +188,16 @@ describe("Adapter Model Discovery Parsers", () => {
       ],
       false,
     );
-    expect(legacyUiModels.map(m => m.slug)).toEqual(["gemini/4-hydrogen"]);
+    expect(legacyUiModels.map(m => m.slug)).toEqual(["gemini/auto"]);
+    expect(legacyUiModels[0]?.isAutoOption).toBe(false);
+    expect(buildGeminiDiscoveredModels([], true)).toEqual([]);
 
     const viUiModels = buildGeminiDiscoveredModels(
       [
         { label: "Tự động", sublabel: "Thích ứng với nhu cầu của bạn", modeId: "8c46e95b1a07cecc", isChecked: false },
         { label: "Trợ giúp hằng ngày", sublabel: "4 Hydrogen", modeId: "56fdd199312815e2", isChecked: true },
         { label: "Phân tích sâu hơn", sublabel: "4 Neon", modeId: "e6fa609c3fa255c0", isChecked: false },
+        { label: "Lập trình và xử lý công việc phức tạp", sublabel: "Carbon", modeId: "upsell_MODE_CATEGORY_ULTRA", isChecked: false },
       ],
       true,
     );
@@ -256,8 +265,8 @@ describe("Adapter Model Discovery Parsers", () => {
 
     const discovered = await new GeminiModelDiscovery().discoverModels(fakePage);
     expect(discovered.map(m => ({ slug: m.slug, remoteModelId: m.remoteModelId, isAccountDefault: m.isAccountDefault }))).toEqual([
-      { slug: "gemini/auto", remoteModelId: "8c46e95b1a07cecc", isAccountDefault: false },
-      { slug: "gemini/4-hydrogen", remoteModelId: "56fdd199312815e2", isAccountDefault: true },
+      { slug: "gemini/auto", remoteModelId: "8c46e95b1a07cecc", isAccountDefault: true },
+      { slug: "gemini/4-hydrogen", remoteModelId: "56fdd199312815e2", isAccountDefault: false },
       { slug: "gemini/4-neon", remoteModelId: "e6fa609c3fa255c0", isAccountDefault: false },
     ]);
   });

@@ -61,19 +61,7 @@ export function buildDuckAiDiscoveredModels(
     .filter((item) => item.uiLabel.length > 0);
 
   if (cleaned.length === 0) {
-    return [
-      {
-        slug: "duck-ai/gpt-6-luna",
-        providerId: "duck-ai",
-        displayName: "Duck.ai - GPT-6 Luna",
-        description: "Best for everyday use — GPT-6 Luna qua Duck.ai",
-        uiLabel: "GPT-6 Luna",
-        isAccountDefault: true,
-        contextWindow: 128_000,
-        inputModalities: ["text", "image"],
-        defaultReasoningLevel: "low",
-      },
-    ];
+    return [];
   }
 
   const defaultItem = cleaned.find((item) => item.isChecked) ?? cleaned[0]!;

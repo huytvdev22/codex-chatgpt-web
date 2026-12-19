@@ -27,6 +27,10 @@
 14. **An toàn Browser Click (`readState`), Dual-UI & Đồng bộ Launcher:**
     - **Tránh `locator.evaluate()` trên phần tử dễ detach:** Khi dùng `clickWithVerifiedCdpFallback` cho menu/dropdown có thể tự đóng ngay sau click, `verifiedCdp.readState` phải dùng `page.evaluate(...)` (hoặc kiểm tra `menu.isVisible()` trước) để vừa xác minh post-condition đích vừa tránh Playwright treo `1000ms` chờ locator đã bị gỡ khỏi DOM.
     - **Kiểm tra đa UI, đa ngôn ngữ & đồng bộ Launcher:** Web provider thường A/B rollout giao diện mới song song giao diện cũ giữa các profile/ngôn ngữ (EN/VI). Khi sửa selector DOM hoặc cơ chế nhập prompt cho bất kỳ adapter nào trong `src/adapters/<provider>/`, BẮT BUỘC kiểm tra và đồng bộ luôn các file readiness/auth/smoke bên `launcher/electron/browser/` (`fresh-surface-readiness.cjs`, `providers/<provider>/*`) và build lại `browser-helper` trước khi test.
+15. **Đồng bộ OpenAPI / Swagger khi thêm hoặc sửa HTTP API:**
+    - Mỗi khi thêm mới hoặc thay đổi HTTP route, header, hoặc request/response schema trong `src/server.ts`, `src/controllers/`, `src/services/`, `src/assistant/`: BẮT BUỘC cập nhật Zod schema tương ứng trong `src/docs/api-schemas.ts` và khai báo endpoint trong `src/docs/openapi-document.ts`.
+    - Ưu tiên tái sử dụng trực tiếp Zod schema từ `src/docs/api-schemas.ts` để validate request lúc runtime ở controller (1 nguồn chân lý duy nhất cho cả validation lẫn Swagger).
+    - Sau khi sửa, bắt buộc chạy `bun test tests/openapi-spec.test.ts` để xác nhận spec đạt chuẩn OpenAPI 3.0.3 (`SwaggerParser.validate()`) và khớp 100% route thật trong `src/server.ts`.
 
 
 # release note

@@ -540,7 +540,9 @@ describe("CodexPayloadNormalizer Tests (Giai đoạn 2)", () => {
       includeUserInstruction: false,
     });
     expect(compiled.scenario).toBe("TOOL_RESULT_CONTINUATION");
-    expect(compiled.finalPrompt).toContain("Kết quả lệnh vừa chạy (exec_command):");
+    expect(compiled.finalPrompt).toContain(
+      "Kết quả lệnh vừa chạy (exec_command — `Get-ChildItem -Recurse`):",
+    );
     expect(compiled.finalPrompt).toContain("Process running with session ID 21711");
   });
 

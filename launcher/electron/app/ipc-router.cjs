@@ -67,6 +67,9 @@ class IpcRouter {
       responseParseStore,
       modelsStore,
       limitsStore,
+      assistantConfigStore,
+      codexTelegramMcpStore,
+      getAssistantSupervisor,
       syncFailoverSettings,
       syncAudioMute,
       launcherProfile,
@@ -99,6 +102,7 @@ class IpcRouter {
       "launcher:connector-name", "launcher:doctor", "launcher:open-swagger", "launcher:cancel-turns",
       "launcher:browser-smoke", "launcher:models-refresh", "launcher:limits-refresh",
       "launcher:update-install", "launcher:complete-onboarding",
+      "launcher:assistant-start", "launcher:assistant-restart", "launcher:assistant-pair-telegram",
     ]);
     const handle = (channel, handler) => registerLoggedIpc(ipcMain, logger, channel, async (...args) => {
       if (runtimeChannels.has(channel)) await awaitRuntimeStartup();
@@ -622,10 +626,11 @@ class IpcRouter {
       send("launcher:models-changed", snapshot);
       return snapshot;
     });
-    handle("launcher:models-refresh", async (_event, providerId) => {
+    handle("launcher:models-refresh", async (_event, providerId, profileId) => {
       if (!modelsStore) throw new Error("Models store is unavailable");
       const cleanProvider = typeof providerId === "string" && providerId.trim() ? providerId.trim() : undefined;
-      const outcome = await modelsStore.refreshModels(cleanProvider);
+      const cleanProfile = typeof profileId === "string" && profileId.trim() ? profileId.trim() : undefined;
+      const outcome = await modelsStore.refreshModels(cleanProvider, cleanProfile);
       if (outcome?.snapshot) {
         send("launcher:models-changed", outcome.snapshot);
       }
@@ -716,6 +721,154 @@ class IpcRouter {
       if (action === "close") window.close();
       else if (action === "minimize") window.minimize();
       else if (action === "zoom") window.isMaximized() ? window.unmaximize() : window.maximize();
+    });
+
+    handle("launcher:assistant-get-state", async () => {
+      const supervisor = getAssistantSupervisor?.();
+      if (supervisor) return supervisor.getState();
+      if (!assistantConfigStore) return null;
+      const publicSettings = assistantConfigStore.readPublicSettings();
+      const internal = assistantConfigStore.readInternalSettings();
+      const models = assistantConfigStore.readCatalogModels(internal.gateway.allowM365Copilot);
+      return {
+        status: "stopped",
+        pid: null,
+        startedAt: null,
+        lastError: null,
+        isDevProfile,
+        paths: assistantConfigStore.paths,
+        settings: publicSettings,
+        codexBinary: assistantConfigStore.inspectCodexBinary(internal.codex.binaryPath),
+        daemon: {
+          pid: null,
+          uptimeSec: 0,
+          workspaceDir: assistantConfigStore.paths.workspaceDir,
+          assistantSkillsDir: assistantConfigStore.paths.assistantSkillsDir,
+          codexHomeDir: assistantConfigStore.paths.codexHomeDir,
+        },
+        telegram: { state: "stopped", botUsername: publicSettings.telegram.botUsername || null, lastError: null, offset: 0 },
+        codex: { running: false, initialized: false, pid: null, lastError: null, commandPath: null },
+        activeTurns: [],
+        pendingApprovals: 0,
+        gateway: { checkedAt: null, online: false, version: null, activeHttpTurns: 0, activeBrowserTurns: 0, error: null, profileIssues: [], limitWarnings: [] },
+        models,
+        effectiveModel: assistantConfigStore.resolveEffectiveModel(internal, models),
+        hardDenylist: assistantConfigStore.getHardDenylistSummary(),
+        codexMcp: codexTelegramMcpStore
+          ? codexTelegramMcpStore.inspect({ publicSettings })
+          : null,
+      };
+    });
+    handle("launcher:assistant-start", async () => {
+      const supervisor = getAssistantSupervisor?.();
+      if (!supervisor) throw new Error("Telegram Assistant supervisor is not ready");
+      return supervisor.start();
+    });
+    handle("launcher:assistant-stop", async () => {
+      const supervisor = getAssistantSupervisor?.();
+      if (!supervisor) throw new Error("Telegram Assistant supervisor is not ready");
+      return supervisor.stop();
+    });
+    handle("launcher:assistant-restart", async () => {
+      const supervisor = getAssistantSupervisor?.();
+      if (!supervisor) throw new Error("Telegram Assistant supervisor is not ready");
+      return supervisor.restart();
+    });
+    handle("launcher:assistant-save-settings", async (_event, patch = {}) => {
+      const supervisor = getAssistantSupervisor?.();
+      if (supervisor) return supervisor.saveSettings(patch && typeof patch === "object" ? patch : {});
+      if (!assistantConfigStore) throw new Error("Assistant config store is unavailable");
+      return assistantConfigStore.updateSettings(patch && typeof patch === "object" ? patch : {});
+    });
+    handle("launcher:assistant-set-codex-mcp", async (_event, enabled = false) => {
+      const supervisor = getAssistantSupervisor?.();
+      if (!supervisor) throw new Error("Telegram Assistant supervisor is not ready");
+      const result = await supervisor.setCodexMcpEnabled(Boolean(enabled));
+      if (mcpServersStore) {
+        send("launcher:mcp-changed", mcpServersStore.read());
+      }
+      return result;
+    });
+    handle("launcher:assistant-pair-telegram", async (_event, botToken = "") => {
+      const supervisor = getAssistantSupervisor?.();
+      if (!supervisor) throw new Error("Telegram Assistant supervisor is not ready");
+      return supervisor.pairTelegram(typeof botToken === "string" ? botToken : "");
+    });
+    handle("launcher:assistant-refresh-gateway", async () => {
+      const supervisor = getAssistantSupervisor?.();
+      if (!supervisor) return { ok: false, gateway: null };
+      return supervisor.refreshGateway();
+    });
+    handle("launcher:assistant-get-skills", async () => {
+      if (!assistantConfigStore) throw new Error("Assistant config store is unavailable");
+      return { ok: true, ...assistantConfigStore.listSkillsSnapshot() };
+    });
+    handle("launcher:assistant-get-memory", async () => {
+      if (!assistantConfigStore) throw new Error("Assistant config store is unavailable");
+      return { ok: true, memory: assistantConfigStore.readMemories() };
+    });
+    handle("launcher:assistant-save-memory", async (_event, payload = {}) => {
+      if (!assistantConfigStore) throw new Error("Assistant config store is unavailable");
+      const target = payload?.target;
+      const content = typeof payload?.content === "string" ? payload.content : "";
+      const memory = assistantConfigStore.writeMemory(target, content);
+      return { ok: true, memory };
+    });
+    handle("launcher:assistant-get-threads", async () => {
+      const supervisor = getAssistantSupervisor?.();
+      if (!supervisor) return { ok: true, threads: [] };
+      const threads = await supervisor.listThreads();
+      return { ok: true, threads };
+    });
+    handle("launcher:assistant-get-audit", async (_event, limit = 120) => {
+      const supervisor = getAssistantSupervisor?.();
+      if (!supervisor) return { ok: true, logs: [] };
+      const logs = await supervisor.listAuditLogs(limit);
+      return { ok: true, logs };
+    });
+    handle("launcher:assistant-pick-directory", async (event) => {
+      const parentWindow = BrowserWindow.fromWebContents(event.sender) || getMainWindow?.();
+      const result = await dialog.showOpenDialog(parentWindow || undefined, {
+        properties: ["openDirectory", "createDirectory"],
+      });
+      if (result.canceled || !Array.isArray(result.filePaths) || result.filePaths.length === 0) {
+        return { canceled: true, path: null };
+      }
+      return { canceled: false, path: result.filePaths[0] };
+    });
+    handle("launcher:assistant-pick-codex-binary", async (event) => {
+      const parentWindow = BrowserWindow.fromWebContents(event.sender) || getMainWindow?.();
+      const result = await dialog.showOpenDialog(parentWindow || undefined, {
+        properties: ["openFile"],
+      });
+      if (result.canceled || !Array.isArray(result.filePaths) || result.filePaths.length === 0) {
+        return { canceled: true, path: null };
+      }
+      return { canceled: false, path: result.filePaths[0] };
+    });
+    handle("launcher:assistant-open-path", async (_event, targetPath) => {
+      if (!assistantConfigStore || typeof targetPath !== "string" || !targetPath.trim()) {
+        throw new Error("Invalid assistant path");
+      }
+      const path = require("node:path");
+      const fs = require("node:fs");
+      const resolved = path.resolve(targetPath.trim());
+      const allowedBases = [
+        assistantConfigStore.paths.workspaceDir,
+        assistantConfigStore.paths.dataDir,
+        assistantConfigStore.paths.hostCodexSkillsDir,
+      ].map((base) => path.resolve(base));
+      const allowed = allowedBases.some((base) => {
+        const rel = path.relative(base, resolved);
+        return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
+      });
+      if (!allowed) {
+        throw new Error("Refusing to open path outside assistant workspace or skills directory");
+      }
+      fs.mkdirSync(resolved, { recursive: true });
+      const errMsg = await shell.openPath(resolved);
+      if (errMsg) throw new Error(errMsg);
+      return { ok: true, path: resolved };
     });
   }
 }

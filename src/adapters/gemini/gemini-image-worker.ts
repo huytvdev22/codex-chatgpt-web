@@ -43,6 +43,7 @@ import { GEMINI_SELECTORS, stripGeminiUiIconTokens } from "./selectors";
 
 export interface GeminiImageRunOptions {
   modelSlug?: string;
+  profileId?: string;
   reasoning?: string;
   prompt: string;
   aspectRatio?: ImageAspectRatio;
@@ -188,6 +189,7 @@ export class GeminiImageWorker {
     const target = GeminiModelProvider.getInstance().resolveCapabilityTarget(
       options.modelSlug || GEMINI_DEFAULT_MODEL_SLUG,
       options.reasoning,
+      options.profileId,
     );
     if (!target.skipCapabilitySelection) {
       const capabilityResult = await this.capabilityPicker

@@ -42,6 +42,8 @@ export type NormalizedTool = NormalizedFunctionTool | NormalizedCustomTool;
 export interface NormalizedToolResult {
   callId: string;
   toolName?: string;
+  /** Tóm tắt ngắn câu lệnh / đường dẫn mục tiêu từ tool_call tương ứng để tránh nhầm khi batch nhiều lệnh. */
+  callSummary?: string;
   kind?: "function" | "custom";
   output: string;
 }

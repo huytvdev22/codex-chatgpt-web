@@ -98,17 +98,17 @@ function parseClockTime(
 
 function parseAbsoluteResetAtMs(message: string, nowMs: number): number | null {
   const vnDayMonthTimeMatch =
-    /(?:đặt\s+lại)\s+(?:vào\s+)?(\d{1,2})\s+thg\s+(\d{1,2})[,\s]+(?:lúc\s+)?(\d{1,2}):(\d{2})(?:\s*(am|pm))?/i.exec(
+    /(?:đặt\s+lại|đến)\s+(?:vào\s+)?(\d{1,2})\s+thg\s+(\d{1,2})[,\s]+(?:lúc\s+)?(\d{1,2}):(\d{2})(?:\s*(am|pm))?/i.exec(
       message,
     );
   const dayMonthTimeMatch =
     !vnDayMonthTimeMatch
-      ? /(?:resets?|đặt\s+lại)\s+(?:on\s+|at\s+|vào\s+)?(\d{1,2})\s+([a-z]{3,9})[,\s]+(?:at\s+|lúc\s+)?(\d{1,2}):(\d{2})(?:\s*(am|pm))?/i.exec(
+      ? /(?:resets?|until|đặt\s+lại|đến)\s+(?:on\s+|at\s+|vào\s+)?(\d{1,2})\s+([a-z]{3,9})[,\s]+(?:at\s+|lúc\s+)?(\d{1,2}):(\d{2})(?:\s*(am|pm))?/i.exec(
           message,
         )
       : null;
   const monthDayTimeMatch = !vnDayMonthTimeMatch && !dayMonthTimeMatch
-    ? /(?:resets?|đặt\s+lại)\s+(?:on\s+|at\s+|vào\s+)?([a-z]{3,9})\s+(\d{1,2})[,\s]+(?:at\s+|lúc\s+)?(\d{1,2}):(\d{2})(?:\s*(am|pm))?/i.exec(
+    ? /(?:resets?|until|đặt\s+lại|đến)\s+(?:on\s+|at\s+|vào\s+)?([a-z]{3,9})\s+(\d{1,2})[,\s]+(?:at\s+|lúc\s+)?(\d{1,2}):(\d{2})(?:\s*(am|pm))?/i.exec(
         message,
       )
     : null;
@@ -175,7 +175,7 @@ function parseAbsoluteResetAtMs(message: string, nowMs: number): number | null {
   }
 
   const timeOnlyMatch =
-    /(?:resets?\s+at|đặt\s+lại\s+(?:vào\s+)?lúc)\s+(\d{1,2}):(\d{2})(?:\s*(am|pm))?/i.exec(
+    /(?:resets?\s+at|until|đặt\s+lại\s+(?:vào\s+)?lúc|đến(?:\s+lúc)?)\s+(\d{1,2}):(\d{2})(?:\s*(am|pm))?/i.exec(
       message,
     );
   if (timeOnlyMatch) {
@@ -234,6 +234,13 @@ export function parseQuotaResetDelayMs(
   if (!message) return fallbackMs;
 
   const resetsMatch = /resets?\s+in\s+([^\n).;]+)/i.exec(message);
+  if (!resetsMatch) {
+    const absoluteDelayMs = parseAbsoluteResetDelayMs(message, nowMs);
+    if (absoluteDelayMs !== null) {
+      return absoluteDelayMs;
+    }
+  }
+
   const segment = resetsMatch?.[1] ?? message;
 
   let totalMs = 0;
@@ -573,6 +580,26 @@ export class ProfileCooldownStore {
       });
     }
     return changed;
+  }
+
+  public clearModelCooldown(
+    providerId: string,
+    profileId: string,
+    modelSlug: string,
+  ): boolean {
+    const key = buildProfileCooldownKey(providerId, profileId, modelSlug);
+    const file = this.readFile();
+    if (!file.entries[key]) {
+      return false;
+    }
+    const nextEntries = { ...file.entries };
+    delete nextEntries[key];
+    this.writeFile({
+      version: 1,
+      updatedAt: new Date().toISOString(),
+      entries: nextEntries,
+    });
+    return true;
   }
 
   public clearCache(): void {

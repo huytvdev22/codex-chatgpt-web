@@ -370,6 +370,18 @@ export function resolvePermissionRecoveryHint(
 }
 
 /**
+ * Kiểm tra mẫu output đặc trưng của lệnh Unix/macOS (`grep`, `rg`, `diff`, `test`) khi không có
+ * kết quả khớp: `Process exited with code 1` kèm phần `Output:` hoàn toàn trống.
+ * Mẫu này không nên bị đóng nhãn cưỡng bức sang `TOOL_ERROR_FEEDBACK`.
+ */
+export function isSilentExitCodeOneOutput(output: string): boolean {
+  if (!/Process exited with code 1\b/.test(output)) return false;
+  const outputMarker = /\r?\nOutput:\s*([\s\S]*)$/.exec(output);
+  if (!outputMarker) return false;
+  return (outputMarker[1] || "").trim().length === 0;
+}
+
+/**
  * Nhận diện kết quả thực thi công cụ thất bại từ Codex để kích hoạt TOOL_ERROR_FEEDBACK.
  */
 export function isToolResultError(result: {
@@ -379,39 +391,54 @@ export function isToolResultError(result: {
   if (isApplyPatchVerificationError(result)) return true;
   if (isApprovalRejectedError(result)) return true;
   const output = result.output;
-  return (
-    /Process exited with code [1-9]\d*/.test(output) ||
-    /[Ee]xit code:\s*[1-9]\d*/.test(output) ||
+  if (
     output.startsWith("Error:") ||
     output.startsWith("Lỗi:") ||
     output.includes("Command failed:")
+  ) {
+    return true;
+  }
+  if (isSilentExitCodeOneOutput(output)) {
+    return false;
+  }
+  return (
+    /Process exited with code [1-9]\d*/.test(output) ||
+    /[Ee]xit code:\s*[1-9]\d*/.test(output)
   );
 }
 
 /**
  * Định dạng gọn danh sách kết quả tool vừa chạy xong để tránh lặp boilerplate và mảnh thẻ rác.
+ * Khi có `callSummary`, đính kèm tóm tắt lệnh ngay trên nhãn để model không bị lẫn khi batch nhiều tool.
  */
 export function formatTrailingToolResultsSection(
-  results: readonly { toolName?: string; output: string }[],
+  results: readonly { toolName?: string; callSummary?: string; output: string }[],
 ): string {
   if (results.length === 0) return "";
+  const formatMeta = (res: { toolName?: string; callSummary?: string }): string => {
+    if (res.toolName && res.callSummary) {
+      return ` (${res.toolName} — \`${res.callSummary}\`)`;
+    }
+    if (res.toolName) {
+      return ` (${res.toolName})`;
+    }
+    if (res.callSummary) {
+      return ` (\`${res.callSummary}\`)`;
+    }
+    return "";
+  };
+
   if (results.length === 1) {
     const res = results[0]!;
     const content = res.output;
     const safeBody = content.startsWith("```") ? content : `\`\`\`\n${content}\n\`\`\``;
-    const label = res.toolName
-      ? `Kết quả lệnh vừa chạy (${res.toolName}):`
-      : "Kết quả lệnh vừa chạy:";
-    return `${label}\n${safeBody}`;
+    return `Kết quả lệnh vừa chạy${formatMeta(res)}:\n${safeBody}`;
   }
 
   const resultBlocks = results.map((res, idx) => {
     const content = res.output;
     const safeBody = content.startsWith("```") ? content : `\`\`\`\n${content}\n\`\`\``;
-    const label = res.toolName
-      ? `Kết quả #${idx + 1} (${res.toolName}):`
-      : `Kết quả #${idx + 1}:`;
-    return `${label}\n${safeBody}`;
+    return `Kết quả #${idx + 1}${formatMeta(res)}:\n${safeBody}`;
   });
   return `Kết quả ${resultBlocks.length} lệnh vừa chạy:\n\n${resultBlocks.join("\n\n")}`;
 }

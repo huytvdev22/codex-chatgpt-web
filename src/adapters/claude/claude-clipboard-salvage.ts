@@ -1,5 +1,8 @@
 import type { Locator, Page } from "playwright-core";
-import { installInPageClipboardHook } from "../web/browser/in-page-clipboard-hook";
+import {
+  installInPageClipboardHook,
+  readInPageClipboardValue,
+} from "../web/browser/in-page-clipboard-hook";
 import {
   normalizeCopiedClaudeSnippet,
   type ClaudeResponseBaseline,
@@ -184,25 +187,14 @@ export class ClaudeClipboardSalvage {
       const clicked = await this.clickCopyButton(copyButton);
       if (!clicked) return null;
 
-      const readDeadline = Date.now() + 2_200;
-      while (Date.now() < readDeadline) {
-        await page.waitForTimeout(100);
-        const copied = await page
-          .evaluate(() => {
-            const win = window as unknown as Record<string, unknown>;
-            if (
-              typeof win.__claude_last_copied_code === "string" &&
-              win.__claude_last_copied_code.trim().length > 0
-            ) {
-              return win.__claude_last_copied_code.trim();
-            }
-            return null;
-          })
-          .catch(() => null);
-
-        if (copied) {
-          return usedCodeCopy ? normalizeCopiedClaudeSnippet(copied) : copied;
-        }
+      const copied = await readInPageClipboardValue(
+        page,
+        "__claude_last_copied_code",
+        2_200,
+        40,
+      );
+      if (copied) {
+        return usedCodeCopy ? normalizeCopiedClaudeSnippet(copied) : copied;
       }
       return null;
     } finally {

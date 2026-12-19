@@ -45,9 +45,16 @@ export function classifyRuntimeDiagnosticError(
     lower.includes("daily limit") ||
     lower.includes("limit reached") ||
     lower.includes("limit resets") ||
+    lower.includes("message limit") ||
+    lower.includes("reached your limit") ||
+    lower.includes("hit your limit") ||
+    lower.includes("out of free messages") ||
+    lower.includes("out of messages") ||
     lower.includes("đạt đến giới hạn") ||
     lower.includes("đã đạt giới hạn") ||
     lower.includes("hết hạn mức") ||
+    lower.includes("hết lượt") ||
+    lower.includes("hết tin nhắn") ||
     lower.includes("daily chat limit")
   ) {
     return {
@@ -71,6 +78,15 @@ export function classifyRuntimeDiagnosticError(
     return {
       category: "browser",
       errorCode: "BROWSER_IDLE_TIMEOUT",
+      errorMessage,
+      stack,
+    };
+  }
+
+  if (errorName === "BrowserComposerBusyError") {
+    return {
+      category: "browser",
+      errorCode: "BROWSER_COMPOSER_BUSY",
       errorMessage,
       stack,
     };
@@ -119,6 +135,20 @@ export function classifyRuntimeDiagnosticError(
     return {
       category: "bridge",
       errorCode: "MODEL_UNAVAILABLE",
+      errorMessage,
+      stack,
+    };
+  }
+
+  if (
+    lower.includes("safeguards flagged") ||
+    lower.includes("safeguard flagged") ||
+    lower.includes("reasoning_extraction") ||
+    lower.includes("content_policy_violation")
+  ) {
+    return {
+      category: "bridge",
+      errorCode: "SAFEGUARD_BLOCKED",
       errorMessage,
       stack,
     };

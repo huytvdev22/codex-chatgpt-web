@@ -281,12 +281,30 @@ describe("ChatGptAdapter contract & URL helpers", () => {
       waitForTimeout: async () => {},
     };
 
-    const target = ChatGptModelProvider.getInstance().resolveCapabilityTarget("chatgpt/gpt-6.2", "medium");
-    const result = await picker.ensureCapabilityDetailed(fakePage, target);
+    const { ModelConfigStore } = await import("../src/models/model-config-store");
+    const { ModelRegistry } = await import("../src/models/model-registry");
+    const store = ModelConfigStore.getInstance();
+    const providers = ModelRegistry.getInstance().listProviders();
+    store.applyDiscoveryResult(providers, "chatgpt", [
+      {
+        slug: "chatgpt/gpt-6.2",
+        providerId: "chatgpt",
+        displayName: "ChatGPT - GPT-6.2",
+        uiLabel: "GPT-6.2",
+        shortUiVersion: "6.2",
+        isAccountDefault: true,
+      },
+    ]);
+    try {
+      const target = ChatGptModelProvider.getInstance().resolveCapabilityTarget("chatgpt/gpt-6.2", "medium");
+      const result = await picker.ensureCapabilityDetailed(fakePage, target);
 
-    expect(result.modelSelected).toBe(true);
-    expect(clickedToggle).toBe(true);
-    expect(clickedGpt62Radio).toBe(true);
+      expect(result.modelSelected).toBe(true);
+      expect(clickedToggle).toBe(true);
+      expect(clickedGpt62Radio).toBe(true);
+    } finally {
+      store.resetAll(providers);
+    }
   });
 
   test("extractAttachments phân biệt pre-submit/transport/failover với post-submit format retry", () => {

@@ -474,8 +474,15 @@ describe("Gemini Speech (TTS / Podcast) via AI Studio UI", () => {
       const body = (await res.json()) as Array<any>;
       expect(body[0].candidates[0].content.parts[0].inlineData.data).toBe(mockBase64);
 
+      const openApiRes = await fetch(`http://127.0.0.1:${server.port}/openapi.json`);
+      expect(openApiRes.status).toBe(200);
+      const openApiSpec = (await openApiRes.json()) as { paths?: Record<string, unknown> };
+      expect(openApiSpec.paths?.["/v1beta/models/{model}:streamGenerateContent"]).toBeTruthy();
+      expect(openApiSpec.paths?.["/v1beta/models/{model}:generateContent"]).toBeTruthy();
+
       const swaggerHtml = readFileSync(join(process.cwd(), "docs", "swagger.html"), "utf8");
       expect(swaggerHtml).toContain("gemini-2.5-pro-preview-tts:streamGenerateContent");
+      expect(swaggerHtml).toContain("/openapi.json");
     } finally {
       await server.stop(true);
     }

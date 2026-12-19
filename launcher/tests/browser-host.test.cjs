@@ -3937,6 +3937,43 @@ test("TurnTabManager.initializeTurnTab phát hiện Gemini Guest DOM qua probeAu
   assert.deepEqual(loadedUrls, ["https://gemini.google.com/app", "https://gemini.google.com/app"]);
   assert.equal(tab.authenticationRequired, false);
   assert.equal(tab.initializingSurface, false);
+  assert.ok(tab.lastHeartbeatAt > 0);
+});
+
+test("reapExpiredTurnTabs không giết oan tab đang initializingSurface dù bootstrapReady đã true", async () => {
+  const cancellations = [];
+  const warnings = [];
+  const tab = {
+    id: "init-silent-refresh",
+    traceId: "trace_init_silent_refresh",
+    helperPid: 456,
+    status: "running",
+    bootstrapReady: true,
+    initializingSurface: true,
+    bootstrapDeadlineAt: 120_000,
+    lastHeartbeatAt: 0,
+  };
+  const fixture = Object.assign(Object.create(BrowserHost.prototype), {
+    turnTabs: new Map([[tab.id, tab]]),
+    closedTurnOwners: new Map(),
+    cancelTurn: async (traceId, reason) => cancellations.push({ traceId, reason }),
+    removeTurnTab: () => fixture.turnTabs.delete(tab.id),
+    logger: { warn: (event, detail) => warnings.push([event, detail]) },
+  });
+
+  // Đã qua 60s (TURN_HEARTBEAT_TIMEOUT_MS) nhưng chưa tới bootstrapDeadlineAt (120s) -> không được reap
+  fixture.lastTurnSweepAt = 74_000;
+  await fixture.reapExpiredTurnTabs(75_000);
+  assert.deepEqual(cancellations, []);
+  assert.equal(fixture.turnTabs.has(tab.id), true);
+
+  // Vượt quá bootstrapDeadlineAt -> reap đúng với browser_surface_bootstrap_timeout
+  fixture.lastTurnSweepAt = 120_000;
+  await fixture.reapExpiredTurnTabs(120_001);
+  assert.deepEqual(cancellations, [
+    { traceId: tab.traceId, reason: "browser_surface_bootstrap_timeout" },
+  ]);
+  assert.equal(warnings[0][1].evidence, "browser_surface_bootstrap_timeout");
 });
 
 test("DuckAiBrowserProvider không cần authenticatedByProvider để resolveFreshIdentity", () => {

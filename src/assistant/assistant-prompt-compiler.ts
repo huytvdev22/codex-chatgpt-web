@@ -7,6 +7,7 @@ import {
   isApplyPatchVerificationError,
   isStructuredJsonOutputTurn,
   isToolResultError,
+  resolvePermissionRecoveryHint,
 } from "../adapters/web/prompt/compiler";
 import { formatUserInputAnswers } from "../adapters/web/prompt/templates";
 import type { McpToolDeltaOptions } from "../adapters/web/prompt/mcp-tool-catalog-renderer";
@@ -158,8 +159,13 @@ export class AssistantPromptCompiler {
       return false;
     });
     const hasUserInputAnswer = Boolean(userInputToolResult);
+    const permissionRecoveryHint = resolvePermissionRecoveryHint(
+      normalized.trailingToolResults,
+      normalized.permissionContext,
+    );
     const hasToolErrors =
       normalized.trailingToolResults.some(isApplyPatchVerificationError) ||
+      Boolean(permissionRecoveryHint) ||
       normalized.trailingToolResults.some(isToolResultError);
 
     const scenario: AssistantPromptScenario = isNewConversation
@@ -176,6 +182,7 @@ export class AssistantPromptCompiler {
       ? assistantToolCatalogRenderer.renderInitialCatalog({
         tools: normalized.activeCodingTools,
         deferredNamespaces: normalized.deferredNamespaces,
+        permissionContext: normalized.permissionContext,
       })
       : input.toolDelta
         ? assistantToolCatalogRenderer.renderToolDelta(input.toolDelta)
@@ -276,7 +283,10 @@ export class AssistantPromptCompiler {
         if (developerRulesText) parts.push(developerRulesText);
         if (availableSkillsText) parts.push(availableSkillsText);
         if (historyOverride) parts.push(historyOverride);
-        if (toolResultsText) parts.push(toolResultsText);
+        if (toolResultsText) {
+          if (permissionRecoveryHint) parts.push(permissionRecoveryHint);
+          parts.push(toolResultsText);
+        }
       } else if (scenario === "CONVERSATION") {
         // Đặt tin nhắn thật của người dùng lên đầu tiên trước selectedSkills.
         if (userInstructionText) parts.push(userInstructionText);
@@ -292,6 +302,9 @@ export class AssistantPromptCompiler {
           );
         } else if (scenario === "TOOL_ERROR_FEEDBACK") {
           parts.push(ASSISTANT_TOOL_ERROR_HEADER);
+          if (permissionRecoveryHint) {
+            parts.push(permissionRecoveryHint);
+          }
         } else if (scenario === "TOOL_RESULT_CONTINUATION") {
           parts.push(ASSISTANT_TOOL_RESULT_HEADER);
         }
