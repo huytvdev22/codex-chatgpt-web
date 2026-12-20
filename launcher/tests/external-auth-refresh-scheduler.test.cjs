@@ -215,3 +215,34 @@ test("ExternalAuthRefreshScheduler chống chồng lấn, kích hoạt khi power
   const afterStop = await scheduler.runSweep("interval");
   assert.deepEqual(afterStop, { skipped: true, reason: "stopped" });
 });
+
+test("ExternalAuthRefreshScheduler bỏ qua proactive sweep khi bật lowResourceMode trừ khi force=true", async () => {
+  const now = 10_000_000;
+  const { host, refreshCalls } = createFakeHost({
+    now,
+    profilesByProvider: {
+      gemini: [{ id: "default", name: "G1", authenticated: true }],
+    },
+    persistentProfiles: ["gemini::default"],
+  });
+  host.lowResourceMode = true;
+  const scheduler = new ExternalAuthRefreshScheduler({
+    host,
+    nowFn: () => now,
+    perProfileGapMs: 0,
+  });
+
+  const skipped = await scheduler.runSweep("startup");
+  assert.deepEqual(skipped, { skipped: true, reason: "low_resource_mode" });
+  assert.equal(refreshCalls.length, 0);
+
+  const forced = await scheduler.runSweep("manual", { force: true });
+  assert.equal(forced.skipped, false);
+  assert.equal(forced.refreshed, 1);
+  assert.equal(refreshCalls.length, 1);
+
+  host.lowResourceMode = false;
+  const resumed = await scheduler.runSweep("interval");
+  assert.equal(resumed.skipped, false);
+  assert.equal(refreshCalls.length, 1);
+});

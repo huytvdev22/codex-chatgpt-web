@@ -194,6 +194,13 @@ class ExternalAuthRefreshScheduler {
     if (this.stopped || this.host?.destroyed) {
       return { skipped: true, reason: "stopped" };
     }
+    if (this.host?.lowResourceMode === true && options?.force !== true) {
+      this.logger?.info?.("browser.proactive_auth_refresh_skipped", {
+        trigger,
+        reason: "low_resource_mode",
+      });
+      return { skipped: true, reason: "low_resource_mode" };
+    }
     if (this.inFlightSweep) {
       return { skipped: true, reason: "in_flight" };
     }
@@ -206,7 +213,7 @@ class ExternalAuthRefreshScheduler {
       let failed = 0;
 
       for (let index = 0; index < targets.length; index += 1) {
-        if (this.stopped || this.host?.destroyed) {
+        if (this.stopped || this.host?.destroyed || (this.host?.lowResourceMode === true && options?.force !== true)) {
           skipped += targets.length - index;
           break;
         }

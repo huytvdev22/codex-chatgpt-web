@@ -55,6 +55,7 @@ const ZOOM_FACTORS = [0.5, 0.67, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2];
 const SHELL_ZOOM_LEVEL_STEP = 0.5;
 const SHELL_ZOOM_LEVEL_LIMIT = 5;
 const EXTERNAL_SILENT_REFRESH_COOLDOWN_MS = 60_000;
+const LOW_RESOURCE_SILENT_REFRESH_COOLDOWN_MS = 5 * 60_000;
 
 const sleep = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
 
@@ -268,9 +269,12 @@ async function trySilentRefreshExternalProfileForHost(host, providerId, profileI
 
   host.silentRefreshLastAttemptAt ||= new Map();
   const key = providerObj.id + "::" + cleanProfileId;
+  const defaultCooldownMs = host.lowResourceMode === true
+    ? LOW_RESOURCE_SILENT_REFRESH_COOLDOWN_MS
+    : EXTERNAL_SILENT_REFRESH_COOLDOWN_MS;
   const cooldownMs = Number.isFinite(options.cooldownMs)
     ? options.cooldownMs
-    : EXTERNAL_SILENT_REFRESH_COOLDOWN_MS;
+    : defaultCooldownMs;
   const lastAttempt = host.silentRefreshLastAttemptAt.get(key) || 0;
   if (options.force !== true && cooldownMs > 0 && Date.now() - lastAttempt < cooldownMs) {
     return { refreshed: false, reason: "cooldown" };
