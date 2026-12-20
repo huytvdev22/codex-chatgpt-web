@@ -32,8 +32,11 @@ export function ExtensionsMemoryTab({
 
   const [newMcpId, setNewMcpId] = useState("");
   const [newMcpName, setNewMcpName] = useState("");
+  const [newMcpTransport, setNewMcpTransport] = useState<"stdio" | "http">("stdio");
   const [newMcpCommand, setNewMcpCommand] = useState("");
   const [newMcpArgs, setNewMcpArgs] = useState("");
+  const [newMcpUrl, setNewMcpUrl] = useState("");
+  const [newMcpBearerEnv, setNewMcpBearerEnv] = useState("");
 
   const loadData = useCallback(async () => {
     try {
@@ -130,27 +133,50 @@ export function ExtensionsMemoryTab({
 
   const addCustomMcp = async () => {
     const id = newMcpId.trim();
-    const command = newMcpCommand.trim();
-    if (!id || !command) return;
-    const args = newMcpArgs
-      .split(/\s+/)
-      .map((a) => a.trim())
-      .filter(Boolean);
-    const entry: AssistantMcpServerEntry = {
-      id,
-      name: newMcpName.trim() || id,
-      description: "Custom MCP server",
-      enabled: true,
-      preset: false,
-      command,
-      args,
-    };
+    if (!id) return;
+    let entry: AssistantMcpServerEntry;
+    if (newMcpTransport === "http") {
+      const url = newMcpUrl.trim();
+      if (!url) return;
+      const bearerTokenEnvVar = newMcpBearerEnv.trim();
+      entry = {
+        id,
+        name: newMcpName.trim() || id,
+        description: "Custom HTTP MCP server",
+        enabled: true,
+        preset: false,
+        transport: "http",
+        command: "",
+        args: [],
+        url,
+        ...(bearerTokenEnvVar ? { bearerTokenEnvVar } : {}),
+      };
+    } else {
+      const command = newMcpCommand.trim();
+      if (!command) return;
+      const args = newMcpArgs
+        .split(/\s+/)
+        .map((a) => a.trim())
+        .filter(Boolean);
+      entry = {
+        id,
+        name: newMcpName.trim() || id,
+        description: "Custom MCP server",
+        enabled: true,
+        preset: false,
+        transport: "stdio",
+        command,
+        args,
+      };
+    }
     const next = [...state.settings.mcp.servers.filter((s) => s.id !== id), entry];
     await onSaveSettings({ mcp: { servers: next } });
     setNewMcpId("");
     setNewMcpName("");
     setNewMcpCommand("");
     setNewMcpArgs("");
+    setNewMcpUrl("");
+    setNewMcpBearerEnv("");
   };
 
   const autoApproveSet = new Set(state.settings.security.autoApproveMcpServers);
@@ -269,20 +295,23 @@ export function ExtensionsMemoryTab({
       <div className="assistant-card">
         <h3>Assistant MCP Servers</h3>
         <p className="personalization-hint">
-          Built-in <code>assistant_telegram</code> is always enabled. Enable additional local MCP servers below.
+          Built-in <code>assistant_telegram</code> is always enabled. Enable additional local (stdio) or remote (HTTP) MCP servers below.
         </p>
 
         <div className="assistant-chip-list">
-          {state.settings.mcp.servers.map((server) => (
+          {state.settings.mcp.servers.map((server) => {
+            const isHttp = server.transport === "http" || (Boolean(server.url) && !server.command);
+            return (
             <div className="assistant-list-row" key={server.id}>
               <div className="assistant-mcp-meta">
                 <div>
                   <strong>{server.name}</strong> <code>{server.id}</code>
                   {server.preset ? <span className="assistant-pill is-muted">preset</span> : null}
+                  {isHttp ? <span className="assistant-pill is-muted">http</span> : null}
                 </div>
                 <small>
                   <code>
-                    {server.command} {server.args.join(" ")}
+                    {isHttp ? server.url : `${server.command} ${server.args.join(" ")}`}
                   </code>
                 </small>
               </div>
@@ -317,7 +346,8 @@ export function ExtensionsMemoryTab({
                 ) : null}
               </div>
             </div>
-          ))}
+            );
+          })}
         </div>
 
         <div className="assistant-form-grid">
@@ -325,7 +355,7 @@ export function ExtensionsMemoryTab({
             <span>New Server ID</span>
             <input
               onChange={(e) => setNewMcpId(e.target.value)}
-              placeholder="e.g. local_notes"
+              placeholder="e.g. canva or local_notes"
               type="text"
               value={newMcpId}
             />
@@ -334,34 +364,73 @@ export function ExtensionsMemoryTab({
             <span>Display Name</span>
             <input
               onChange={(e) => setNewMcpName(e.target.value)}
-              placeholder="Local Notes MCP"
+              placeholder="Canva MCP"
               type="text"
               value={newMcpName}
             />
           </label>
           <label className="assistant-field">
-            <span>Command</span>
-            <input
-              onChange={(e) => setNewMcpCommand(e.target.value)}
-              placeholder="node"
-              type="text"
-              value={newMcpCommand}
-            />
+            <span>Transport</span>
+            <select
+              onChange={(e) => setNewMcpTransport(e.target.value === "http" ? "http" : "stdio")}
+              value={newMcpTransport}
+            >
+              <option value="stdio">stdio (local command)</option>
+              <option value="http">http (remote Streamable HTTP)</option>
+            </select>
           </label>
-          <label className="assistant-field">
-            <span>Args (space-separated)</span>
-            <input
-              onChange={(e) => setNewMcpArgs(e.target.value)}
-              placeholder="/path/to/server.js --stdio"
-              type="text"
-              value={newMcpArgs}
-            />
-          </label>
+          {newMcpTransport === "http" ? (
+            <>
+              <label className="assistant-field">
+                <span>Server URL</span>
+                <input
+                  onChange={(e) => setNewMcpUrl(e.target.value)}
+                  placeholder="https://mcp.canva.com/mcp"
+                  type="url"
+                  value={newMcpUrl}
+                />
+              </label>
+              <label className="assistant-field">
+                <span>Bearer Token Env Var (optional)</span>
+                <input
+                  onChange={(e) => setNewMcpBearerEnv(e.target.value)}
+                  placeholder="CANVA_ACCESS_TOKEN"
+                  type="text"
+                  value={newMcpBearerEnv}
+                />
+              </label>
+            </>
+          ) : (
+            <>
+              <label className="assistant-field">
+                <span>Command</span>
+                <input
+                  onChange={(e) => setNewMcpCommand(e.target.value)}
+                  placeholder="node"
+                  type="text"
+                  value={newMcpCommand}
+                />
+              </label>
+              <label className="assistant-field">
+                <span>Args (space-separated)</span>
+                <input
+                  onChange={(e) => setNewMcpArgs(e.target.value)}
+                  placeholder="/path/to/server.js --stdio"
+                  type="text"
+                  value={newMcpArgs}
+                />
+              </label>
+            </>
+          )}
         </div>
         <div className="assistant-row-actions">
           <button
             className="button secondary"
-            disabled={busy || !newMcpId.trim() || !newMcpCommand.trim()}
+            disabled={
+              busy ||
+              !newMcpId.trim() ||
+              (newMcpTransport === "http" ? !newMcpUrl.trim() : !newMcpCommand.trim())
+            }
             onClick={() => void addCustomMcp()}
             type="button"
           >

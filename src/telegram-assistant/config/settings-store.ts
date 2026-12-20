@@ -10,9 +10,39 @@ export interface McpServerEntry {
   description: string;
   enabled: boolean;
   preset: boolean;
+  transport?: "stdio" | "http";
   command: string;
   args: string[];
   env?: Record<string, string>;
+  url?: string;
+  bearerTokenEnvVar?: string;
+  httpHeaders?: Record<string, string>;
+  envHttpHeaders?: Record<string, string>;
+}
+
+function normalizeMcpHttpUrl(raw: unknown): string {
+  const value = String(raw || "").trim();
+  if (!value) return "";
+  try {
+    const parsed = new URL(value);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      return "";
+    }
+    return value;
+  } catch {
+    return "";
+  }
+}
+
+function normalizeStringRecord(raw: unknown): Record<string, string> | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return undefined;
+  }
+  const entries = Object.entries(raw as Record<string, unknown>)
+    .map(([k, v]) => [String(k).trim(), String(v ?? "")] as const)
+    .filter(([k]) => Boolean(k));
+  if (entries.length === 0) return undefined;
+  return Object.fromEntries(entries);
 }
 
 export interface AssistantSettings {
@@ -228,9 +258,37 @@ export class SettingsStore {
       if (!entry || typeof entry !== "object") continue;
       const item = entry as Record<string, unknown>;
       const id = String(item.id || "").trim();
+      if (!id) continue;
       const command = String(item.command || "").trim();
-      if (!id || !command) continue;
+      const rawUrl = String(item.url || "").trim();
+      const isHttp = item.transport === "http" || (Boolean(rawUrl) && !command);
       const existing = byId.get(id);
+
+      if (isHttp) {
+        const url = normalizeMcpHttpUrl(rawUrl);
+        if (!url) continue;
+        const bearerTokenEnvVar = String(item.bearerTokenEnvVar || "").trim();
+        const httpHeaders = normalizeStringRecord(item.httpHeaders);
+        const envHttpHeaders = normalizeStringRecord(item.envHttpHeaders);
+        byId.set(id, {
+          id,
+          name: String(item.name || existing?.name || id).trim(),
+          description: String(item.description || existing?.description || "").trim(),
+          enabled: Boolean(item.enabled),
+          preset: Boolean(existing?.preset ?? item.preset),
+          transport: "http",
+          command: "",
+          args: [],
+          url,
+          ...(bearerTokenEnvVar ? { bearerTokenEnvVar } : {}),
+          ...(httpHeaders ? { httpHeaders } : {}),
+          ...(envHttpHeaders ? { envHttpHeaders } : {}),
+        });
+        continue;
+      }
+
+      if (!command) continue;
+      const env = normalizeStringRecord(item.env);
       byId.set(id, {
         id,
         name: String(item.name || existing?.name || id).trim(),
@@ -241,16 +299,7 @@ export class SettingsStore {
         args: Array.isArray(item.args)
           ? item.args.map((a) => String(a))
           : existing?.args ?? [],
-        ...(item.env && typeof item.env === "object" && !Array.isArray(item.env)
-          ? {
-              env: Object.fromEntries(
-                Object.entries(item.env as Record<string, unknown>).map(([k, v]) => [
-                  String(k),
-                  String(v ?? ""),
-                ]),
-              ),
-            }
-          : {}),
+        ...(env ? { env } : {}),
       });
     }
 

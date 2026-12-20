@@ -284,4 +284,66 @@ describe("telegram-assistant foundation", () => {
     expect(out!).toContain("```ts\nconst x = a_b + 1;\n```");
     expect(convertMarkdownToTelegramV2("   ")).toBeNull();
   });
+
+  test("SettingsStore và CodexHomeSynchronizer hỗ trợ HTTP MCP server (url, bearerTokenEnvVar, headers)", () => {
+    const { paths } = createTempEnv();
+    const settingsStore = new SettingsStore(paths);
+    settingsStore.update({
+      mcp: {
+        servers: [
+          ...settingsStore.getInternal().mcp.servers,
+          {
+            id: "canva",
+            name: "Canva MCP",
+            description: "Remote Canva Streamable HTTP MCP",
+            enabled: true,
+            preset: false,
+            transport: "http",
+            command: "",
+            args: [],
+            url: "https://mcp.canva.com/mcp",
+            bearerTokenEnvVar: "CANVA_TOKEN",
+            httpHeaders: { "X-Client-Name": "codex-assistant" },
+            envHttpHeaders: { "X-Workspace-Id": "CANVA_WS_ID" },
+          },
+          {
+            id: "invalid_proto",
+            name: "Bad URL",
+            description: "Should be dropped",
+            enabled: true,
+            preset: false,
+            transport: "http",
+            command: "",
+            args: [],
+            url: "ftp://example.com/mcp",
+          },
+        ],
+      },
+    });
+
+    const saved = settingsStore.getInternal();
+    const canva = saved.mcp.servers.find((s) => s.id === "canva");
+    expect(canva).toBeDefined();
+    expect(canva?.transport).toBe("http");
+    expect(canva?.url).toBe("https://mcp.canva.com/mcp");
+    expect(saved.mcp.servers.find((s) => s.id === "invalid_proto")).toBeUndefined();
+
+    const syncer = new CodexHomeSynchronizer(
+      paths,
+      { command: "/opt/codex-hub/bun", args: ["/opt/codex-hub/cli.js", "mcp", "assistant-telegram"] },
+      () => "http://127.0.0.1:44123/internal/mcp",
+      () => "secret-xyz",
+    );
+    const { configTomlPath } = syncer.sync(saved);
+    const toml = fs.readFileSync(configTomlPath, "utf8");
+    expect(toml).toContain("[mcp_servers.canva]");
+    expect(toml).toContain('url = "https://mcp.canva.com/mcp"');
+    expect(toml).toContain('bearer_token_env_var = "CANVA_TOKEN"');
+    expect(toml).toContain("[mcp_servers.canva.http_headers]");
+    expect(toml).toContain('X-Client-Name = "codex-assistant"');
+    expect(toml).toContain("[mcp_servers.canva.env_http_headers]");
+    expect(toml).toContain('X-Workspace-Id = "CANVA_WS_ID"');
+    expect(toml).not.toMatch(/\[mcp_servers\.canva\]\ncommand =/);
+    expect(toml).not.toContain("invalid_proto");
+  });
 });

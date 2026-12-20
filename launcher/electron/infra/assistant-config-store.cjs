@@ -378,9 +378,51 @@ function createAssistantConfigStore({
     for (const entry of rawServers) {
       if (!entry || typeof entry !== "object") continue;
       const id = String(entry.id || "").trim();
+      if (!id) continue;
       const command = String(entry.command || "").trim();
-      if (!id || !command) continue;
+      const rawUrl = String(entry.url || "").trim();
+      const isHttp = entry.transport === "http" || (Boolean(rawUrl) && !command);
       const existing = byId.get(id);
+
+      if (isHttp) {
+        let validUrl = "";
+        try {
+          const parsed = new URL(rawUrl);
+          if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+            validUrl = rawUrl;
+          }
+        } catch {
+          validUrl = "";
+        }
+        if (!validUrl) continue;
+        const bearerTokenEnvVar = String(entry.bearerTokenEnvVar || "").trim();
+        const normalizeRecord = (rec) => {
+          if (!rec || typeof rec !== "object" || Array.isArray(rec)) return undefined;
+          const entries = Object.entries(rec)
+            .map(([k, v]) => [String(k).trim(), String(v ?? "")])
+            .filter(([k]) => Boolean(k));
+          return entries.length > 0 ? Object.fromEntries(entries) : undefined;
+        };
+        const httpHeaders = normalizeRecord(entry.httpHeaders);
+        const envHttpHeaders = normalizeRecord(entry.envHttpHeaders);
+        byId.set(id, {
+          id,
+          name: String(entry.name || existing?.name || id).trim(),
+          description: String(entry.description || existing?.description || "").trim(),
+          enabled: Boolean(entry.enabled),
+          preset: Boolean(existing?.preset ?? entry.preset),
+          transport: "http",
+          command: "",
+          args: [],
+          url: validUrl,
+          ...(bearerTokenEnvVar ? { bearerTokenEnvVar } : {}),
+          ...(httpHeaders ? { httpHeaders } : {}),
+          ...(envHttpHeaders ? { envHttpHeaders } : {}),
+        });
+        continue;
+      }
+
+      if (!command) continue;
       byId.set(id, {
         id,
         name: String(entry.name || existing?.name || id).trim(),

@@ -56,6 +56,14 @@ function sanitizeTomlKey(raw: string): string {
   return cleaned || "custom_mcp";
 }
 
+function formatTomlKey(raw: string): string {
+  const key = String(raw ?? "");
+  if (/^[A-Za-z0-9_-]+$/.test(key)) {
+    return key;
+  }
+  return JSON.stringify(key);
+}
+
 export function resolveDefaultAssistantMcpCommand(): AssistantMcpCommand {
   const launcherEnv = process.env.CODEX_CHATGPT_WEB_LAUNCHER?.trim();
   const mainScript = process.argv[1] ? path.resolve(process.argv[1]) : "";
@@ -485,6 +493,31 @@ export class CodexHomeSynchronizer {
     for (const server of settings.mcp.servers) {
       if (!server.enabled) continue;
       const key = sanitizeTomlKey(server.id);
+      const isHttp = server.transport === "http" || (Boolean(server.url) && !server.command);
+      if (isHttp && server.url) {
+        lines.push(
+          "",
+          `[mcp_servers.${key}]`,
+          `url = ${tomlString(server.url)}`,
+        );
+        if (server.bearerTokenEnvVar) {
+          lines.push(`bearer_token_env_var = ${tomlString(server.bearerTokenEnvVar)}`);
+        }
+        if (server.httpHeaders && Object.keys(server.httpHeaders).length > 0) {
+          lines.push("", `[mcp_servers.${key}.http_headers]`);
+          for (const [headerKey, headerVal] of Object.entries(server.httpHeaders)) {
+            lines.push(`${formatTomlKey(headerKey)} = ${tomlString(headerVal)}`);
+          }
+        }
+        if (server.envHttpHeaders && Object.keys(server.envHttpHeaders).length > 0) {
+          lines.push("", `[mcp_servers.${key}.env_http_headers]`);
+          for (const [headerKey, envName] of Object.entries(server.envHttpHeaders)) {
+            lines.push(`${formatTomlKey(headerKey)} = ${tomlString(envName)}`);
+          }
+        }
+        continue;
+      }
+
       lines.push(
         "",
         `[mcp_servers.${key}]`,
