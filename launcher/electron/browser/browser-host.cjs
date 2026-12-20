@@ -3,7 +3,11 @@ const { randomBytes } = require("node:crypto");
 const { WebContentsView, session, shell } = require("electron");
 const { writePrivateFileAtomic } = require("../infra/atomic-file.cjs");
 const { PrimaryViewManager } = require("./primary-view-manager.cjs");
-const { BackgroundWorkerHost } = require("./background-worker-host.cjs");
+const {
+  BackgroundWorkerHost,
+  DEFAULT_WORKER_VIEWPORT,
+  LOW_RESOURCE_WORKER_VIEWPORT,
+} = require("./background-worker-host.cjs");
 const { BrowserProviderRegistry } = require("./providers/browser-provider-registry.cjs");
 const {
   M365_ORIGIN,
@@ -561,10 +565,11 @@ class BrowserHost {
       provider: this.provider,
     };
 
+    this.lowResourceMode = lowResourceMode === true;
     this.backgroundWorkerHost = backgroundWorkerHost || new BackgroundWorkerHost({
       logger: this.logger,
+      viewport: this.lowResourceMode ? LOW_RESOURCE_WORKER_VIEWPORT : DEFAULT_WORKER_VIEWPORT,
     });
-    this.lowResourceMode = lowResourceMode === true;
     this.turnTabManager = new TurnTabManager(this, {
       lowResourceMode: this.lowResourceMode,
     });
@@ -579,7 +584,7 @@ class BrowserHost {
             contextIsolation: true,
             nodeIntegration: false,
             sandbox: true,
-            spellcheck: true,
+            spellcheck: false,
             backgroundThrottling: true,
           },
         });
@@ -1326,6 +1331,9 @@ class BrowserHost {
 
   setLowResourceMode(enabled) {
     this.lowResourceMode = enabled === true;
+    this.backgroundWorkerHost?.setViewport?.(
+      this.lowResourceMode ? LOW_RESOURCE_WORKER_VIEWPORT : DEFAULT_WORKER_VIEWPORT,
+    );
     return turnManagerFor(this).setLowResourceMode(this.lowResourceMode);
   }
 

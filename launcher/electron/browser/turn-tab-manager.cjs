@@ -835,6 +835,12 @@ class TurnTabManager {
           }
         }
         await providerObj.markOwnedSurface(tab);
+        const committedUrl = typeof contents.getURL === "function" ? contents.getURL() : "";
+        if (!contents.isDestroyed() && (!urlMatcher || urlMatcher(committedUrl))) {
+          // Đảm bảo không bị reap oan browser_surface_bootstrap_timeout nếu dom-ready đã
+          // hoàn tất và ownership đã gắn nhưng did-finish-load của subresource bị kẹt > 120s.
+          tab.bootstrapReady = true;
+        }
       })(), aborted]);
       signal?.throwIfAborted();
       tab.initializingSurface = false;
@@ -2023,18 +2029,7 @@ class TurnTabManager {
     this.scheduler.destroy(new Error("Browser host destroyed"));
     if (this.turnLeaseSweep) {
       clearInterval(this.turnLeaseSweep);
-      this.baseWarmThrottleGraceMs = this.warmThrottleGraceMs;
-    this.baseRetainedTabTtlMs = this.retainedTabTtlMs;
-    this.baseSecondaryRetainedTabTtlMs = this.secondaryRetainedTabTtlMs;
-    if (this.lowResourceMode) {
-      this.warmThrottleGraceMs = Math.min(this.baseWarmThrottleGraceMs, LOW_RESOURCE_WARM_GRACE_MS);
-      this.retainedTabTtlMs = Math.min(this.baseRetainedTabTtlMs, LOW_RESOURCE_RETAINED_TTL_MS);
-      this.secondaryRetainedTabTtlMs = Math.min(
-        this.baseSecondaryRetainedTabTtlMs,
-        LOW_RESOURCE_SECONDARY_RETAINED_TTL_MS,
-      );
-    }
-    this.turnLeaseSweep = null;
+      this.turnLeaseSweep = null;
     }
     if (this.resumeListener && powerMonitor && typeof powerMonitor.removeListener === "function") {
       powerMonitor.removeListener("resume", this.resumeListener);

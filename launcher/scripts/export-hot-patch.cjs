@@ -102,6 +102,19 @@ function stageFromBuildPattern(pattern, stageRoot) {
   copyMatchingFile(srcPath, path.join(stageRoot, pattern));
 }
 
+function latestMtimeMs(targetPath) {
+  let latest = 0;
+  if (!fs.existsSync(targetPath)) return 0;
+  const stat = fs.statSync(targetPath);
+  if (stat.isFile()) return stat.mtimeMs;
+  if (!stat.isDirectory()) return 0;
+  for (const entry of fs.readdirSync(targetPath, { withFileTypes: true })) {
+    const childMtime = latestMtimeMs(path.join(targetPath, entry.name));
+    if (childMtime > latest) latest = childMtime;
+  }
+  return latest;
+}
+
 function sha256File(filePath) {
   const hash = createHash("sha256");
   hash.update(fs.readFileSync(filePath));
@@ -139,8 +152,19 @@ async function main() {
   }
 
   const distDir = path.join(LAUNCHER_ROOT, "dist");
-  if (!fs.existsSync(path.join(distDir, "index.html"))) {
+  const distIndexPath = path.join(distDir, "index.html");
+  if (!fs.existsSync(distIndexPath)) {
     throw new Error("Chưa có launcher/dist/index.html. Hãy chạy lại với cờ --build.");
+  }
+  if (!options.build) {
+    const srcMtime = latestMtimeMs(path.join(LAUNCHER_ROOT, "src"));
+    const distMtime = fs.statSync(distIndexPath).mtimeMs;
+    if (srcMtime > distMtime) {
+      console.warn(
+        "⚠️  CẢNH BÁO: launcher/src/ có thay đổi mới hơn launcher/dist/. "
+        + "Nếu vừa sửa giao diện, hãy chạy lại với cờ `--build` để tránh đóng gói dist cũ!",
+      );
+    }
   }
 
   const patterns = Array.isArray(pkg.build?.files) ? pkg.build.files : [];

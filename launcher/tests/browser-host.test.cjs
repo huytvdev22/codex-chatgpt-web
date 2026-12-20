@@ -4827,8 +4827,46 @@ test("TurnTabManager.setLowResourceMode giảm trần tab, cắt ngay retained t
     assert.equal(disabledResult.enabled, false);
     assert.equal(disabledResult.maxTabs, MAX_BROWSER_TABS);
     assert.equal(manager.freshSurfacePool.enabled, true);
-    assert.equal(manager.warmThrottleGraceMs, manager.baseWarmThrottleGraceMs);
+    assert.equal(manager.warmThrottleGraceMs, 90_000);
   } finally {
     manager.destroy();
   }
+});
+
+test("BackgroundWorkerHost.setViewport cập nhật kích thước cửa sổ nền và mọi view đang gắn", () => {
+  const {
+    BackgroundWorkerHost,
+    DEFAULT_WORKER_VIEWPORT,
+    LOW_RESOURCE_WORKER_VIEWPORT,
+  } = require("../electron/browser/background-worker-host.cjs");
+
+  const resized = [];
+  const viewBounds = [];
+  const host = new BackgroundWorkerHost({
+    createWindow: () => ({
+      isDestroyed: () => false,
+      contentView: {
+        addChildView() {},
+        removeChildView() {},
+      },
+      setContentSize(width, height) {
+        resized.push({ width, height });
+      },
+      destroy() {},
+    }),
+  });
+  const view = {
+    setBounds(bounds) {
+      viewBounds.push(bounds);
+    },
+    setVisible() {},
+  };
+  host.attachView(view);
+  assert.deepEqual(host.getBounds(), { x: 0, y: 0, ...DEFAULT_WORKER_VIEWPORT });
+
+  host.setViewport(LOW_RESOURCE_WORKER_VIEWPORT);
+  assert.deepEqual(host.getBounds(), { x: 0, y: 0, ...LOW_RESOURCE_WORKER_VIEWPORT });
+  assert.deepEqual(resized.at(-1), LOW_RESOURCE_WORKER_VIEWPORT);
+  assert.deepEqual(viewBounds.at(-1), { x: 0, y: 0, ...LOW_RESOURCE_WORKER_VIEWPORT });
+  host.destroy();
 });

@@ -7,6 +7,7 @@ const {
 } = require("./turn-tab-manager.cjs");
 
 const DEFAULT_WORKER_VIEWPORT = Object.freeze({ width: 1280, height: 800 });
+const LOW_RESOURCE_WORKER_VIEWPORT = Object.freeze({ width: 1024, height: 720 });
 const WORKER_HOST_BOOTSTRAP_TIMEOUT_MS = 10_000;
 
 /**
@@ -48,6 +49,26 @@ class BackgroundWorkerHost {
     };
   }
 
+  setViewport(viewport) {
+    const next = Object.freeze({
+      width: Math.max(1024, Math.round(viewport?.width || DEFAULT_WORKER_VIEWPORT.width)),
+      height: Math.max(720, Math.round(viewport?.height || DEFAULT_WORKER_VIEWPORT.height)),
+    });
+    if (next.width === this.viewport.width && next.height === this.viewport.height) {
+      return this.viewport;
+    }
+    this.viewport = next;
+    const win = this.window;
+    if (win && !win.isDestroyed?.()) {
+      win.setContentSize?.(next.width, next.height);
+    }
+    const bounds = this.getBounds();
+    for (const view of this.attachedViews) {
+      view.setBounds?.(bounds);
+    }
+    return this.viewport;
+  }
+
   _buildDefaultWindow() {
     const win = new BrowserWindow({
       width: this.viewport.width,
@@ -61,6 +82,7 @@ class BackgroundWorkerHost {
         contextIsolation: true,
         nodeIntegration: false,
         sandbox: true,
+        spellcheck: false,
         backgroundThrottling: false,
       },
     });
@@ -184,5 +206,6 @@ class BackgroundWorkerHost {
 module.exports = {
   BackgroundWorkerHost,
   DEFAULT_WORKER_VIEWPORT,
+  LOW_RESOURCE_WORKER_VIEWPORT,
   WORKER_HOST_BOOTSTRAP_TIMEOUT_MS,
 };
